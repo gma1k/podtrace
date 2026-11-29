@@ -30,6 +30,8 @@ func TestDBOperationNameReadsWhereEachProbeWritesTheOperation(t *testing.T) {
 		{events.Event{Type: events.EventDBQuery, Details: "GET"}, ""},
 		{events.Event{Type: events.EventRedisCmd, Target: "ignored", Details: "HGETALL"}, "HGETALL"},
 		{events.Event{Type: events.EventMemcachedCmd, Details: "set\nsecond line"}, "set"},
+		{events.Event{Type: events.EventMemcachedCmd, Details: "get memc.sess.key.0f3a9c"}, "get"},
+		{events.Event{Type: events.EventRedisCmd, Details: "GET session:0f3a9c"}, "GET"},
 	} {
 		if got := dbOperationName(&tc.event); got != tc.want {
 			t.Errorf("dbOperationName(%v) = %q, want %q", tc.event.Type, got, tc.want)

@@ -153,6 +153,8 @@ static __always_inline int grpc_pair_key_build(struct grpc_pair_key *k, u64 conn
 	return 1;
 }
 
+static const struct grpc_pair_val grpc_pair_val_zero = {};
+
 static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 stream, u8 inbound,
 					    u64 conn)
 {
@@ -163,6 +165,7 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 	struct grpc_go_scratch *s = bpf_map_lookup_elem(&grpc_go_scratch_map, &zero);
 	if (!s)
 		return;
+	scratch_claim(SCRATCH_OWNER_GRPC_GO);
 	__builtin_memset(s, 0, sizeof(*s));
 
 	struct grpc_hf_ctx c = {
@@ -179,13 +182,17 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 	if (s->have_path) {
 		u64 start_ns = bpf_ktime_get_ns();
 		if (have_key) {
-			u32 pz = 0;
-			struct grpc_pair_val *pv = bpf_map_lookup_elem(&grpc_go_pairval_map, &pz);
+			bpf_map_update_elem(&grpc_go_pairs, &pk, &grpc_pair_val_zero, BPF_ANY);
+			struct grpc_pair_val *pv = bpf_map_lookup_elem(&grpc_go_pairs, &pk);
 			if (pv) {
 				pv->start_ns = start_ns;
 				__builtin_memcpy(pv->path, s->path, sizeof(pv->path));
-				bpf_map_update_elem(&grpc_go_pairs, &pk, pv, BPF_ANY);
 			}
+		}
+		if (!scratch_held(SCRATCH_OWNER_GRPC_GO)) {
+			if (have_key)
+				bpf_map_delete_elem(&grpc_go_pairs, &pk);
+			return;
 		}
 		struct event *e = get_event_buf();
 		if (e) {
@@ -198,6 +205,8 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 			e->tcp_state = HTTP_TRANSPORT_H2_TLS | HTTP_ROLE_KNOWN | (inbound ? HTTP_ROLE_SERVER : 0);
 			e->correlation_id = start_ns;
 			bpf_probe_read_kernel_str(e->target, sizeof(e->target), s->path);
+			if (!scratch_held(SCRATCH_OWNER_GRPC_GO))
+				return;
 			fill_event_peer(e);
 			capture_user_stack(ctx, pid, tid, e);
 			emit_event(e);
@@ -214,6 +223,8 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 			e->bytes = 0;
 			e->tcp_state = HTTP_TRANSPORT_H2_TLS | HTTP_ROLE_KNOWN | (inbound ? 0 : HTTP_ROLE_SERVER);
 			bpf_probe_read_kernel_str(e->details, sizeof(e->details), s->status);
+			if (!scratch_held(SCRATCH_OWNER_GRPC_GO))
+				return;
 			if (have_key) {
 				struct grpc_pair_val *v = bpf_map_lookup_elem(&grpc_go_pairs, &pk);
 				if (v) {

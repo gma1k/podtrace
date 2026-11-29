@@ -75,7 +75,7 @@ static __always_inline int oncpu_thread_live(struct oncpu_thread_request *r)
 	}
 	u64 conn = r->conn;
 	struct http_req *live = bpf_map_lookup_elem(&http_reqs, &conn);
-	return live && live->start_ns == correlation_id;
+	return live && !live->answered && live->start_ns == correlation_id;
 }
 
 static __always_inline u64 oncpu_thread_active(u32 tid)

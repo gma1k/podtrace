@@ -41,6 +41,22 @@ static __always_inline int quic_budget_take(struct quic_flow_key *k)
 	return 1;
 }
 
+static __always_inline int quic_cgroup_budget_take(u64 cgroup_id, u8 egress)
+{
+	struct quic_cgroup_key k = { .cgroup_id = cgroup_id, .egress = egress };
+	u64 now = bpf_ktime_get_ns();
+	struct quic_cgroup_budget *b = bpf_map_lookup_elem(&quic_cgroup_seen, &k);
+	if (b && now - b->window_start <= QUIC_INITIAL_CGROUP_WINDOW_NS) {
+		if (b->count >= QUIC_INITIAL_CGROUP_MAX_PKTS)
+			return 0;
+		b->count += 1;
+		return 1;
+	}
+	struct quic_cgroup_budget fresh = { .window_start = now, .count = 1 };
+	bpf_map_update_elem(&quic_cgroup_seen, &k, &fresh, BPF_ANY);
+	return 1;
+}
+
 static __always_inline void quic_ship(struct __sk_buff *skb, u8 is_v6, u32 addr_off,
 				      u32 port_l4_off, u32 lport_l4_off, int l4, u8 egress,
 				      int task_pid) {
@@ -60,7 +76,7 @@ static __always_inline void quic_ship(struct __sk_buff *skb, u8 is_v6, u32 addr_
 		if (bpf_skb_load_bytes(skb, addr_off, k.daddr6, 4) < 0)
 			return;
 	}
-	if (!quic_budget_take(&k))
+	if (!quic_budget_take(&k) || !quic_cgroup_budget_take(k.cgroup_id, egress))
 		return;
 
 	u32 slot = egress ? QUIC_SCRATCH_EGRESS : QUIC_SCRATCH_INGRESS;

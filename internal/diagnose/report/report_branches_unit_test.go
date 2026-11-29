@@ -101,7 +101,7 @@ func TestGeneratePoolSection_PercentilesAndPoolCap(t *testing.T) {
 	if !strings.Contains(out, "Connection Pool") {
 		t.Errorf("expected pool section, got %q", out)
 	}
-	if !strings.Contains(out, "exhaustion events") && !strings.Contains(out, "Pool exhaustion") {
+	if !strings.Contains(out, "Queued on an exhausted pool: 2") {
 		t.Errorf("expected exhaustion details in output, got %q", out)
 	}
 }

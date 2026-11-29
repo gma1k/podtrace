@@ -848,8 +848,6 @@ func loadCollection(spec *ebpf.CollectionSpec, opts ebpf.CollectionOptions, btfF
 	pruneFSTracingIfUnsupported(spec, btfFromFile)
 	pruneReturnTracingIfUnsupported(spec, btfFromFile)
 
-	HaveSkStorageCrossContext()
-
 	return newCollectionForUprobeMode(spec, opts, withCompatFallback(ebpf.NewCollectionWithOptions))
 }
 
@@ -1070,6 +1068,7 @@ func NewTracer(tracerOpts ...Option) (*Tracer, error) {
 		skipCPUSnapshots:              startup.withoutCPUSnapshots,
 		resourceMgr:                   newResourceMonitorManager(),
 	}
+	t.resourceMgr.reportDrop = t.reportDrop
 	t.useUserspaceCgroupFilter.Store(true)
 	t.storeCgroupIDs(map[uint64]struct{}{})
 

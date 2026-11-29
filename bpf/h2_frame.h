@@ -163,4 +163,19 @@ static __always_inline int hpack_literal_path(const unsigned char *blk, unsigned
 	return 0;
 }
 
+static __always_inline int h2_preface_allowed_state(unsigned int remaining, unsigned char hdr_have,
+						    unsigned char pad, unsigned char pad_len_pending,
+						    unsigned char desync, unsigned char walked)
+{
+	if (remaining || hdr_have || pad || pad_len_pending)
+		return 0;
+	return !desync || !walked;
+}
+
+static __always_inline int h2_payload_consumed_with_header(unsigned char type, unsigned int flen,
+							   unsigned int left)
+{
+	return type != HTTP2_HEADERS && type != HTTP2_CONTINUATION && flen <= left;
+}
+
 #endif

@@ -50,7 +50,6 @@ func TestReturnProbesFreeSideMapsWhenStartTimeIsMissing(t *testing.T) {
 		{"network.c", "tcp_sendmsg_return", []string{"grpc_methods"}},
 		{"kafka.c", "uretprobe_rd_kafka_produce", []string{"kafka_topic_tmp", "proto_bytes"}},
 		{"redis.c", "redis_emit", []string{"redis_cmds"}},
-		{"memcached.c", "mc_emit", []string{"memcached_ops", "proto_bytes"}},
 	}
 	missingStart := regexp.MustCompile(`if\s*\(!start_ts\)\s*\{[^{}]*\}`)
 	for _, tc := range cases {

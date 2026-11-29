@@ -30,14 +30,6 @@ func TestARecoveredResourceIsReportedBelowTheWarningThreshold(t *testing.T) {
 	}
 }
 
-func TestAFullEventChannelBelowTheThresholdIsNotAnError(t *testing.T) {
-	eventChan := make(chan *events.Event)
-	rm := newMonitorWithFakeMaps(t, nil, newFakeBPFMap(), eventChan)
-	limit := &ResourceLimit{LimitBytes: 100, UsageBytes: 30, ResourceType: ResourceMemory}
-	rm.sendResourceEvent(ResourceMemory, "memory", limit, 30, AlertNone)
-	rm.sendResourceEvent(ResourceMemory, "memory", limit, 90, AlertCritical)
-}
-
 func resourceGaugeSeries(t *testing.T, namespace, pod string) int {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()

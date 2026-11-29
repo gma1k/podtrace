@@ -244,11 +244,11 @@ All metrics are labeled with:
 - Labels: `namespace`, `pool_id`, `process_name`
 
 **`podtrace_pool_exhausted_total`** (Counter)
-- Description: Total pool exhaustion events (acquire failed — pool full)
+- Description: Go `database/sql` acquisitions that found the pool at `SetMaxOpenConns` with no idle connection, so the caller queued (pool ID `go-database-sql`)
 - Labels: `namespace`, `pool_id`, `process_name`
 
 **`podtrace_pool_wait_seconds`** (Histogram)
-- Description: Time spent waiting to acquire a connection from the pool
+- Description: How long each queued acquisition counted by `podtrace_pool_exhausted_total` waited for a connection
 - Buckets: Exponential (0.0001s to ~52s)
 - Labels: `namespace`, `pool_id`, `process_name`
 
@@ -262,6 +262,12 @@ All metrics are labeled with:
 **`podtrace_memcached_latency_seconds`** (Histogram)
 - Description: Distribution of Memcached operation latencies (libmemcached uprobes)
 - Labels: `namespace`, `operation`, `process_name`
+- The operation label is get, set or delete, never the key
+
+**`podtrace_memcached_misses_total`** (Counter)
+- Description: Memcached gets and deletes of a key that was not present. A miss is a successful lookup, not an error; the get hit ratio is `1 - misses{operation="get"} / latency_count{operation="get"}`
+- Labels: `namespace`, `operation`, `process_name`
+- Source: `memcached_get`, `memcached_delete` uretprobes (`MEMCACHED_NOTFOUND`)
 - Source: `memcached_get`, `memcached_set`, `memcached_delete` uprobes
 
 **`podtrace_fastcgi_latency_seconds`** (Histogram)

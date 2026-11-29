@@ -90,6 +90,12 @@ type ResourceMonitor struct {
 	stopCh        chan struct{}
 	wg            sync.WaitGroup
 
+	pendingMu   sync.Mutex
+	pending     map[uint32]*events.Event
+	inFlight    map[uint32]bool
+	pendingWake chan struct{}
+	dropReport  func(reason string, n int)
+
 	identityMu sync.RWMutex
 	namespace  string
 	podName    string
@@ -158,6 +164,9 @@ func NewResourceMonitor(cgroupPath string, limitsMap, alertsMap *ebpf.Map, event
 		publishedTypes:  make(map[uint32]struct{}),
 		checkInterval:   config.ResourceMonitorInterval,
 		stopCh:          make(chan struct{}),
+		pending:         make(map[uint32]*events.Event),
+		inFlight:        make(map[uint32]bool),
+		pendingWake:     make(chan struct{}, 1),
 		namespace:       namespace,
 	}
 	if limitsMap != nil {
@@ -213,8 +222,9 @@ func (rm *ResourceMonitor) metricsSubject() (namespace, podName string) {
 }
 
 func (rm *ResourceMonitor) Start(ctx context.Context) {
-	rm.wg.Add(1)
+	rm.wg.Add(2)
 	go rm.monitorLoop(ctx)
+	go rm.deliverLoop(ctx)
 }
 
 // Stop ends the monitor loop and removes every entry the monitor wrote to
@@ -760,12 +770,8 @@ func (rm *ResourceMonitor) checkAlerts() {
 		}
 		utilizationUint32 := safeconv.Uint64ToUint32(utilization)
 
-		// The in-kernel sampler owns CPU alerting, but it only reports when
-		// a one-second window closes, which a pod that has gone idle never
-		// does. Reporting the measured utilization every tick is what lets
-		// the saturation gauge and inspection fall back after a spike.
 		if resourceType == ResourceCPU && rm.cpuSamplerOn && rm.cpuQuotaInBPF {
-			rm.sendResourceEvent(resourceType, resourceTypeLabels[resourceType], limit, utilization, alertLevelFor(utilizationUint32))
+			rm.sendResourceEvent(resourceType, limit, utilization)
 			continue
 		}
 
@@ -800,7 +806,7 @@ func (rm *ResourceMonitor) checkAlerts() {
 		)
 		rm.metricsExported.Store(true)
 
-		rm.sendResourceEvent(resourceType, resourceTypeLabel, limit, utilization, alertLevel)
+		rm.sendResourceEvent(resourceType, limit, utilization)
 
 		if alertLevel > AlertNone {
 			manager := alerting.GetGlobalManager()
@@ -857,7 +863,7 @@ func alertLevelFor(utilization uint32) uint32 {
 
 // sendResourceEvent reports one resource's utilization on every tick, below
 // the warning threshold as well.
-func (rm *ResourceMonitor) sendResourceEvent(resourceType uint32, resourceTypeLabel string, limit *ResourceLimit, utilization uint64, alertLevel uint32) {
+func (rm *ResourceMonitor) sendResourceEvent(resourceType uint32, limit *ResourceLimit, utilization uint64) {
 	if rm.eventChan == nil {
 		return
 	}
@@ -873,17 +879,93 @@ func (rm *ResourceMonitor) sendResourceEvent(resourceType uint32, resourceTypeLa
 		Target:      rm.cgroupPath,
 		Timestamp:   uint64(time.Now().UnixNano()),
 	}
+	rm.offerEvent(resourceType, event)
+}
+
+// offerEvent hands a resource event to the pipeline. The event channel is
+// shared with the ring buffer reader, which refills a freed slot within
+// microseconds under load, so a one-shot send every tick would almost never
+// win. An event that cannot go straight in waits here, newest per resource,
+// and deliverLoop sends it with a blocking send: a blocked sender is handed
+// the next freed slot before any non-blocking one.
+func (rm *ResourceMonitor) offerEvent(resourceType uint32, event *events.Event) {
+	rm.pendingMu.Lock()
+	_, waiting := rm.pending[resourceType]
+	if !waiting && !rm.inFlight[resourceType] {
+		select {
+		case rm.eventChan <- event:
+			rm.pendingMu.Unlock()
+			return
+		default:
+		}
+	}
+	rm.pending[resourceType] = event
+	report := rm.dropReport
+	rm.pendingMu.Unlock()
 	select {
-	case rm.eventChan <- event:
-		logger.Debug("Resource limit event sent",
-			zap.String("resource_type", resourceTypeLabel),
-			zap.Uint64("utilization", utilization),
-			zap.Uint32("alert_level", alertLevel))
+	case rm.pendingWake <- struct{}{}:
 	default:
-		if alertLevel > AlertNone {
-			logger.Warn("Failed to send resource limit event, channel full",
-				zap.String("resource_type", resourceTypeLabel),
-				zap.Uint64("utilization", utilization))
+	}
+	if waiting && report != nil {
+		report(ResourceReadingReplacedReason, 1)
+	}
+}
+
+// ResourceReadingReplacedReason is the drop reason reported when a reading
+// still waiting for the pipeline is superseded by the next tick's reading:
+// delivery fell a whole interval behind.
+const ResourceReadingReplacedReason = "resource_reading_replaced"
+
+// SetDropReporter installs the callback told about readings superseded
+// before the pipeline accepted them.
+func (rm *ResourceMonitor) SetDropReporter(report func(reason string, n int)) {
+	rm.pendingMu.Lock()
+	rm.dropReport = report
+	rm.pendingMu.Unlock()
+}
+
+// takePending moves the waiting events, in resource order, to in flight, so
+// a newer event for the same resource waits behind them instead of
+// overtaking them.
+func (rm *ResourceMonitor) takePending() []*events.Event {
+	rm.pendingMu.Lock()
+	defer rm.pendingMu.Unlock()
+	out := make([]*events.Event, 0, len(rm.pending))
+	for _, resourceType := range knownResourceTypes {
+		if ev, ok := rm.pending[resourceType]; ok {
+			out = append(out, ev)
+			delete(rm.pending, resourceType)
+			rm.inFlight[resourceType] = true
+		}
+	}
+	return out
+}
+
+func (rm *ResourceMonitor) delivered(resourceType uint32) {
+	rm.pendingMu.Lock()
+	delete(rm.inFlight, resourceType)
+	rm.pendingMu.Unlock()
+}
+
+func (rm *ResourceMonitor) deliverLoop(ctx context.Context) {
+	defer rm.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-rm.stopCh:
+			return
+		case <-rm.pendingWake:
+		}
+		for _, ev := range rm.takePending() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-rm.stopCh:
+				return
+			case rm.eventChan <- ev:
+				rm.delivered(ev.TCPState)
+			}
 		}
 	}
 }

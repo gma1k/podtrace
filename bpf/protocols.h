@@ -20,6 +20,7 @@
 #define FCGI_STDERR          7
 
 #include "h2_frame.h"
+#include "l7_rules.h"
 
 /* === HPACK Static Table Shortcuts === */
 #define HPACK_METHOD_GET     0x82   /* :method = GET  (index 2) */

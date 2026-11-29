@@ -1,15 +1,25 @@
 package probes
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func TestPoolExhaustionIsNotHookedForLibrariesWithoutAWaitPoint(t *testing.T) {
+func TestPoolProbeConfigsKeepAcquireAndReleaseOnly(t *testing.T) {
 	for _, cfg := range databaseProbeConfigs() {
-		if cfg.name != "postgresql" && cfg.name != "mysql" {
-			continue
+		if cfg.acquireProg == "" || cfg.releaseProg == "" {
+			t.Errorf("%s lost its acquire/release lifecycle probes", cfg.name)
 		}
-		if cfg.exhaustSymbol != "" || cfg.exhaustProg != "" {
-			t.Errorf("%s hooks %q as pool exhaustion, which reports the connection's age on every query",
-				cfg.name, cfg.exhaustSymbol)
+		if slices.Contains(cfg.acquireSymbols, "sqlite3_step") || cfg.releaseSymbol == "sqlite3_step" {
+			t.Errorf("%s hooks sqlite3_step, whose gap after prepare is a statement's age, not a pool wait", cfg.name)
+		}
+	}
+}
+
+func TestSQLiteStepIsNotAttachedAsAPoolProbe(t *testing.T) {
+	for _, prog := range []string{"uprobe_sqlite3_step", "uretprobe_sqlite3_step"} {
+		if _, ok := probeGroupMap[prog]; ok {
+			t.Errorf("%s is still grouped; sqlite has no pool, so the prepare-to-step gap is not a pool wait", prog)
 		}
 	}
 }

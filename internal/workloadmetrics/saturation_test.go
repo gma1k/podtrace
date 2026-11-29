@@ -197,22 +197,37 @@ func TestConnectionCountersSeparateOpensFromCloses(t *testing.T) {
 	}
 }
 
-func TestNoFamilyClaimsToMeasurePoolExhaustion(t *testing.T) {
+func TestQueuedPoolAcquisitionsAreCounted(t *testing.T) {
 	sink, reg := newTestSink(t, 0)
 	exportAll(t, sink,
-		connectionEvent(events.EventPoolExhausted, "postgresql-pool"),
-		connectionEvent(events.EventPoolExhausted, "postgresql-pool"),
+		connectionEvent(events.EventPoolExhausted, "go-database-sql"),
+		connectionEvent(events.EventPoolExhausted, "go-database-sql"),
 	)
 
+	metrics := gather(t, reg, "podtrace_workload_db_pool_exhausted_total")
+	if len(metrics) != 1 || metrics[0].GetCounter().GetValue() != 2 {
+		t.Fatalf("db_pool_exhausted_total = %v, want one series counting 2", metrics)
+	}
 	families, err := reg.Gather()
 	if err != nil {
 		t.Fatalf("Gather: %v", err)
 	}
 	for _, f := range families {
-		name := f.GetName()
-		if strings.Contains(name, "pool_exhausted") || strings.Contains(name, "pool_wait") {
-			t.Errorf("%s is exported; it would report connection age as pool wait time", name)
+		if strings.Contains(f.GetName(), "pool_wait") {
+			t.Errorf("%s is exported; the queue wait belongs to db_connection_acquire_seconds", f.GetName())
 		}
+	}
+}
+
+func TestKernelCountedPoolExhaustionReachesTheCounter(t *testing.T) {
+	sink, reg := kernelSink(t)
+	row := kernelRow(events.EventPoolExhausted, 0, 0, 7, 0, 0)
+	if !sink.ingestKernelRow(&row) {
+		t.Fatal("a kernel-counted exhaustion row was not ingested")
+	}
+	metrics := gather(t, reg, "podtrace_workload_db_pool_exhausted_total")
+	if len(metrics) != 1 || metrics[0].GetCounter().GetValue() != 7 {
+		t.Fatalf("db_pool_exhausted_total = %v, want 7 from the bypass-mode kernel table", metrics)
 	}
 }
 

@@ -359,9 +359,9 @@ to CRs, see [docs/migration.md](docs/migration.md).
 - **DNS Tracking**: Monitors DNS lookups with latency and error tracking
 - **Database Query Tracing**: Tracks PostgreSQL and MySQL query execution with pattern extraction and latency analysis
 - **TLS/SSL Handshake Tracking**: Track TLS handshake latency, errors and failures
-- **Connection Pool Monitoring**: Tracks connection pool usage, monitors pool exhaustion, and tracks connection reuse patterns
+- **Connection Pool Monitoring**: Pool usage and connection reuse, plus Go `database/sql` saturation: utilization, queued callers and wait time
 - **Redis Tracing**: Captures hiredis `redisCommand` / `redisCommandArgv` calls with command name and latency (no application changes required)
-- **Memcached Tracing**: Captures libmemcached `get`, `set`, and `delete` operations with key and value size
+- **Memcached Tracing**: Captures libmemcached `get`, `set` and `delete` with latency, value size and cache misses, counted on their own so the error rate shows only real failures
 - **FastCGI / PHP-FPM Tracing**: Tracks FastCGI request URI, method, and end-to-end latency via unix-socket kprobes (BTF-only)
 - **gRPC Method Tracing**: Extracts gRPC method paths from HTTP/2 HEADERS frames via a second kprobe on `tcp_sendmsg` (BTF-only)
 - **Kafka Tracing**: Tracks librdkafka `rd_kafka_produce` and `rd_kafka_consumer_poll` with topic name, payload size, and latency

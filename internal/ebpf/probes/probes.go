@@ -640,11 +640,8 @@ type dbProbeConfig struct {
 	libPatterns    []string
 	acquireSymbols []string
 	releaseSymbol  string
-	exhaustSymbol  string
 	acquireProg    string
 	releaseProg    string
-	exhaustProg    string
-	exhaustRetProg string
 }
 
 // databaseProbeConfigs is the connection-lifecycle probe configuration, one
@@ -656,11 +653,8 @@ func databaseProbeConfigs() []dbProbeConfig {
 			libPatterns:    []string{"libsqlite3.so.0", "libsqlite3.so", "sqlite3.so"},
 			acquireSymbols: []string{"sqlite3_prepare_v2", "sqlite3_prepare", "sqlite3_prepare16", "sqlite3_prepare16_v2"},
 			releaseSymbol:  "sqlite3_finalize",
-			exhaustSymbol:  "sqlite3_step",
 			acquireProg:    "uprobe_sqlite3_prepare_v2",
 			releaseProg:    "uretprobe_sqlite3_finalize",
-			exhaustProg:    "uprobe_sqlite3_step",
-			exhaustRetProg: "uretprobe_sqlite3_step",
 		},
 		{
 			name:           "postgresql",
@@ -771,7 +765,7 @@ func AttachPoolProbesWithPID(coll *ebpf.Collection, containerID string, pid uint
 				logger.Debug("Attached pool acquire probe", zap.String("database", dbConfig.name), zap.String("symbol", symbol), zap.String("path", path))
 			}
 			if acquireAttached == 0 {
-				logger.Debug("No pool acquire probe attached; release and exhaustion events are suppressed because they key off acquire state",
+				logger.Debug("No pool acquire probe attached; release events are suppressed because they key off acquire state",
 					zap.String("database", dbConfig.name), zap.String("path", path),
 					zap.Strings("symbols", dbConfig.acquireSymbols))
 			}
@@ -784,29 +778,6 @@ func AttachPoolProbesWithPID(coll *ebpf.Collection, containerID string, pid uint
 						logger.Debug("Attached pool release probe", zap.String("database", dbConfig.name), zap.String("path", path))
 					} else if !strings.Contains(err.Error(), fmt.Sprintf("symbol %s not found", dbConfig.releaseSymbol)) {
 						logger.Debug("Pool release probe unavailable", zap.String("database", dbConfig.name), zap.String("path", path), zap.Error(err))
-					}
-				}
-			}
-
-			if dbConfig.exhaustProg != "" && dbConfig.exhaustSymbol != "" {
-				if prog := coll.Programs[dbConfig.exhaustProg]; prog != nil {
-					l, err := exe.Uprobe(dbConfig.exhaustSymbol, prog, nil)
-					if err == nil {
-						links = append(links, l)
-						logger.Debug("Attached pool exhaustion probe", zap.String("database", dbConfig.name), zap.String("path", path))
-					} else if !strings.Contains(err.Error(), fmt.Sprintf("symbol %s not found", dbConfig.exhaustSymbol)) {
-						logger.Debug("Pool exhaustion probe unavailable", zap.String("database", dbConfig.name), zap.String("path", path), zap.Error(err))
-					}
-				}
-			}
-
-			if dbConfig.exhaustRetProg != "" && dbConfig.exhaustSymbol != "" {
-				if prog := coll.Programs[dbConfig.exhaustRetProg]; prog != nil {
-					l, err := exe.Uretprobe(dbConfig.exhaustSymbol, prog, nil)
-					if err == nil {
-						links = append(links, l)
-					} else if !strings.Contains(err.Error(), fmt.Sprintf("symbol %s not found", dbConfig.exhaustSymbol)) {
-						logger.Debug("Pool exhaustion retprobe unavailable", zap.String("database", dbConfig.name), zap.String("path", path), zap.Error(err))
 					}
 				}
 			}

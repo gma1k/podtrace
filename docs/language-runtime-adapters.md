@@ -20,7 +20,7 @@ Events emitted:
 
 ## Memcached
 
-Attaches to libmemcached (`memcached_get`, `memcached_set`, `memcached_delete`). Captures operation, key, and value size.
+Attaches to libmemcached (`memcached_get`, `memcached_set`, `memcached_delete`). Captures the operation and the value size. A cache miss (`MEMCACHED_NOTFOUND`) is a successful lookup, not an error.
 
 ```bash
 # No configuration needed — libmemcached is detected automatically
@@ -30,8 +30,8 @@ Attaches to libmemcached (`memcached_get`, `memcached_set`, `memcached_delete`).
 Events emitted:
 
 ```
-[CACHE] get session:abc123 took 0.15ms
-[CACHE] set session:abc123 took 0.22ms (1024 bytes)
+[CACHE] get took 0.15ms
+[CACHE] set took 0.22ms (1024 bytes)
 ```
 
 ## FastCGI / PHP-FPM

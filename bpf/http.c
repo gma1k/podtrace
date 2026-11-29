@@ -131,6 +131,20 @@ static __noinline void http_capture_traceparent(void *base, u64 avail, char *out
 
 static const struct http_req http_req_zero = {};
 
+static __always_inline int http_req_holds_conn(const struct http_req *r, u8 inbound, u64 now)
+{
+	return http_req_holds_conn_state(r->inbound, r->answered, r->touched_ns, inbound, now);
+}
+
+static __always_inline void http_peer_spoke(u64 conn, u8 inbound)
+{
+	struct http_req *req = bpf_map_lookup_elem(&http_reqs, &conn);
+	if (req && http_response_matches(req->answered, req->inbound, inbound)) {
+		req->answered = 1;
+		req->touched_ns = bpf_ktime_get_ns();
+	}
+}
+
 static __noinline int http_emit_request(void *ctx, void *base, u64 avail,
 					 u8 transport, u64 conn)
 {
@@ -143,6 +157,7 @@ static __noinline int http_emit_request(void *ctx, void *base, u64 avail,
 	char *buf = bpf_map_lookup_elem(&http_scan_buf, &zero);
 	if (!buf)
 		return 0;
+	scratch_claim(SCRATCH_OWNER_HTTP_SCAN);
 	u32 read_len = (avail < HTTP_INSPECT_LEN) ? (u32)avail : HTTP_INSPECT_LEN;
 	if (bpf_probe_read_user(buf, read_len, base) != 0)
 		return 0;
@@ -167,14 +182,24 @@ static __noinline int http_emit_request(void *ctx, void *base, u64 avail,
 	if (p == 0)
 		return 0;
 
+	u64 now = request_id_now();
+	struct http_req *held = bpf_map_lookup_elem(&http_reqs, &conn);
+	if (held && http_req_holds_conn(held, inbound ? 1 : 0, now))
+		return 1;
+
 	bpf_map_update_elem(&http_reqs, &conn, &http_req_zero, BPF_ANY);
 	struct http_req *req = bpf_map_lookup_elem(&http_reqs, &conn);
 	if (!req)
 		return 0;
-	u64 now = request_id_now();
 	req->start_ns = now;
+	req->touched_ns = now;
+	req->inbound = inbound ? 1 : 0;
 	req->method = (u8)http_method_code((const u8 *)buf);
 	bpf_probe_read_kernel(req->endpoint, p & (MAX_STRING_LEN - 1), buf);
+	if (!scratch_held(SCRATCH_OWNER_HTTP_SCAN)) {
+		bpf_map_delete_elem(&http_reqs, &conn);
+		return 1;
+	}
 	u8 method = req->method;
 
 	u32 pid = agent_ns_tgid();
@@ -196,6 +221,8 @@ static __noinline int http_emit_request(void *ctx, void *base, u64 avail,
 		e->http_method = method;
 		bpf_probe_read_kernel_str(e->target, sizeof(e->target), req->endpoint);
 		http_capture_traceparent(base, avail, e->details);
+		if (!scratch_held(SCRATCH_OWNER_HTTP_SCAN))
+			e->details[0] = '\0';
 		fill_event_peer(e);
 		if (!agg_absorbed(e, 0)) {
 			capture_user_stack(ctx, pid, tid, e);
@@ -210,20 +237,20 @@ static __noinline int http_emit_response(void *ctx, void *base, u64 len,
 {
 	u8 inbound = transport & HTTP_INBOUND;
 	transport &= ~HTTP_INBOUND;
-	if (!base || len == 0 || len >= MAX_BYTES_THRESHOLD)
+	if (!base || len == 0)
 		return 0;
 
-	u32 read_len = (u32)len;
-	if (read_len > HTTP_INSPECT_LEN)
-		read_len = HTTP_INSPECT_LEN;
+	u32 read_len = len < HTTP_INSPECT_LEN ? (u32)len : HTTP_INSPECT_LEN;
 
 	u8 buf[HTTP_INSPECT_LEN] = {};
 	if (bpf_probe_read_user(buf, read_len, base) != 0)
 		return 0;
 
 	if (!(buf[0] == 'H' && buf[1] == 'T' && buf[2] == 'T' && buf[3] == 'P' &&
-	      buf[4] == '/' && buf[5] == '1' && buf[6] == '.'))
+	      buf[4] == '/' && buf[5] == '1' && buf[6] == '.')) {
+		http_peer_spoke(conn, inbound ? 1 : 0);
 		return 0;
+	}
 
 	char status[4] = {};
 	u32 si = 0;
@@ -240,8 +267,10 @@ static __noinline int http_emit_response(void *ctx, void *base, u64 len,
 			break;
 		status[si++] = c;
 	}
-	if (si != 3)
+	if (si != 3) {
+		http_peer_spoke(conn, inbound ? 1 : 0);
 		return 0;
+	}
 	status[si] = '\0';
 
 	if (status[0] == '1')
@@ -251,7 +280,7 @@ static __noinline int http_emit_response(void *ctx, void *base, u64 len,
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 
 	struct http_req *req = bpf_map_lookup_elem(&http_reqs, &conn);
-	if (!req)
+	if (!req || !http_response_matches(req->answered, req->inbound, inbound ? 1 : 0))
 		return 0;
 
 	u64 latency_ns = calc_latency(req->start_ns);
@@ -278,7 +307,8 @@ static __noinline int http_emit_response(void *ctx, void *base, u64 len,
 			emit_event(e);
 		}
 	}
-	bpf_map_delete_elem(&http_reqs, &conn);
+	req->answered = 1;
+	req->touched_ns = bpf_ktime_get_ns();
 	return 1;
 }
 
@@ -394,9 +424,11 @@ static __always_inline int ssl_write_dispatch(struct pt_regs *ctx, u64 ssl, void
 	else if (peek[0] == 'H' && peek[1] == 'T' && peek[2] == 'T' && peek[3] == 'P' &&
 		 peek[4] == '/' && peek[5] == '1' && peek[6] == '.')
 		http_emit_response(ctx, base, num, HTTP_TRANSPORT_TLS, ssl);
-	else
+	else {
+		http_peer_spoke(ssl, 0);
 		h2_emit_frames(base, num, ssl, H2_DIR_EGRESS,
 			       HTTP_TRANSPORT_H2_TLS);
+	}
 	return 0;
 }
 
@@ -520,9 +552,11 @@ static __always_inline int ssl_read_complete(struct pt_regs *ctx, void *base, u6
 		http_emit_response(ctx, base, n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
 	else if (http_method_len(peek) > 0)
 		http_emit_request(ctx, base, n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
-	else
+	else {
+		http_peer_spoke(conn, 1);
 		h2_emit_frames(base, n, conn, H2_DIR_INGRESS,
 			       HTTP_TRANSPORT_H2_TLS);
+	}
 	return 0;
 }
 

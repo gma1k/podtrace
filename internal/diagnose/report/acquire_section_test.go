@@ -63,21 +63,38 @@ func TestAcquisitionSubsectionNamesWhatItCannotDistinguish(t *testing.T) {
 	}
 }
 
-func TestAcquisitionWaitsDoNotOverwriteExhaustionWaits(t *testing.T) {
+func TestQueuedAndBlockingAcquisitionsRenderSideBySide(t *testing.T) {
 	d := &mockDiagnostician{events: []*events.Event{
 		{Type: events.EventPoolAcquire},
 		{Type: events.EventPoolRelease},
-		{Type: events.EventPoolExhausted, LatencyNS: 9_000_000_000},
+		{Type: events.EventPoolExhausted, Target: "go-database-sql", LatencyNS: 9_000_000},
 		acquireWaitEvent(50),
 	}}
 
 	got := GeneratePoolSection(d, time.Minute)
 
-	if !strings.Contains(got, "Pool exhaustion events") {
-		t.Errorf("the client-library exhaustion figures vanished:\n%s", got)
+	for _, want := range []string{"Blocking acquisitions: 1", "Queued on an exhausted pool: 1", "Queue wait: avg 9.00ms, max 9.00ms"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
 	}
-	if !strings.Contains(got, "Connection acquisition") {
-		t.Errorf("the acquisition figures vanished:\n%s", got)
+	if !strings.Contains(got, "OK - Pool operating normally") {
+		t.Errorf("Go queueing must not judge the client-library pool counters:\n%s", got)
+	}
+}
+
+func TestQueuedAcquisitionsRenderWithoutABlockingWait(t *testing.T) {
+	d := &mockDiagnostician{events: []*events.Event{
+		{Type: events.EventPoolExhausted, Target: "go-database-sql", LatencyNS: 400_000},
+	}}
+
+	got := GeneratePoolSection(d, time.Minute)
+
+	if !strings.Contains(got, "Queued on an exhausted pool: 1") || strings.Contains(got, "Blocking acquisitions") {
+		t.Errorf("a queued acquisition under the 1ms floor must still render, alone:\n%s", got)
+	}
+	if !strings.Contains(got, "WARNING - callers queued for a connection") {
+		t.Errorf("queueing must carry a warning:\n%s", got)
 	}
 }
 
@@ -119,25 +136,19 @@ func TestClientLibraryCountersStillRenderWhenThatPathSawEvents(t *testing.T) {
 	}
 }
 
-func TestExhaustionFiguresAreNamedConsistentlyEverywhere(t *testing.T) {
+func TestExhaustionIsReportedAsAQueueWaitOnlyOnce(t *testing.T) {
 	d := &mockDiagnostician{events: []*events.Event{
-		{Type: events.EventPoolAcquire},
-		{Type: events.EventPoolRelease},
-		{Type: events.EventPoolExhausted, LatencyNS: 100_000_000},
+		{Type: events.EventPoolAcquire, Target: "go-database-sql"},
+		{Type: events.EventPoolRelease, Target: "go-database-sql"},
+		{Type: events.EventPoolExhausted, Target: "go-database-sql", LatencyNS: 100_000_000},
 	}}
 
 	got := GeneratePoolSection(d, time.Minute)
 
-	if strings.Contains(got, "wait time") {
-		t.Errorf("the report still calls a connection age a wait time:\n%s\n\nThe "+
-			"client-library probe timestamps a connection when it is acquired and never "+
-			"refreshes it, so the figure is how long the connection had been held. The "+
-			"section carries a real queue time right below it, and two different numbers "+
-			"sharing one name is how an operator reads the wrong one.", got)
+	if strings.Contains(got, "connection age") || strings.Contains(got, "Exhaustion events") {
+		t.Errorf("exhaustion is rendered with the old connection-age meaning:\n%s", got)
 	}
-	if n := strings.Count(got, "connection age at query"); n < 2 {
-		t.Errorf("only %d of the two blocks name it as a connection age:\n%s\n\nThe "+
-			"per-pool block renders the same figure as the summary above it, so the two "+
-			"drifting apart puts both names in one report.", n, got)
+	if n := strings.Count(got, "Queued on an exhausted pool"); n != 1 {
+		t.Errorf("exhaustion rendered %d times, want once:\n%s", n, got)
 	}
 }

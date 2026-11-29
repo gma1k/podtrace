@@ -230,12 +230,12 @@ func dbSystem(t events.EventType) string {
 }
 
 // dbOperationName renders semconv's db.operation.name. Redis and Memcached
-// probes capture the command alone, in Details.
+// events carry the command in Details.
 func dbOperationName(e *events.Event) string {
 	if e.Type == events.EventDBQuery {
 		return sqlOperation(e.Target)
 	}
-	return firstLine(e.Details)
+	return events.CacheCommand(e.Details)
 }
 
 // sqlOperation is a statement's leading keyword, uppercased as semconv's

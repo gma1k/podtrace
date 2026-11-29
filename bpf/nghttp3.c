@@ -136,6 +136,7 @@ static __always_inline struct h3_txn_record *nghttp3_collect(u64 nva, u64 nvlen)
 	if (!s)
 		return NULL;
 	struct h3_txn_record *rec = &s->rec;
+	scratch_claim(SCRATCH_OWNER_H3_TXN);
 	__builtin_memset(rec, 0, sizeof(*rec));
 
 	u32 count = nvlen > NGHTTP3_NV_MAX ? NGHTTP3_NV_MAX : (u32)nvlen;
@@ -158,14 +159,29 @@ h3_adapter_key(u64 conn, u64 stream_id)
 	return k;
 }
 
+static const struct h3_txn_record h3_txn_record_zero = {};
+
+static __always_inline void h3_txn_output(const struct h3_txn_record *rec, int from_scratch)
+{
+	struct h3_txn_record *out = bpf_ringbuf_reserve(&h3_txn_events, sizeof(*out), 0);
+	if (!out)
+		return;
+	if (bpf_probe_read_kernel(out, sizeof(*out), rec) != 0 ||
+	    (from_scratch && !scratch_held(SCRATCH_OWNER_H3_TXN))) {
+		bpf_ringbuf_discard(out, 0);
+		return;
+	}
+	bpf_ringbuf_submit(out, 0);
+}
+
 static __always_inline void h3_adapter_emit(struct h3_txn_record *rec,
-					    u8 is_client, u8 flags)
+					    u8 is_client, u8 flags, int from_scratch)
 {
 	rec->cgroup_id = bpf_get_current_cgroup_id();
 	rec->pid = agent_ns_tgid();
 	rec->is_client = is_client;
 	rec->flags = flags;
-	bpf_ringbuf_output(&h3_txn_events, rec, sizeof(*rec), 0);
+	h3_txn_output(rec, from_scratch);
 }
 
 static __always_inline u64 h3_adapter_epoch(u64 conn)
@@ -219,17 +235,14 @@ static __always_inline void h3_adapter_first_inbound(u64 conn, u64 stream_id)
 			return;
 		if (h3_adapter_is_client(conn) || h3_adapter_stream_was_finished(&k, conn))
 			return;
-		u32 zero = 0;
-		struct h3_txn_scratch *s = bpf_map_lookup_elem(&h3_txn_scratch_map, &zero);
-		if (!s)
+		bpf_map_update_elem(&h3_adapter_streams, &k, &h3_txn_record_zero, BPF_ANY);
+		struct h3_txn_record *rec = bpf_map_lookup_elem(&h3_adapter_streams, &k);
+		if (!rec)
 			return;
-		struct h3_txn_record *rec = &s->rec;
-		__builtin_memset(rec, 0, sizeof(*rec));
 		rec->timestamp = request_id_now();
 		rec->flags = H3_ADAPTER_KIND_ARRIVAL;
 		rec->adapter_conn = conn;
 		rec->adapter_stream = stream_id;
-		bpf_map_update_elem(&h3_adapter_streams, &k, rec, BPF_ANY);
 		oncpu_begin_thread_request(ONCPU_KIND_H3, conn, stream_id, rec->timestamp);
 		return;
 	}
@@ -238,12 +251,12 @@ static __always_inline void h3_adapter_first_inbound(u64 conn, u64 stream_id)
 	u64 now = bpf_ktime_get_ns();
 	st->latency_ns = now > st->timestamp ? now - st->timestamp : 0;
 	st->status = 0;
-	h3_adapter_emit(st, 1, 0);
+	h3_adapter_emit(st, 1, 0, 0);
 	bpf_map_delete_elem(&h3_adapter_streams, &k);
 }
 
 static __always_inline void h3_adapter_stash_request(struct h3_txn_record *rec,
-						     u64 conn, u64 stream_id)
+						     u64 conn, u64 stream_id, int from_scratch)
 {
 	struct h3_adapter_stream_key k = h3_adapter_key(conn, stream_id);
 	rec->timestamp = bpf_ktime_get_ns();
@@ -251,6 +264,8 @@ static __always_inline void h3_adapter_stash_request(struct h3_txn_record *rec,
 	rec->adapter_conn = conn;
 	rec->adapter_stream = stream_id;
 	bpf_map_update_elem(&h3_adapter_streams, &k, rec, BPF_ANY);
+	if (from_scratch && !scratch_held(SCRATCH_OWNER_H3_TXN))
+		bpf_map_delete_elem(&h3_adapter_streams, &k);
 }
 
 static __always_inline void h3_adapter_respond(struct h3_txn_record *rec,
@@ -268,7 +283,7 @@ static __always_inline void h3_adapter_respond(struct h3_txn_record *rec,
 		oncpu_finish_thread_request(ONCPU_KIND_H3, conn, rec->timestamp, rec->latency_ns);
 	}
 	h3_adapter_stream_finished(&k, conn);
-	h3_adapter_emit(rec, 0, H3_TXN_F_RESP_ONLY);
+	h3_adapter_emit(rec, 0, H3_TXN_F_RESP_ONLY, 1);
 }
 
 SEC("uprobe/nghttp3_submit_request")
@@ -281,7 +296,7 @@ int uprobe_nghttp3_submit_request(struct pt_regs *ctx)
 		nghttp3_collect((u64)PT_REGS_PARM3(ctx), (u64)PT_REGS_PARM4(ctx));
 	if (rec)
 		h3_adapter_stash_request(rec, (u64)PT_REGS_PARM1(ctx),
-					 (u64)PT_REGS_PARM2(ctx));
+					 (u64)PT_REGS_PARM2(ctx), 1);
 	return 0;
 }
 
@@ -296,6 +311,57 @@ int uprobe_nghttp3_submit_response(struct pt_regs *ctx)
 		h3_adapter_respond(rec, (u64)PT_REGS_PARM1(ctx),
 				   (u64)PT_REGS_PARM2(ctx));
 	return 0;
+}
+
+#define H3_CHUNK_EMITTED 0
+#define H3_CHUNK_UNREADABLE 1
+#define H3_CHUNK_LOST 2
+
+#define H3_CHUNK_OUT(cap)							\
+	do {									\
+		struct h3_stream_chunk *r = bpf_ringbuf_reserve(&h3_stream_chunks, \
+			__builtin_offsetof(struct h3_stream_chunk, data) + (cap), 0); \
+		if (!r)								\
+			return H3_CHUNK_LOST;					\
+		barrier_var(n);							\
+		if (n > (cap))							\
+			n = (cap);						\
+		if (n && bpf_probe_read_user(r->data, n, src) != 0) {		\
+			bpf_ringbuf_discard(r, 0);				\
+			return H3_CHUNK_UNREADABLE;				\
+		}								\
+		r->tgid = k->tgid;						\
+		r->conn = k->conn;						\
+		r->stream_id = k->stream_id;					\
+		r->stream_len = stream_len;					\
+		r->copied_len = n;						\
+		r->offset = offset;						\
+		r->flags = flags;						\
+		bpf_ringbuf_submit(r, 0);					\
+		return H3_CHUNK_EMITTED;					\
+	} while (0)
+
+static __always_inline int h3_chunk_emit(const struct h3_capture_key *k, u32 stream_len,
+					 u32 offset, u32 flags, const void *src, u32 n)
+{
+	if (n <= 128)
+		H3_CHUNK_OUT(128);
+	H3_CHUNK_OUT(H3_CHUNK_DATA_MAX);
+}
+
+static __always_inline int h3_encoder_budget_take(const struct h3_capture_key *k, u64 n)
+{
+	u64 now = bpf_ktime_get_ns();
+	struct h3_encoder_budget *b = bpf_map_lookup_elem(&h3_encoder_budget, k);
+	if (!b || now - b->window_start > H3_ENCODER_BUDGET_WINDOW_NS) {
+		struct h3_encoder_budget fresh = { .window_start = now, .bytes = n };
+		bpf_map_update_elem(&h3_encoder_budget, k, &fresh, BPF_ANY);
+		return n <= H3_ENCODER_BUDGET_BYTES;
+	}
+	if (b->bytes + n > H3_ENCODER_BUDGET_BYTES)
+		return 0;
+	b->bytes += n;
+	return 1;
 }
 
 static __always_inline void h3_capture_stream_bytes(u64 conn, u64 stream_id,
@@ -315,7 +381,9 @@ static __always_inline void h3_capture_stream_bytes(u64 conn, u64 stream_id,
 	u32 *cp = bpf_map_lookup_elem(&h3_stream_captured, &k);
 	if (cp)
 		state = *cp;
-	u32 captured = state & ~H3_CAPTURED_UNCAPPED;
+	if (state & H3_CAPTURED_DROPPED)
+		return;
+	u32 captured = state & H3_CAPTURED_MASK;
 	u8 uncapped = (state & H3_CAPTURED_UNCAPPED) != 0;
 	if (captured == 0 && (stream_id & 0x2)) {
 		u8 type = 0;
@@ -325,10 +393,17 @@ static __always_inline void h3_capture_stream_bytes(u64 conn, u64 stream_id,
 	}
 	if (!uncapped && captured >= H3_STREAM_CAPTURE_MAX)
 		return;
-	u32 zero = 0;
-	struct h3_stream_chunk *c = bpf_map_lookup_elem(&h3_chunk_scratch, &zero);
-	if (!c)
-		return;
+	if (uncapped) {
+		u64 want = srclen < (u64)H3_CHUNKS_PER_READ * H3_CHUNK_DATA_MAX ?
+			   srclen : (u64)H3_CHUNKS_PER_READ * H3_CHUNK_DATA_MAX;
+		if ((u64)captured + want > H3_CAPTURED_MASK || !h3_encoder_budget_take(&k, want)) {
+			u32 stream_len = srclen < 0xffffffffULL ? (u32)srclen : 0xffffffffU;
+			h3_chunk_emit(&k, stream_len, captured, 0, (void *)src, 0);
+			state = captured | H3_CAPTURED_UNCAPPED | H3_CAPTURED_DROPPED;
+			bpf_map_update_elem(&h3_stream_captured, &k, &state, BPF_ANY);
+			return;
+		}
+	}
 	u64 done = 0;
 	for (int i = 0; i < H3_CHUNKS_PER_READ; i++) {
 		if (done >= srclen)
@@ -341,21 +416,14 @@ static __always_inline void h3_capture_stream_bytes(u64 conn, u64 stream_id,
 			break;
 		u8 more = left > n && i + 1 < H3_CHUNKS_PER_READ &&
 			  (uncapped || captured + n < H3_STREAM_CAPTURE_MAX);
-		c->tgid = ck.tgid;
-		c->conn = conn;
-		c->stream_id = stream_id;
-		c->stream_len = (left > n && !more) ? (u32)left : n;
-		c->copied_len = n;
-		c->offset = captured;
-		c->flags = 0;
-		if (bpf_probe_read_user(c->data, n, (void *)(src + done)) != 0)
-			break;
-		bpf_ringbuf_output(&h3_stream_chunks, c,
-				   __builtin_offsetof(struct h3_stream_chunk, data) + n, 0);
+		u32 stream_len = (left > n && !more) ? (u32)left : n;
+		int rc = h3_chunk_emit(&k, stream_len, captured, 0, (void *)(src + done), n);
 		captured += n;
 		done += n;
+		if (rc != H3_CHUNK_EMITTED)
+			break;
 	}
-	state = (captured & ~H3_CAPTURED_UNCAPPED) | (uncapped ? H3_CAPTURED_UNCAPPED : 0);
+	state = (captured & H3_CAPTURED_MASK) | (uncapped ? H3_CAPTURED_UNCAPPED : 0);
 	bpf_map_update_elem(&h3_stream_captured, &k, &state, BPF_ANY);
 }
 
@@ -383,8 +451,8 @@ int uprobe_nghttp3_conn_del(struct pt_regs *ctx)
 	struct h3_conn_key ck = { .tgid = agent_ns_tgid(), .conn = conn };
 	u64 epoch = bpf_ktime_get_ns();
 	bpf_map_update_elem(&h3_conn_epoch, &ck, &epoch, BPF_ANY);
-	u32 zero = 0;
-	struct h3_stream_chunk *c = bpf_map_lookup_elem(&h3_chunk_scratch, &zero);
+	struct h3_stream_chunk *c = bpf_ringbuf_reserve(&h3_stream_chunks,
+		__builtin_offsetof(struct h3_stream_chunk, data), 0);
 	if (!c)
 		return 0;
 	c->tgid = ck.tgid;
@@ -394,7 +462,6 @@ int uprobe_nghttp3_conn_del(struct pt_regs *ctx)
 	c->copied_len = 0;
 	c->offset = 0;
 	c->flags = H3_CHUNK_F_CONN_CLOSED;
-	bpf_ringbuf_output(&h3_stream_chunks, c,
-			   __builtin_offsetof(struct h3_stream_chunk, data), 0);
+	bpf_ringbuf_submit(c, 0);
 	return 0;
 }

@@ -54,6 +54,7 @@ int uprobe_go_tls_write(struct pt_regs *ctx)
 	} else if (go_tls_is_http1_response(peek)) {
 		http_emit_response(ctx, base, avail, HTTP_TRANSPORT_TLS, conn);
 	} else {
+		http_peer_spoke(conn, 0);
 		h2_emit_frames(base, avail, conn, H2_DIR_EGRESS,
 			       HTTP_TRANSPORT_H2_TLS);
 	}
@@ -103,8 +104,10 @@ int uprobe_go_tls_read_ret(struct pt_regs *ctx)
 		http_emit_response(ctx, buf, (u64)n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
 	else if (http_method_len(peek) > 0)
 		http_emit_request(ctx, buf, (u64)n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
-	else
+	else {
+		http_peer_spoke(conn, 1);
 		h2_emit_frames(buf, (u64)n, conn, H2_DIR_INGRESS, HTTP_TRANSPORT_H2_TLS);
+	}
 	return 0;
 }
 

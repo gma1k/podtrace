@@ -326,6 +326,7 @@ static __noinline int agg_from_event(struct event *e, s32 status_num)
 		break;
 
 	case EVENT_TCP_RETRANS:
+	case EVENT_POOL_EXHAUSTED:
 		bucketed = 0;
 		break;
 

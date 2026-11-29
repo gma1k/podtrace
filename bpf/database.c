@@ -50,7 +50,6 @@ static inline void handle_pool_acquire(u32 pid, u32 tid, u64 key, u64 now, u32 d
 		new_state.in_use = 1;
 		bpf_map_update_elem(&pool_states, &key, &new_state, BPF_ANY);
 		bpf_map_update_elem(&pool_db_types, &key, &db_type, BPF_ANY);
-		bpf_map_update_elem(&pool_acquire_times, &key, &now, BPF_ANY);
 		emit_pool_event(pid, EVENT_POOL_ACQUIRE, 0, db_type);
 		return;
 	}
@@ -60,7 +59,6 @@ static inline void handle_pool_acquire(u32 pid, u32 tid, u64 key, u64 now, u32 d
 		state->last_use_ns = now;
 		bpf_map_update_elem(&pool_states, &key, state, BPF_ANY);
 		bpf_map_update_elem(&pool_db_types, &key, &db_type, BPF_ANY);
-		bpf_map_update_elem(&pool_acquire_times, &key, &now, BPF_ANY);
 		emit_pool_event(pid, EVENT_POOL_ACQUIRE, 0, db_type);
 	} else {
 		state->last_use_ns = now;
@@ -82,19 +80,6 @@ static inline void handle_pool_release(u32 pid, u32 tid, u64 key) {
 	}
 	bpf_map_delete_elem(&pool_states, &key);
 	bpf_map_delete_elem(&pool_db_types, &key);
-	bpf_map_delete_elem(&pool_acquire_times, &key);
-}
-
-static inline void handle_pool_exhaustion(u32 pid, u32 tid, u64 key, u64 now) {
-	u64 *acquire_time = bpf_map_lookup_elem(&pool_acquire_times, &key);
-	if (acquire_time && now > *acquire_time) {
-		u64 wait_time = now - *acquire_time;
-		if (wait_time > 10000000) {
-			u32 *db_type = bpf_map_lookup_elem(&pool_db_types, &key);
-			u32 db = db_type ? *db_type : DB_TYPE_SQLITE;
-			emit_pool_event(pid, EVENT_POOL_EXHAUSTED, wait_time, db);
-		}
-	}
 }
 
 SEC("uprobe/sqlite3_prepare_v2")
@@ -143,25 +128,6 @@ int uretprobe_sqlite3_finalize(struct pt_regs *ctx) {
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);
 	handle_pool_release(pid, tid, key);
-	return 0;
-}
-
-SEC("uprobe/sqlite3_step")
-int uprobe_sqlite3_step(struct pt_regs *ctx) {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	u64 key = get_pool_key(pid, tid);
-	u64 now = bpf_ktime_get_ns();
-	handle_pool_exhaustion(pid, tid, key, now);
-	return 0;
-}
-
-SEC("uretprobe/sqlite3_step")
-int uretprobe_sqlite3_step(struct pt_regs *ctx) {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	u64 key = get_pool_key(pid, tid);
-	bpf_map_delete_elem(&pool_acquire_times, &key);
 	return 0;
 }
 

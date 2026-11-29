@@ -90,6 +90,16 @@ func countErrors(evs []*events.Event) int {
 	return n
 }
 
+func countMisses(evs []*events.Event) int {
+	n := 0
+	for _, e := range evs {
+		if e != nil && e.IsCacheMiss() {
+			n++
+		}
+	}
+	return n
+}
+
 func operationOrUnknown(e *events.Event) string {
 	if op := spanattributes.Token(e.Details); op != "" {
 		return op
@@ -107,6 +117,9 @@ func formatCommandActivity(d Diagnostician, duration time.Duration, title string
 	result += fmt.Sprintf("  Commands: %d (%.1f/sec)\n", len(cmds), d.CalculateRate(len(cmds), duration))
 	if errs := countErrors(cmds); errs > 0 {
 		result += fmt.Sprintf("  Failed:   %d (%.1f%%)\n", errs, 100*float64(errs)/float64(len(cmds)))
+	}
+	if misses := countMisses(cmds); misses > 0 {
+		result += fmt.Sprintf("  Misses:   %d (%.1f%%)\n", misses, 100*float64(misses)/float64(len(cmds)))
 	}
 	result += "  Top commands:\n"
 	for i, s := range groupOperations(cmds, operationOrUnknown) {

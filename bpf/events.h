@@ -193,6 +193,10 @@ struct h3_txn_record {
 #define H3_STREAM_CAPTURE_MAX  4096
 #define H3_CHUNKS_PER_READ     8
 #define H3_CAPTURED_UNCAPPED   0x80000000u
+#define H3_CAPTURED_DROPPED    0x40000000u
+#define H3_CAPTURED_MASK       0x3fffffffu
+#define H3_ENCODER_BUDGET_BYTES   (256u * 1024u)
+#define H3_ENCODER_BUDGET_WINDOW_NS 1000000000ULL
 #define H3_STREAM_TYPE_ENCODER 0x02
 
 struct h3_stream_chunk {
