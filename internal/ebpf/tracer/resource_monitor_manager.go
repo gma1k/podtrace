@@ -29,6 +29,8 @@ type resourceMonitorManager struct {
 	active bool
 
 	startMonitor func(path string, owner CgroupOwner) (resourceMonitorHandle, error)
+
+	reportDrop func(reason string, n int)
 }
 
 // CgroupOwner is the Kubernetes pod a targeted cgroup belongs to. Resource
@@ -127,6 +129,7 @@ func (m *resourceMonitorManager) activate(ctx context.Context, eventChan chan<- 
 				return nil, err
 			}
 			rm.SetPodIdentity(owner.PodName, owner.Namespace)
+			rm.SetDropReporter(m.reportDrop)
 			if quotaMap != nil {
 				rm.EnableBPFCPUSampler(quotaMap, alertsMap)
 			}

@@ -396,6 +396,25 @@ struct {
 	__type(value, struct quic_flow_budget);
 } quic_seen SEC(".maps");
 
+#define QUIC_INITIAL_CGROUP_MAX_PKTS  256
+#define QUIC_INITIAL_CGROUP_WINDOW_NS 1000000000ULL
+
+struct quic_cgroup_key {
+	u64 cgroup_id;
+	u32 egress;
+	u32 _pad;
+};
+struct quic_cgroup_budget {
+	u64 window_start;
+	u64 count;
+};
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_PERCPU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, struct quic_cgroup_key);
+	__type(value, struct quic_cgroup_budget);
+} quic_cgroup_seen SEC(".maps");
+
 struct encrypted_dns_flow {
 	u64 cgroup_id;
 	u8  daddr6[16];
@@ -610,12 +629,6 @@ struct {
 	__type(value, struct pool_state);
 } pool_states SEC(".maps");
 
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 1024);
-	__type(key, u64);
-	__type(value, u64);
-} pool_acquire_times SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -636,6 +649,18 @@ struct event_slot {
 	u64 owner;
 	u64 races;
 };
+
+#define SCRATCH_OWNER_HTTP_SCAN 0
+#define SCRATCH_OWNER_GRPC_GO   1
+#define SCRATCH_OWNER_H3_TXN    2
+#define SCRATCH_OWNER_SLOTS     3
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, SCRATCH_OWNER_SLOTS);
+	__type(key, u32);
+	__type(value, u64);
+} scratch_owner SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -687,11 +712,19 @@ struct {
 	__type(value, char[MAX_STRING_LEN]);
 } redis_cmds SEC(".maps");
 
+struct memcached_op {
+	u64 start_ns;
+	u64 error_ptr;
+	u64 value_len_ptr;
+	u64 bytes;
+	u8  op;
+	u8  _pad[7];
+};
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, struct pair_key);
-	__type(value, char[MAX_STRING_LEN]);
+	__type(value, struct memcached_op);
 } memcached_ops SEC(".maps");
 
 struct {
@@ -703,12 +736,15 @@ struct {
 
 struct http_req {
 	u64 start_ns;
+	u64 touched_ns;
 	char endpoint[MAX_STRING_LEN];
 	u8 method;
+	u8 inbound;
+	u8 answered;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 1024);
+	__uint(max_entries, 4096);
 	__type(key, u64);
 	__type(value, struct http_req);
 } http_reqs SEC(".maps");
@@ -801,18 +837,6 @@ struct {
 	__uint(max_entries, 2 * 1024 * 1024);
 } h2_hdr_events SEC(".maps");
 
-struct h2_hdr_scratch {
-	struct h2_hdr_record rec;
-	u8 frag[H2_HDR_FRAG_MAX];
-	u32 off;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct h2_hdr_scratch);
-} h2_hdr_scratch_map SEC(".maps");
-
 struct grpc_go_scratch {
 	char method[16];
 	char path[MAX_STRING_LEN];
@@ -858,13 +882,6 @@ struct {
 	__type(value, struct grpc_pair_val);
 } grpc_go_pairs SEC(".maps");
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct grpc_pair_val);
-} grpc_go_pairval_map SEC(".maps");
-
 struct h2_seq_key {
 	u64 conn_id;
 	u32 dir;
@@ -888,11 +905,17 @@ struct {
 	__type(value, struct go_tls_read_state);
 } go_tls_read_args SEC(".maps");
 
+struct go_acquire_start {
+	u64 start_ns;
+	u8  exhausted;
+	u8  _pad[7];
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, u64);
-	__type(value, u64);
+	__type(value, struct go_acquire_start);
 } go_acquire_starts SEC(".maps");
 
 struct pool_field_offsets {
@@ -1003,13 +1026,6 @@ struct {
 	__type(value, struct h3_pending_hdrs);
 } h3_pending_hdrs SEC(".maps");
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct h3_pending_hdrs);
-} h3_hdr_scratch SEC(".maps");
-
 #define H3_ADAPTER_KIND_REQUEST 1
 #define H3_ADAPTER_KIND_ARRIVAL 2
 
@@ -1048,13 +1064,6 @@ struct {
 	__uint(max_entries, 2 * 1024 * 1024);
 } h3_stream_chunks SEC(".maps");
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct h3_stream_chunk);
-} h3_chunk_scratch SEC(".maps");
-
 struct h3_capture_key {
 	u64 tgid;
 	u64 conn;
@@ -1068,6 +1077,18 @@ struct {
 	__type(key, struct h3_capture_key);
 	__type(value, u32);
 } h3_stream_captured SEC(".maps");
+
+struct h3_encoder_budget {
+	u64 window_start;
+	u64 bytes;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, struct h3_capture_key);
+	__type(value, struct h3_encoder_budget);
+} h3_encoder_budget SEC(".maps");
 
 struct h3_conn_key {
 	u64 tgid;
@@ -1144,6 +1165,7 @@ struct h2_frame_state {
 	u8  pre_skip;
 	u8  sliced;
 	u8  desync;
+	u32 walk_off;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);

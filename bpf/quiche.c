@@ -93,6 +93,7 @@ static __always_inline struct h3_txn_record *quiche_collect(u64 headers, u64 hea
 	if (!s)
 		return NULL;
 	struct h3_txn_record *rec = &s->rec;
+	scratch_claim(SCRATCH_OWNER_H3_TXN);
 	__builtin_memset(rec, 0, sizeof(*rec));
 
 	u32 count = headers_len > QUICHE_HDR_MAX ? QUICHE_HDR_MAX : (u32)headers_len;
@@ -118,6 +119,10 @@ int uprobe_quiche_h3_send_request(struct pt_regs *ctx)
 	struct h3_adapter_call call = { .conn = (u64)PT_REGS_PARM1(ctx) };
 	bpf_map_update_elem(&h3_adapter_calls, &tid, &call, BPF_ANY);
 	bpf_map_update_elem(&h3_adapter_pending, &tid, rec, BPF_ANY);
+	if (!scratch_held(SCRATCH_OWNER_H3_TXN)) {
+		bpf_map_delete_elem(&h3_adapter_pending, &tid);
+		bpf_map_delete_elem(&h3_adapter_calls, &tid);
+	}
 	return 0;
 }
 
@@ -145,7 +150,7 @@ int uretprobe_quiche_h3_send_request(struct pt_regs *ctx)
 		bpf_map_delete_elem(&h3_adapter_pending, &tid);
 		return 0;
 	}
-	h3_adapter_stash_request(rec, conn, (u64)stream_id);
+	h3_adapter_stash_request(rec, conn, (u64)stream_id, 0);
 	bpf_map_delete_elem(&h3_adapter_pending, &tid);
 	return 0;
 }
@@ -192,6 +197,7 @@ int uprobe_quiche_rs_send_request(struct pt_regs *ctx)
 	if (!s)
 		return 0;
 	struct h3_txn_record *rec = &s->rec;
+	scratch_claim(SCRATCH_OWNER_H3_TXN);
 	__builtin_memset(rec, 0, sizeof(*rec));
 
 	u32 n = count > QUICHE_RS_HDR_MAX ? QUICHE_RS_HDR_MAX : (u32)count;
@@ -202,7 +208,7 @@ int uprobe_quiche_rs_send_request(struct pt_regs *ctx)
 		return 0;
 	rec->timestamp = bpf_ktime_get_ns();
 	rec->adapter_conn = (u64)PT_REGS_PARM2(ctx);
-	h3_adapter_emit(rec, 1, H3_TXN_F_REQ_ONLY);
+	h3_adapter_emit(rec, 1, H3_TXN_F_REQ_ONLY, 1);
 	return 0;
 }
 

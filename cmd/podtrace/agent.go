@@ -214,6 +214,20 @@ func (a *ebpfBackendAdapter) InheritedCgroupParent(id uint64) (uint64, bool) {
 	return r.InheritedCgroupParent(id)
 }
 
+// SetDropReporter implements the optional pkg/tracer.DropReporter interface,
+// so the engine's observer hears about events lost before dispatch: ring
+// buffer overruns, a full pipeline, slot races and superseded resource
+// readings, all reported as podtrace_agent_kernel_events_dropped_total.
+func (a *ebpfBackendAdapter) SetDropReporter(report func(reason string, n int)) {
+	r, ok := a.tr.(interface {
+		SetDropReporter(func(reason string, n int))
+	})
+	if !ok {
+		return
+	}
+	r.SetDropReporter(report)
+}
+
 func noopBackendFactory() (tracer.TracerBackend, error) {
 	return agent.NewNoopBackend(), nil
 }

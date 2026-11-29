@@ -881,14 +881,14 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 	capacitySamples := d.FilterEvents(events.EventDBPoolStats)
 
 	if len(acquireEvents) == 0 && len(releaseEvents) == 0 && len(acquireWaits) == 0 &&
-		len(capacitySamples) == 0 {
+		len(capacitySamples) == 0 && len(exhaustedEvents) == 0 {
 		return ""
 	}
 
 	var report string
 	report += formatter.SectionHeader("Connection Pool")
 
-	stats := analyzer.AnalyzePool(acquireEvents, releaseEvents, exhaustedEvents)
+	stats := analyzer.AnalyzePool(acquireEvents, releaseEvents, nil)
 
 	if len(acquireEvents) > 0 || len(releaseEvents) > 0 {
 		acquireRate := d.CalculateRate(stats.TotalAcquires, duration)
@@ -901,33 +901,37 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 		report += fmt.Sprintf("  Status: %s\n", determinePoolHealth(stats))
 	}
 
-	if stats.ExhaustedCount > 0 {
-		exhaustedRate := d.CalculateRate(stats.ExhaustedCount, duration)
-		report += fmt.Sprintf("  Pool exhaustion events: %d (%.1f/sec)\n", stats.ExhaustedCount, exhaustedRate)
-		report += fmt.Sprintf("  Average connection age at query: %.2fms\n", float64(stats.AvgWaitTime.Nanoseconds())/float64(config.NSPerMS))
-		report += fmt.Sprintf("  Max connection age at query: %.2fms\n", float64(stats.MaxWaitTime.Nanoseconds())/float64(config.NSPerMS))
-		if stats.P50WaitTime > 0 || stats.P95WaitTime > 0 || stats.P99WaitTime > 0 {
-			report += formatter.Percentiles(stats.P50WaitTime, stats.P95WaitTime, stats.P99WaitTime)
-		}
-	}
-
-	if waits := analyzer.AnalyzeAcquireWaits(acquireWaits); waits.Count > 0 {
+	waits := analyzer.AnalyzeAcquireWaits(acquireWaits)
+	queued := analyzer.AnalyzeAcquireWaits(exhaustedEvents)
+	if waits.Count > 0 || queued.Count > 0 {
 		if len(acquireEvents) > 0 || len(releaseEvents) > 0 {
 			report += "\n"
 		}
 		report += "Connection acquisition (Go database/sql):\n"
-		report += fmt.Sprintf("  Blocking acquisitions: %d (%.1f/sec)\n",
-			waits.Count, d.CalculateRate(waits.Count, duration))
-		report += fmt.Sprintf("  Total time waiting: %.2fms\n",
-			float64(waits.Total.Nanoseconds())/float64(config.NSPerMS))
-		report += fmt.Sprintf("  Average wait: %.2fms\n",
-			float64(waits.Avg.Nanoseconds())/float64(config.NSPerMS))
-		report += fmt.Sprintf("  Max wait: %.2fms\n",
-			float64(waits.Max.Nanoseconds())/float64(config.NSPerMS))
-		report += formatter.Percentiles(waits.P50, waits.P95, waits.P99)
-		report += "  Note: covers queueing for a free slot and establishing a new\n"
-		report += "        connection; compare with the app's sql.DBStats.WaitCount to\n"
-		report += "        tell them apart. Only acquisitions slower than 1ms appear.\n"
+		if waits.Count > 0 {
+			report += fmt.Sprintf("  Blocking acquisitions: %d (%.1f/sec)\n",
+				waits.Count, d.CalculateRate(waits.Count, duration))
+			report += fmt.Sprintf("  Total time waiting: %.2fms\n",
+				float64(waits.Total.Nanoseconds())/float64(config.NSPerMS))
+			report += fmt.Sprintf("  Average wait: %.2fms\n",
+				float64(waits.Avg.Nanoseconds())/float64(config.NSPerMS))
+			report += fmt.Sprintf("  Max wait: %.2fms\n",
+				float64(waits.Max.Nanoseconds())/float64(config.NSPerMS))
+			report += formatter.Percentiles(waits.P50, waits.P95, waits.P99)
+		}
+		if queued.Count > 0 {
+			report += fmt.Sprintf("  Queued on an exhausted pool: %d (%.1f/sec)\n",
+				queued.Count, d.CalculateRate(queued.Count, duration))
+			report += fmt.Sprintf("  Queue wait: avg %.2fms, max %.2fms\n",
+				float64(queued.Avg.Nanoseconds())/float64(config.NSPerMS),
+				float64(queued.Max.Nanoseconds())/float64(config.NSPerMS))
+			report += "  Status: WARNING - callers queued for a connection; the pool is at SetMaxOpenConns under load\n"
+		}
+		report += "  Note: blocking acquisitions cover queueing for a free slot and\n"
+		report += "        establishing a new connection, and only those slower than\n"
+		report += "        1ms appear. Queued acquisitions found the pool at\n"
+		report += "        SetMaxOpenConns with nothing idle, at any wait: the same\n"
+		report += "        acquisitions the app's sql.DBStats.WaitCount counts.\n"
 		if len(capacitySamples) == 0 {
 			report += "        Pool capacity is not shown: reading it needs the binary's\n"
 			report += "        DWARF, which -ldflags=-w strips.\n"
@@ -937,7 +941,7 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 	report += poolCapacityBlock(capacitySamples,
 		len(acquireEvents) > 0 || len(releaseEvents) > 0 || len(acquireWaits) > 0)
 
-	poolSummaries := tracker.GetPoolSummaryFromEvents(acquireEvents, releaseEvents, exhaustedEvents)
+	poolSummaries := tracker.GetPoolSummaryFromEvents(acquireEvents, releaseEvents, nil)
 	if len(poolSummaries) > 0 {
 		report += "\n"
 		report += "Connection Pool Tracking:\n"

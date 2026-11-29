@@ -42,6 +42,7 @@ typedef __u64 u64;
 #undef PT_REGS_PARM3
 #undef PT_REGS_PARM4
 #undef PT_REGS_PARM5
+#undef PT_REGS_PARM6
 #undef PT_REGS_RC
 #undef PT_REGS_IP
 #undef PT_REGS_SP
@@ -59,6 +60,7 @@ struct pt_regs {
 #define PT_REGS_PARM3(x) ((x)->regs[2])
 #define PT_REGS_PARM4(x) ((x)->regs[3])
 #define PT_REGS_PARM5(x) ((x)->regs[4])
+#define PT_REGS_PARM6(x) ((x)->regs[5])
 #define PT_REGS_RC(x)    ((x)->regs[0])
 #define PT_REGS_IP(x)    ((x)->pc)
 #define PT_REGS_SP(x)    ((x)->sp)
@@ -92,6 +94,7 @@ struct pt_regs {
 #define PT_REGS_PARM3(x) ((x)->dx)
 #define PT_REGS_PARM4(x) ((x)->cx)
 #define PT_REGS_PARM5(x) ((x)->r8)
+#define PT_REGS_PARM6(x) ((x)->r9)
 #define PT_REGS_RC(x)    ((x)->ax)
 #define PT_REGS_IP(x)    ((x)->ip)
 #define PT_REGS_SP(x)    ((x)->sp)

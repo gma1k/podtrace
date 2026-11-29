@@ -73,6 +73,11 @@ func newSaturationCollectors(native bool, withBase func(...string) []string) sat
 			Help: "How busy a Go database/sql connection pool is as callers meet it, 0-100: the mean share of SetMaxOpenConns that acquisitions found in use, open minus idle, over each second. An idle open connection is not busy. Alert on this before callers start queueing, which is what db_connection_acquire_seconds shows after the fact. Absent when SetMaxOpenConns is unlimited, since there is no capacity to be a fraction of, and absent for binaries built without DWARF.",
 		}, withBase()),
 
+		poolExhausted: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: metricPrefix + "db_pool_exhausted_total",
+			Help: "Go database/sql connection acquisitions that found the pool at SetMaxOpenConns with no idle connection, so the caller had to queue. A rising rate means the pool is too small for the load; db_connection_acquire_seconds shows how long those callers waited. Absent for pools without a limit and for binaries built without DWARF.",
+		}, withBase()),
+
 		poolOpen: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: metricPrefix + "db_pool_connections_open",
 			Help: "Connections a Go database/sql pool currently holds open, read from the pool's own numOpen. Reported even when the pool is unlimited, where the utilization percentage cannot be.",
@@ -92,6 +97,7 @@ type saturationCollectors struct {
 
 	poolUtilization *prometheus.GaugeVec
 	poolOpen        *prometheus.GaugeVec
+	poolExhausted   *prometheus.CounterVec
 }
 
 var utilizationHoldWindow = 6 * config.DefaultResourceMonitorInterval
@@ -112,6 +118,7 @@ func (s saturationCollectors) all() []prometheus.Collector {
 		s.connectionsClosed,
 		s.poolUtilization,
 		s.poolOpen,
+		s.poolExhausted,
 	}
 }
 
@@ -135,6 +142,8 @@ func (s saturationCollectors) counterFor(family string) (*prometheus.CounterVec,
 		return s.connectionsOpened, true
 	case "db_connections_closed_total":
 		return s.connectionsClosed, true
+	case "db_pool_exhausted_total":
+		return s.poolExhausted, true
 	default:
 		return nil, false
 	}

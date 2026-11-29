@@ -5,6 +5,7 @@
 #include "events.h"
 #include "helpers.h"
 #include "agg.h"
+#include "pool_rules.h"
 
 
 #if defined(__TARGET_ARCH_x86) || defined(__x86_64__)
@@ -23,30 +24,40 @@
 
 #ifdef GO_ACQUIRE_SUPPORTED
 
-static __always_inline void emit_pool_stats(struct pt_regs *ctx, u64 now)
-{
-	u32 tgid = agent_ns_tgid();
-	u64 cookie = bpf_get_attach_cookie(ctx);
+struct go_pool_state {
+	s64 num_open;
+	s64 max_open;
+	s64 idle;
+};
 
+static __always_inline int go_pool_read(struct pt_regs *ctx, struct go_pool_state *st)
+{
+	u64 cookie = bpf_get_attach_cookie(ctx);
 	struct pool_field_offsets *off = bpf_map_lookup_elem(&pool_offsets, &cookie);
 	if (!off)
-		return;
+		return -1;
 
 	u64 db = GO_ACQUIRE_RECV(ctx);
 	if (db == 0)
-		return;
+		return -1;
 
-	s64 num_open = 0, max_open = 0, idle = 0;
-	if (bpf_probe_read_user(&num_open, sizeof(num_open), (void *)(db + off->num_open)) != 0)
-		return;
-	if (bpf_probe_read_user(&max_open, sizeof(max_open), (void *)(db + off->max_open)) != 0)
-		return;
-	if (bpf_probe_read_user(&idle, sizeof(idle), (void *)(db + off->free_conn + 8)) != 0)
-		return;
+	if (bpf_probe_read_user(&st->num_open, sizeof(st->num_open), (void *)(db + off->num_open)) != 0)
+		return -1;
+	if (bpf_probe_read_user(&st->max_open, sizeof(st->max_open), (void *)(db + off->max_open)) != 0)
+		return -1;
+	if (bpf_probe_read_user(&st->idle, sizeof(st->idle), (void *)(db + off->free_conn + 8)) != 0)
+		return -1;
 
-	if (num_open < 0 || max_open < 0 || idle < 0 ||
-	    num_open > 1000000 || max_open > 1000000 || idle > num_open)
-		return;
+	if (st->num_open < 0 || st->max_open < 0 || st->idle < 0 ||
+	    st->num_open > 1000000 || st->max_open > 1000000 || st->idle > st->num_open)
+		return -1;
+	return 0;
+}
+
+static __always_inline void emit_pool_stats(u64 now, const struct go_pool_state *st)
+{
+	u32 tgid = agent_ns_tgid();
+	s64 num_open = st->num_open, max_open = st->max_open, idle = st->idle;
 
 	u32 pct = 0;
 	if (max_open > 0) {
@@ -111,10 +122,34 @@ int uprobe_go_db_conn(struct pt_regs *ctx)
 	if (key == 0)
 		return 0;
 
-	bpf_map_update_elem(&go_acquire_starts, &key, &now, BPF_ANY);
+	struct go_acquire_start start = { .start_ns = now };
+	struct go_pool_state pool = {};
+	int have_pool = go_pool_read(ctx, &pool) == 0;
+	if (have_pool)
+		start.exhausted = (u8)go_pool_would_queue(pool.num_open, pool.max_open, pool.idle);
+	bpf_map_update_elem(&go_acquire_starts, &key, &start, BPF_ANY);
 
-	emit_pool_stats(ctx, now);
+	if (have_pool)
+		emit_pool_stats(now, &pool);
 	return 0;
+}
+
+static __always_inline void emit_pool_exhausted(u64 now, u64 wait)
+{
+	struct event *e = get_event_buf();
+	if (!e)
+		return;
+
+	e->timestamp = now;
+	e->pid = agent_ns_tgid();
+	e->type = EVENT_POOL_EXHAUSTED;
+	e->latency_ns = wait;
+	__builtin_memcpy(e->target, "go-database-sql", 16);
+
+	if (agg_absorbed(e, 0))
+		return;
+
+	emit_event(e);
 }
 
 SEC("uprobe/go_db_conn_ret")
@@ -124,11 +159,12 @@ int uprobe_go_db_conn_ret(struct pt_regs *ctx)
 	if (key == 0)
 		return 0;
 
-	u64 *start = bpf_map_lookup_elem(&go_acquire_starts, &key);
+	struct go_acquire_start *start = bpf_map_lookup_elem(&go_acquire_starts, &key);
 	if (!start)
 		return 0;
 
-	u64 began = *start;
+	u64 began = start->start_ns;
+	u8 exhausted = start->exhausted;
 	bpf_map_delete_elem(&go_acquire_starts, &key);
 
 	u64 now = bpf_ktime_get_ns();
@@ -136,6 +172,8 @@ int uprobe_go_db_conn_ret(struct pt_regs *ctx)
 		return 0;
 
 	u64 wait = now - began;
+	if (exhausted)
+		emit_pool_exhausted(now, wait);
 
 	if (wait < MIN_LATENCY_NS)
 		return 0;

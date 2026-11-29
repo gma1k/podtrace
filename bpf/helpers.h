@@ -259,6 +259,19 @@ static __always_inline int event_buf_intact(struct event *e) {
 	return 0;
 }
 
+static __always_inline void scratch_claim(u32 slot) {
+	u64 *owner = bpf_map_lookup_elem(&scratch_owner, &slot);
+	if (owner)
+		*owner = bpf_get_current_pid_tgid();
+	asm volatile("" ::: "memory");
+}
+
+static __always_inline int scratch_held(u32 slot) {
+	asm volatile("" ::: "memory");
+	u64 *owner = bpf_map_lookup_elem(&scratch_owner, &slot);
+	return owner && *owner == bpf_get_current_pid_tgid();
+}
+
 static __always_inline long emit_event(struct event *e) {
 	struct event *rec = bpf_ringbuf_reserve(&events, sizeof(*rec), 0);
 	if (!rec)

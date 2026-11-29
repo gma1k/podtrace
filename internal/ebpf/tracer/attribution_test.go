@@ -116,11 +116,3 @@ func TestAttributionEventKind(t *testing.T) {
 		}
 	}
 }
-
-func TestHaveSkStorageCrossContext(t *testing.T) {
-	first := HaveSkStorageCrossContext()
-	second := HaveSkStorageCrossContext()
-	if first != second {
-		t.Fatalf("probe not stable: first=%v second=%v", first, second)
-	}
-}

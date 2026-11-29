@@ -65,6 +65,38 @@ func TestCommandActivityHonoursTheTopLimit(t *testing.T) {
 	}
 }
 
+func TestMemcachedActivityCountsMissesApartFromFailures(t *testing.T) {
+	evs := []*events.Event{
+		{Type: events.EventMemcachedCmd, Details: "get", TCPState: events.MemcachedMissBit},
+		{Type: events.EventMemcachedCmd, Details: "get", TCPState: events.MemcachedMissBit},
+		{Type: events.EventMemcachedCmd, Details: "get"},
+		{Type: events.EventMemcachedCmd, Details: "set", Error: -1},
+	}
+	got := formatCommandActivity(&mockDiagnostician{events: evs}, time.Second, "Memcached", events.EventMemcachedCmd)
+	for _, want := range []string{
+		"  Failed:   1 (25.0%)\n",
+		"  Misses:   2 (50.0%)\n",
+		"    - get (3 calls)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "    - get ") && strings.Contains(line, "errors=") {
+			t.Errorf("a miss was counted as a get error: %q", line)
+		}
+	}
+}
+
+func TestRedisActivityHasNoMissesLine(t *testing.T) {
+	evs := []*events.Event{{Type: events.EventRedisCmd, Details: "GET", TCPState: events.MemcachedMissBit}}
+	got := formatCommandActivity(&mockDiagnostician{events: evs}, time.Second, "Redis", events.EventRedisCmd)
+	if strings.Contains(got, "Misses:") {
+		t.Errorf("the memcached miss bit must not mark redis commands:\n%s", got)
+	}
+}
+
 func TestKafkaActivityIsEmptyWithoutMessages(t *testing.T) {
 	if got := formatKafkaActivity(&mockDiagnostician{}, time.Second); got != "" {
 		t.Fatalf("got %q, want empty", got)

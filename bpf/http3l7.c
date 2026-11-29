@@ -91,6 +91,8 @@ static __always_inline void h3_capture_tp(u64 goroutine, u64 name_ptr, u64 name_
 	bpf_map_update_elem(&h3_pending_tp, &goroutine, &p, BPF_ANY);
 }
 
+static const struct h3_pending_hdrs h3_pending_hdrs_zero = {};
+
 static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name_len,
 					   u64 val_ptr, u64 val_len)
 {
@@ -118,12 +120,7 @@ static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name
 			continue;
 		struct h3_pending_hdrs *p = bpf_map_lookup_elem(&h3_pending_hdrs, &goroutine);
 		if (!p) {
-			u32 zero = 0;
-			struct h3_pending_hdrs *s = bpf_map_lookup_elem(&h3_hdr_scratch, &zero);
-			if (!s)
-				return;
-			__builtin_memset(s, 0, sizeof(*s));
-			bpf_map_update_elem(&h3_pending_hdrs, &goroutine, s, BPF_ANY);
+			bpf_map_update_elem(&h3_pending_hdrs, &goroutine, &h3_pending_hdrs_zero, BPF_ANY);
 			p = bpf_map_lookup_elem(&h3_pending_hdrs, &goroutine);
 			if (!p)
 				return;
@@ -260,13 +257,13 @@ static __always_inline void h3_emit_txn(u64 goroutine, u16 status, u8 is_client,
 		return;
 	}
 
-	u32 zero = 0;
-	struct h3_txn_scratch *s = bpf_map_lookup_elem(&h3_txn_scratch_map, &zero);
-	if (!s) {
+	struct h3_txn_record *rec = bpf_ringbuf_reserve(&h3_txn_events, sizeof(*rec), 0);
+	if (!rec) {
 		bpf_map_delete_elem(&h3_req_stash, &key);
+		bpf_map_delete_elem(&h3_pending_tp, &key);
+		bpf_map_delete_elem(&h3_pending_hdrs, &key);
 		return;
 	}
-	struct h3_txn_record *rec = &s->rec;
 	u64 now = bpf_ktime_get_ns();
 
 	__builtin_memset(rec, 0, sizeof(*rec));
@@ -307,7 +304,7 @@ static __always_inline void h3_emit_txn(u64 goroutine, u16 status, u8 is_client,
 	}
 
 	bpf_map_delete_elem(&h3_req_stash, &key);
-	bpf_ringbuf_output(&h3_txn_events, rec, sizeof(*rec), 0);
+	bpf_ringbuf_submit(rec, 0);
 }
 
 SEC("uprobe/h3_roundtrip")

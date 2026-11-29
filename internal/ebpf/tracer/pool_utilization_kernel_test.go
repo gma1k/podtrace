@@ -87,19 +87,25 @@ func TestKernelPoolWorker(t *testing.T) {
 }
 
 type poolCollector struct {
-	mu       sync.Mutex
-	readings map[uint32][]int32
+	mu        sync.Mutex
+	readings  map[uint32][]int32
+	exhausted map[uint32]int
 }
 
 func collectPoolReadings(ctx context.Context, ch chan *events.Event) *poolCollector {
-	c := &poolCollector{readings: map[uint32][]int32{}}
+	c := &poolCollector{readings: map[uint32][]int32{}, exhausted: map[uint32]int{}}
 	go func() {
 		for {
 			select {
 			case ev := <-ch:
-				if ev.Type == events.EventDBPoolStats {
+				switch {
+				case ev.Type == events.EventDBPoolStats:
 					c.mu.Lock()
 					c.readings[ev.PID] = append(c.readings[ev.PID], ev.Error)
+					c.mu.Unlock()
+				case ev.Type == events.EventPoolExhausted && ev.Target == "go-database-sql":
+					c.mu.Lock()
+					c.exhausted[ev.PID]++
 					c.mu.Unlock()
 				}
 			case <-ctx.Done():
@@ -110,13 +116,13 @@ func collectPoolReadings(ctx context.Context, ch chan *events.Event) *poolCollec
 	return c
 }
 
-func (c *poolCollector) of(pid uint32) []int32 {
+func (c *poolCollector) of(pid uint32) ([]int32, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]int32(nil), c.readings[pid]...)
+	return append([]int32(nil), c.readings[pid]...), c.exhausted[pid]
 }
 
-func poolReadings(t *testing.T, tr *Tracer, c *poolCollector, w fsWorker, shape string) []int32 {
+func poolReadings(t *testing.T, tr *Tracer, c *poolCollector, w fsWorker, shape string) ([]int32, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestKernelPoolWorker$")
 	cmd.Env = append(os.Environ(), poolWorkerShape+"="+shape)
@@ -169,7 +175,7 @@ func TestKernelPoolUtilizationCountsConnectionsInUseNotOpen(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	idle := poolReadings(t, tr, collector, w, "idle")
+	idle, idleQueued := poolReadings(t, tr, collector, w, "idle")
 	if len(idle) == 0 {
 		t.Fatal("the idle pool reported no utilization at all")
 	}
@@ -180,7 +186,7 @@ func TestKernelPoolUtilizationCountsConnectionsInUseNotOpen(t *testing.T) {
 		}
 	}
 
-	starved := poolReadings(t, tr, collector, w, "starved")
+	starved, starvedQueued := poolReadings(t, tr, collector, w, "starved")
 	if len(starved) == 0 {
 		t.Fatal("the starved pool reported no utilization at all")
 	}
@@ -191,7 +197,7 @@ func TestKernelPoolUtilizationCountsConnectionsInUseNotOpen(t *testing.T) {
 	if highest < 80 {
 		t.Errorf("a pool eight callers queue on read at most %d%%: %v", highest, starved)
 	}
-	shared := poolReadings(t, tr, collector, w, "shared")
+	shared, _ := poolReadings(t, tr, collector, w, "shared")
 	if len(shared) == 0 {
 		t.Fatal("the shared pool reported no utilization at all")
 	}
@@ -207,5 +213,11 @@ func TestKernelPoolUtilizationCountsConnectionsInUseNotOpen(t *testing.T) {
 			t.Errorf("a utilization of %d%%: concurrent acquisitions must never push the mean past 100", pct)
 		}
 	}
-	t.Logf("idle %v, starved %v, shared %v", idle, starved, shared)
+	if idleQueued != 0 {
+		t.Errorf("a single caller on an idle pool was reported queueing %d times", idleQueued)
+	}
+	if starvedQueued == 0 {
+		t.Error("eight callers on a one-connection pool never registered as queueing on an exhausted pool")
+	}
+	t.Logf("idle %v, starved %v, shared %v; queued idle=%d starved=%d", idle, starved, shared, idleQueued, starvedQueued)
 }

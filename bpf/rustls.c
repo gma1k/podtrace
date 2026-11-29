@@ -61,8 +61,10 @@ static __always_inline void rustls_dispatch(void *ctx, void *base, u64 len,
 		http_emit_response(ctx, base, len, transport, conn);
 	else if (http_method_len(peek) > 0)
 		http_emit_request(ctx, base, len, transport, conn);
-	else
+	else {
+		http_peer_spoke(conn, dir == H2_DIR_EGRESS ? 0 : 1);
 		h2_emit_frames(base, len, conn, dir, HTTP_TRANSPORT_H2_TLS);
+	}
 }
 
 static __always_inline int rustls_send_is_tls_record(struct msghdr *msg)

@@ -148,6 +148,11 @@ kernel drops are non-zero, the workload metrics are undercounting and
 raising the CPU limit or narrowing coverage comes before trusting any
 number on the dashboard.
 
+The `reason` label says where events were lost: `ringbuf` when the kernel
+ring buffer overran, `channel_full` when the pipeline behind it was full,
+`event_slot_race` for a per-CPU slot reused mid-copy, and
+`resource_reading_replaced` for resource utilization readings.
+
 ### Environment variables
 
 The operator renders the CR fields into agent environment. These are the
@@ -283,7 +288,8 @@ Three deliberate differences from the native families:
 - **`db_operation_name` for SQL is the statement's leading keyword**
   (`SELECT`, `INSERT`, `WITH`, …), uppercased, after any comments. The rest
   of the statement never becomes a label value, because it carries the
-  query's literals. Redis and Memcached report the command as sent.
+  query's literals. Redis and Memcached report the command name alone
+  (`GET`, `delete`); keys and arguments never become a label value.
 - **Kafka and FastCGI are absent.** Neither has a server-duration
   convention, and forcing them into one would misdescribe them. They remain
   on the native `podtrace_workload_l7_*` families.
@@ -611,6 +617,7 @@ errors everywhere else, with nothing in either family saying what ran out.
 | `podtrace_workload_db_connection_acquire_seconds` | Histogram | — |
 | `podtrace_workload_db_pool_utilization_percent` | Gauge | — |
 | `podtrace_workload_db_pool_connections_open` | Gauge | — |
+| `podtrace_workload_db_pool_exhausted_total` | Counter | — |
 
 `resource` is `cpu`, `memory`, `io` or `other`. `db_system` is `postgresql`,
 `mysql`, `sqlite` or `other`, following OpenTelemetry's `db.system` vocabulary.
@@ -751,13 +758,21 @@ rather than as a failure.
 #### Pool capacity, for Go only
 
 `podtrace_workload_db_connection_acquire_seconds` tells you callers already
-wait. These two gauges tell you how close the pool is to making them wait,
-which is the reading worth alerting on:
+wait. The two gauges tell you how close the pool is to making them wait,
+which is the reading worth alerting on, and the counter tells you how often
+the pool actually ran out:
 
 | Metric | Reads | Absent when |
 |---|---|---|
 | `podtrace_workload_db_pool_connections_open` | `database/sql.DB.numOpen` | the binary carries no DWARF |
 | `podtrace_workload_db_pool_utilization_percent` | connections in use, `numOpen` minus the idle ones in `freeConn`, as a percentage of `maxOpen` | the same, or the pool is unlimited |
+| `podtrace_workload_db_pool_exhausted_total` | acquisitions that found `numOpen` at `maxOpen` with nothing in `freeConn`, the exact point where `database/sql` makes the caller queue | the same, or the pool is unlimited |
+
+The three answer different questions. Utilization warns before callers queue,
+the exhaustion count says how often they did, and the acquisition histogram
+says how long they waited. Every queued acquisition is counted, even one whose
+wait is under the histogram's 1 ms floor, and the count survives the kernel's
+bypass modes because the kernel table counts it like any other event.
 
 An unlimited pool `SetMaxOpenConns` unset or zero, reports the count but no
 percentage. There is no ceiling for the count to be a fraction of, and
@@ -813,11 +828,10 @@ Earlier versions of this document listed `pool_connections`,
 existed; the two above are what capacity is reported under.
 
 
-Note the BPF side also emits an internal "pool exhausted" event for SQLite,
-which this surface deliberately drops: it measures the gap between preparing a
-statement and its first step, not a wait for a connection. Exporting it under
-a pool name would be a false claim. libpq and libmysqlclient have no pool and
-no wait point to hook, so they do not emit it at all.
+Pool exhaustion is reported only for Go `database/sql`, the one hooked
+runtime with a pool and a queue to measure. SQLite, libpq and libmysqlclient
+hold a connection per handle with no pool in front of it, so they have nothing
+to exhaust; their probes report connections opened and closed.
 
 #### Saturation is always on the event path
 

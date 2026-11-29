@@ -23,6 +23,7 @@ podtrace_l7_decoder_retained_bytes{decoder}
 podtrace_latency_latest_seconds{namespace,process_name,target_pod,target_service,type}
 podtrace_latency_seconds{namespace,process_name,target_pod,target_service,type}
 podtrace_memcached_latency_seconds{namespace,operation,process_name}
+podtrace_memcached_misses_total{namespace,operation,process_name}
 podtrace_network_bytes_total{direction,namespace,process_name,target_pod,target_service,type}
 podtrace_pid_cache_hits_total{}
 podtrace_pid_cache_misses_total{}

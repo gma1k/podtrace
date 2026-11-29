@@ -99,7 +99,7 @@ func TestH2WalkerValidatesEveryFrameHeader(t *testing.T) {
 		t.Fatal("h2_frames_cb adopts frame headers without validating them, so a desynced walk reads garbage lengths")
 	}
 	branch, ok := braceBody(body, idx)
-	if !ok || !strings.Contains(branch, "s->off = c->avail + 1;") {
+	if !ok || !strings.Contains(branch, "fs->walk_off = c->avail + 1;") {
 		t.Fatal("an implausible frame header must stop the walk past the buffer end so the direction is desynced")
 	}
 	if strings.Contains(body, "h2_mark_desync(") {
@@ -114,7 +114,7 @@ func TestH2WalkerDesyncsWhenTheStepBudgetRunsOut(t *testing.T) {
 		t.Fatal("h2_walk_frames no longer walks frames with bpf_loop")
 	}
 	after := body[loop:]
-	if !strings.Contains(after, "if (s && s->off != c.avail)") || !strings.Contains(after, "h2_desync(conn, dir)") {
+	if !strings.Contains(after, "if (fs && fs->walk_off != c.avail)") || !strings.Contains(after, "h2_mark_desync(fs, conn, dir)") {
 		t.Fatal("a walk that stopped short of, or was signalled past, the buffer end must desync the direction; " +
 			"otherwise the next buffer is parsed from a non-boundary offset")
 	}
@@ -155,7 +155,7 @@ func TestH2DesyncedDirectionResumesOnlyAtAFrameBoundary(t *testing.T) {
 		t.Fatal("h2_walk_prepare ignores the desync flag")
 	}
 	branch, ok := braceBody(body, idx)
-	if !ok || !strings.Contains(branch, "if (!h2_start_looks_h2(base, avail))") ||
+	if !ok || !strings.Contains(branch, "if (pfx || !h2_start_looks_h2(base, avail))") ||
 		!strings.Contains(branch, "return -1;") {
 		t.Fatal("a desynced direction must skip buffers until one starts with a strictly valid frame header")
 	}

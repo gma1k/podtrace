@@ -127,13 +127,16 @@ func TestH2HeadersPrefixSurvivesSegmentBoundary(t *testing.T) {
 }
 
 func TestH2LostHeaderFragmentConsumesSequence(t *testing.T) {
-	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frames_cb")
-	idx := strings.Index(body, "bpf_probe_read_user(s->frag, frag, (u8 *)c->base + off) != 0")
-	if idx < 0 {
-		t.Fatal("h2_frames_cb has no explicit branch for a failed header fragment read")
+	text := bpfSource(t, "h2.c")
+	body := functionBody(t, text, "h2_frames_cb")
+	seq := strings.Index(body, "u32 seq = h2_next_seq(c->conn_id, c->dir);")
+	emit := strings.Index(body, "h2_emit_fragment(c, seq, fs->stream_id,")
+	if seq < 0 || emit < 0 || seq > emit {
+		t.Fatal("a header fragment must take its seq before it is emitted, so a lost fragment leaves a gap userspace sees")
 	}
-	branch, ok := braceBody(body, idx)
-	if !ok || !strings.Contains(branch, "h2_next_seq(") {
-		t.Fatal("a failed header fragment read must consume a seq so userspace sees the gap")
+	out := text[strings.Index(text, "#define H2_FRAGMENT_OUT(cap)"):]
+	out = out[:strings.Index(out, "} while (0)")]
+	if !strings.Contains(out, "bpf_ringbuf_discard(r, 0);") {
+		t.Fatal("a failed header fragment read must discard its reservation instead of emitting stale bytes")
 	}
 }

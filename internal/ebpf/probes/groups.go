@@ -126,8 +126,6 @@ var probeGroupMap = map[string]ProbeGroup{
 	"uprobe_sqlite3_prepare16":    GroupPool,
 	"uprobe_sqlite3_prepare16_v2": GroupPool,
 	"uretprobe_sqlite3_finalize":  GroupPool,
-	"uprobe_sqlite3_step":         GroupPool,
-	"uretprobe_sqlite3_step":      GroupPool,
 	"uprobe_PQconnectStart":       GroupPool,
 	"uretprobe_PQfinish":          GroupPool,
 	"uprobe_mysql_real_connect":   GroupPool,

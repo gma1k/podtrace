@@ -64,17 +64,16 @@ var allEventTypes = map[events.EventType]string{
 }
 
 var ignoredEventTypes = map[events.EventType]string{
-	events.EventTCPState:      "state transitions are diagnostic detail, not a golden signal",
-	events.EventPageFault:     "sampled in the kernel; a rate here would misrepresent it",
-	events.EventOOMKill:       "a lifecycle event, better served by kube-state-metrics",
-	events.EventExec:          "process lifecycle, not a workload signal",
-	events.EventFork:          "process lifecycle, not a workload signal",
-	events.EventTLSError:      "counted through errors_total when Error is set",
-	events.EventAFALG:         "crypto detection is a security signal, not a golden one",
-	events.EventUSDT:          "user-defined probes have no fixed shape to aggregate",
-	events.EventPoolExhausted: "fires on any query >10ms after connect and reports connection age, not pool wait",
-	events.EventHTTP3:         "a QUIC connection, not a request; HTTP/3 requests are EventHTTPResp with the HTTP/3 transport",
-	events.EventRequestDone:   "a diagnose session's critical-path marker; the agent never switches it on",
+	events.EventTCPState:    "state transitions are diagnostic detail, not a golden signal",
+	events.EventPageFault:   "sampled in the kernel; a rate here would misrepresent it",
+	events.EventOOMKill:     "a lifecycle event, better served by kube-state-metrics",
+	events.EventExec:        "process lifecycle, not a workload signal",
+	events.EventFork:        "process lifecycle, not a workload signal",
+	events.EventTLSError:    "counted through errors_total when Error is set",
+	events.EventAFALG:       "crypto detection is a security signal, not a golden one",
+	events.EventUSDT:        "user-defined probes have no fixed shape to aggregate",
+	events.EventHTTP3:       "a QUIC connection, not a request; HTTP/3 requests are EventHTTPResp with the HTTP/3 transport",
+	events.EventRequestDone: "a diagnose session's critical-path marker; the agent never switches it on",
 }
 
 func recordOne(t *testing.T, e *events.Event) (map[string][]*dto.Metric, bool) {
@@ -181,6 +180,7 @@ func TestEventTypeMapsToExpectedFamilyAndLabels(t *testing.T) {
 
 		{events.EventConnectResult, "podtrace_workload_network_connections_total", map[string]string{"transport": "tcp", "outcome": "ok"}},
 		{events.EventTCPRetrans, "podtrace_workload_network_retransmits_total", nil},
+		{events.EventPoolExhausted, "podtrace_workload_db_pool_exhausted_total", nil},
 		{events.EventNetDevError, "podtrace_workload_network_device_errors_total", nil},
 		{events.EventLockContention, "podtrace_workload_lock_contention_seconds", nil},
 		{events.EventTCPRTT, "podtrace_workload_network_rtt_seconds", nil},

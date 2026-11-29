@@ -191,6 +191,9 @@ func (c *Collector) Feed(e *events.Event) {
 		if _, done := c.finished[e.CorrelationID]; done {
 			return
 		}
+		if e.HTTPRole() == events.HTTPRoleClient {
+			return
+		}
 		if e.Target != "" {
 			c.rememberEndpoint(e.CorrelationID, endpointOf(e))
 		}

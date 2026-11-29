@@ -4,134 +4,129 @@
 #include "maps.h"
 #include "events.h"
 #include "helpers.h"
+#include "l7_rules.h"
 
-#define MC_OP_GET "get "
-#define MC_OP_SET "set "
-#define MC_OP_DEL "del "
-
-static __always_inline void mc_store_op(const struct pair_key *key, u64 ts,
-	const char *op_prefix, u32 prefix_len,
-	const char *mc_key, u64 key_len, u64 bytes_val)
-{
-	char buf[MAX_STRING_LEN] = {};
-
-	if (prefix_len < MAX_STRING_LEN)
-		__builtin_memcpy(buf, op_prefix, prefix_len);
-
-	u32 remaining = MAX_STRING_LEN - prefix_len - 1;
-	u32 n = key_len < remaining ? (u32)key_len : remaining;
-	n &= (MAX_STRING_LEN - 1);
-	if (n > 0)
-		bpf_probe_read_user(buf + prefix_len, n, mc_key);
-	buf[prefix_len + n] = '\0';
-
-	bpf_map_update_elem(&memcached_ops, key, buf, BPF_ANY);
-	bpf_map_update_elem(&start_times, key, &ts, BPF_ANY);
-	if (bytes_val > 0)
-		bpf_map_update_elem(&proto_bytes, key, &bytes_val, BPF_ANY);
-}
-
-static __always_inline int mc_emit(struct pt_regs *ctx, u32 pid, u32 tid, int ret_is_pointer)
+static __always_inline void mc_store_op(u8 op, u64 error_ptr, u64 value_len_ptr, u64 bytes)
 {
 	struct pair_key key = make_pair_key(PAIR_MEMCACHED);
-	u64 *start_ts = bpf_map_lookup_elem(&start_times, &key);
-	if (!start_ts) {
-		bpf_map_delete_elem(&memcached_ops, &key);
-		bpf_map_delete_elem(&proto_bytes, &key);
-		return 0;
-	}
+	struct memcached_op st = {
+		.start_ns = bpf_ktime_get_ns(),
+		.error_ptr = error_ptr,
+		.value_len_ptr = value_len_ptr,
+		.bytes = bytes,
+		.op = op,
+	};
+	bpf_map_update_elem(&memcached_ops, &key, &st, BPF_ANY);
+}
 
-	u64 latency = calc_latency(*start_ts);
+static __always_inline s32 mc_get_rc(const struct memcached_op *st, u64 value)
+{
+	if (value)
+		return MEMCACHED_SUCCESS;
+	s32 rc = 0;
+	if (!st->error_ptr || bpf_probe_read_user(&rc, sizeof(rc), (void *)st->error_ptr) != 0)
+		return -1;
+	return rc;
+}
+
+static __always_inline void mc_op_name(char *out, u8 op)
+{
+	if (op == MEMCACHED_OP_GET)
+		__builtin_memcpy(out, "get", 4);
+	else if (op == MEMCACHED_OP_SET)
+		__builtin_memcpy(out, "set", 4);
+	else
+		__builtin_memcpy(out, "delete", 7);
+}
+
+static __always_inline int mc_emit(struct pt_regs *ctx)
+{
+	u32 pid = agent_ns_tgid();
+	u32 tid = (u32)bpf_get_current_pid_tgid();
+	struct pair_key key = make_pair_key(PAIR_MEMCACHED);
+	struct memcached_op *st = bpf_map_lookup_elem(&memcached_ops, &key);
+	if (!st)
+		return 0;
+
+	u8 op = st->op;
+	u64 latency = calc_latency(st->start_ns);
+	u64 bytes = st->bytes;
+	s32 rc;
+	if (op == MEMCACHED_OP_GET) {
+		u64 value = PT_REGS_RC(ctx);
+		rc = mc_get_rc(st, value);
+		if (value && st->value_len_ptr) {
+			u64 vlen = 0;
+			if (bpf_probe_read_user(&vlen, sizeof(vlen), (void *)st->value_len_ptr) == 0)
+				bytes = vlen;
+		}
+	} else {
+		rc = (s32)PT_REGS_RC(ctx);
+	}
+	s32 error = rc < 0 ? -1 : mc_status_error(op, rc);
+	u32 result = mc_is_miss(op, rc) ? MEMCACHED_RESULT_MISS : 0;
+	bpf_map_delete_elem(&memcached_ops, &key);
 
 	struct event *e = get_event_buf();
-	if (!e) {
-		bpf_map_delete_elem(&start_times, &key);
-		bpf_map_delete_elem(&memcached_ops, &key);
-		bpf_map_delete_elem(&proto_bytes, &key);
+	if (!e)
 		return 0;
-	}
 
 	e->timestamp  = bpf_ktime_get_ns();
 	e->pid        = pid;
 	e->type       = EVENT_MEMCACHED_CMD;
 	e->latency_ns = latency;
-	if (ret_is_pointer)
-		e->error = PT_REGS_RC(ctx) == 0 ? -1 : 0;
-	else
-		e->error = (s32)PT_REGS_RC(ctx);
-	e->tcp_state  = 0;
-
-	u64 *bptr = bpf_map_lookup_elem(&proto_bytes, &key);
-	e->bytes = bptr ? *bptr : 0;
-
-	char *op_ptr = bpf_map_lookup_elem(&memcached_ops, &key);
-	if (op_ptr)
-		bpf_probe_read_kernel_str(e->details, sizeof(e->details), op_ptr);
-	else
-		e->details[0] = '\0';
-
+	e->error      = error;
+	e->tcp_state  = result;
+	e->bytes      = bytes;
+	mc_op_name(e->details, op);
 	e->target[0] = '\0';
 
 	capture_user_stack(ctx, pid, tid, e);
 	emit_event(e);
-
-	bpf_map_delete_elem(&start_times, &key);
-	bpf_map_delete_elem(&memcached_ops, &key);
-	bpf_map_delete_elem(&proto_bytes, &key);
 	return 0;
 }
 
 SEC("uprobe/memcached_get")
 int uprobe_memcached_get(struct pt_regs *ctx)
 {
-	struct pair_key key = make_pair_key(PAIR_MEMCACHED);
-	const char *mc_key = (const char *)PT_REGS_PARM2(ctx);
-	if (!mc_key) return 0;
-	mc_store_op(&key, bpf_ktime_get_ns(), MC_OP_GET, 4, mc_key, (u64)PT_REGS_PARM3(ctx), 0);
+	if (!PT_REGS_PARM2(ctx))
+		return 0;
+	mc_store_op(MEMCACHED_OP_GET, (u64)PT_REGS_PARM6(ctx), (u64)PT_REGS_PARM4(ctx), 0);
 	return 0;
 }
 
 SEC("uretprobe/memcached_get")
 int uretprobe_memcached_get(struct pt_regs *ctx)
 {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	return mc_emit(ctx, pid, tid, 1);
+	return mc_emit(ctx);
 }
 
 SEC("uprobe/memcached_set")
 int uprobe_memcached_set(struct pt_regs *ctx)
 {
-	struct pair_key key = make_pair_key(PAIR_MEMCACHED);
-	const char *mc_key = (const char *)PT_REGS_PARM2(ctx);
-	if (!mc_key) return 0;
-	u64 vlen = (u64)PT_REGS_PARM5(ctx);
-	mc_store_op(&key, bpf_ktime_get_ns(), MC_OP_SET, 4, mc_key, (u64)PT_REGS_PARM3(ctx), vlen);
+	if (!PT_REGS_PARM2(ctx))
+		return 0;
+	mc_store_op(MEMCACHED_OP_SET, 0, 0, (u64)PT_REGS_PARM5(ctx));
 	return 0;
 }
 
 SEC("uretprobe/memcached_set")
 int uretprobe_memcached_set(struct pt_regs *ctx)
 {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	return mc_emit(ctx, pid, tid, 0);
+	return mc_emit(ctx);
 }
 
 SEC("uprobe/memcached_delete")
 int uprobe_memcached_delete(struct pt_regs *ctx)
 {
-	struct pair_key key = make_pair_key(PAIR_MEMCACHED);
-	const char *mc_key = (const char *)PT_REGS_PARM2(ctx);
-	if (!mc_key) return 0;
-	mc_store_op(&key, bpf_ktime_get_ns(), MC_OP_DEL, 4, mc_key, (u64)PT_REGS_PARM3(ctx), 0);
+	if (!PT_REGS_PARM2(ctx))
+		return 0;
+	mc_store_op(MEMCACHED_OP_DELETE, 0, 0, 0);
 	return 0;
 }
 
 SEC("uretprobe/memcached_delete")
 int uretprobe_memcached_delete(struct pt_regs *ctx)
 {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	return mc_emit(ctx, pid, tid, 0);
+	return mc_emit(ctx);
 }

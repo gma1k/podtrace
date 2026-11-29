@@ -217,7 +217,7 @@ func TestGeneratePoolSection_ExhaustedNoAcquires(t *testing.T) {
 		endTime:   time.Now().Add(time.Second),
 	}
 	out := GeneratePoolSection(d, time.Second)
-	if !strings.Contains(out, "CRITICAL - Pool exhausted with no successful acquisitions") {
-		t.Errorf("expected CRITICAL pool-health status for exhaustion with no acquires, got:\n%s", out)
+	if !strings.Contains(out, "Queued on an exhausted pool: 1") || strings.Contains(out, "no successful acquisitions") {
+		t.Errorf("exhaustion must render as Go queueing, not as a client-library verdict, got:\n%s", out)
 	}
 }

@@ -47,7 +47,7 @@ static __always_inline int oncpu_request_open(struct oncpu_thread_request *r, u6
 	if (r->kind == ONCPU_KIND_HTTP1) {
 		u64 conn = r->conn;
 		struct http_req *live = bpf_map_lookup_elem(&http_reqs, &conn);
-		return live && live->start_ns == r->correlation_id;
+		return live && !live->answered && live->start_ns == r->correlation_id;
 	}
 	if (r->kind == ONCPU_KIND_H2) {
 		struct h2_stream_key k = {.conn = r->conn, .stream = (u32)r->stream};

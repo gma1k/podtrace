@@ -358,6 +358,14 @@ var (
 		[]string{"operation", "process_name", "namespace"},
 	)
 
+	memcachedMissesCounter = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "podtrace_memcached_misses_total",
+			Help: "Memcached gets and deletes of a key that was not present.",
+		},
+		[]string{"operation", "process_name", "namespace"},
+	)
+
 	fastcgiLatencyHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "podtrace_fastcgi_latency_seconds",
@@ -463,6 +471,7 @@ func allCollectors() []prometheus.Collector {
 		bpfMapUtilizationGauge,
 		redisLatencyHistogram,
 		memcachedLatencyHistogram,
+		memcachedMissesCounter,
 		fastcgiLatencyHistogram,
 		grpcLatencyHistogram,
 		kafkaLatencyHistogram,
@@ -544,6 +553,48 @@ func validLabelValue(v string) string {
 	return strings.ToValidUTF8(v, "\uFFFD")
 }
 
+// namespacedLabelLimiter bounds a label's distinct values per namespace, so
+// one tenant's traffic cannot fold every other tenant's values into "other".
+// total caps the values held across all namespaces.
+type namespacedLabelLimiter struct {
+	mu           sync.Mutex
+	seen         map[string]map[string]struct{}
+	perNamespace int
+	total        int
+	held         int
+}
+
+func newNamespacedLabelLimiter(perNamespace, total int) *namespacedLabelLimiter {
+	return &namespacedLabelLimiter{
+		seen:         make(map[string]map[string]struct{}),
+		perNamespace: perNamespace,
+		total:        total,
+	}
+}
+
+func (l *namespacedLabelLimiter) bound(namespace, value string) string {
+	if value == "" {
+		return value
+	}
+	value = validLabelValue(value)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	values := l.seen[namespace]
+	if _, ok := values[value]; ok {
+		return value
+	}
+	if len(values) >= l.perNamespace || l.held >= l.total {
+		return "other"
+	}
+	if values == nil {
+		values = make(map[string]struct{})
+		l.seen[namespace] = values
+	}
+	values[value] = struct{}{}
+	l.held++
+	return value
+}
+
 type labelCardinalityLimiter struct {
 	mu    sync.Mutex
 	seen  map[string]struct{}
@@ -571,8 +622,12 @@ func (l *labelCardinalityLimiter) bound(value string) string {
 	return value
 }
 
+// namespacedLabelTotal caps the command values held across all namespaces.
+var namespacedLabelTotal = 32 * config.MetricsLabelLimit
+
 var (
-	commandCardinality   = newLabelCardinalityLimiter(config.MetricsLabelLimit)
+	commandCardinality   = newNamespacedLabelLimiter(config.MetricsLabelLimit, namespacedLabelTotal)
+	memcachedCardinality = newNamespacedLabelLimiter(config.MetricsLabelLimit, namespacedLabelTotal)
 	methodCardinality    = newLabelCardinalityLimiter(config.MetricsLabelLimit)
 	topicCardinality     = newLabelCardinalityLimiter(config.MetricsLabelLimit)
 	podCardinality       = newLabelCardinalityLimiter(config.MetricsPodLabelLimit)
@@ -643,7 +698,7 @@ func HandleEventWithContext(e *events.Event, k8sContext map[string]interface{}) 
 
 	case events.EventRedisCmd:
 		latSec := float64(e.LatencyNS) / 1e9
-		cmd := commandCardinality.bound(e.Details)
+		cmd := commandCardinality.bound(namespace, events.CacheCommand(e.Details))
 		if cmd == "" {
 			cmd = "unknown"
 		}
@@ -651,11 +706,15 @@ func HandleEventWithContext(e *events.Event, k8sContext map[string]interface{}) 
 
 	case events.EventMemcachedCmd:
 		latSec := float64(e.LatencyNS) / 1e9
-		op := commandCardinality.bound(e.Details)
+		op := memcachedCardinality.bound(namespace, events.CacheCommand(e.Details))
 		if op == "" {
 			op = "unknown"
 		}
-		memcachedLatencyHistogram.WithLabelValues(op, boundProcessName(e), namespace).Observe(latSec)
+		process := boundProcessName(e)
+		memcachedLatencyHistogram.WithLabelValues(op, process, namespace).Observe(latSec)
+		if e.IsCacheMiss() {
+			memcachedMissesCounter.WithLabelValues(op, process, namespace).Inc()
+		}
 
 	case events.EventFastCGIResp:
 		latSec := float64(e.LatencyNS) / 1e9

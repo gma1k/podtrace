@@ -10,7 +10,7 @@ func TestGoStructLayoutsAreLookedUpByTheAttachCookie(t *testing.T) {
 		{"http3l7.c", "h3_field_offs", "bpf_map_lookup_elem(&h3_offsets, &cookie)"},
 		{"http3l7.c", "h3_peer_path_lookup", "bpf_map_lookup_elem(&h3_peer_paths_map, &cookie)"},
 		{"grpcgo.c", "grpc_go_conn", "bpf_map_lookup_elem(&grpc_go_offsets, &cookie)"},
-		{"goacquire.c", "emit_pool_stats", "bpf_map_lookup_elem(&pool_offsets, &cookie)"},
+		{"goacquire.c", "go_pool_read", "bpf_map_lookup_elem(&pool_offsets, &cookie)"},
 	} {
 		body := functionBody(t, bpfSource(t, tc.file), tc.function)
 		if !strings.Contains(body, "u64 cookie = bpf_get_attach_cookie(ctx);") || !strings.Contains(body, tc.lookup) {
