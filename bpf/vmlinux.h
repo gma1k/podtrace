@@ -149,6 +149,7 @@ struct sk_buff {
 
 struct tcp_sock {
 	unsigned int copied_seq;
+	unsigned int write_seq;
 };
 
 struct iovec {

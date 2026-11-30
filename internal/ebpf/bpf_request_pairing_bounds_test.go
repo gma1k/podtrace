@@ -28,7 +28,7 @@ func TestPlaintextReceiveParsesOnlyTheFirstSegment(t *testing.T) {
 	if !strings.Contains(ret, "if (first_seg < n)") {
 		t.Fatal("a readv/recvmsg return is parsed past the end of iov[0] into unrelated process memory")
 	}
-	for _, call := range []string{"http_emit_response(ctx, base, n,", "http_emit_request(ctx, base, n,"} {
+	for _, call := range []string{"http_emit_response_seq(ctx, base, n,", "http_emit_request_seq(ctx, base, n,"} {
 		if !strings.Contains(ret, call) {
 			t.Errorf("http_tcp_recvmsg_return must parse the clamped length: %q missing", call)
 		}

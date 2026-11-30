@@ -202,13 +202,13 @@ func TestHTTPPairingRemembersDirection(t *testing.T) {
 		}
 	}
 	text := bpfSource(t, "http.c")
-	req := functionBody(t, text, "http_emit_request")
+	req := functionBody(t, text, "http_request_at")
 	hold := strings.Index(req, "if (held && http_req_holds_conn(held, inbound ? 1 : 0, now))")
 	replace := strings.Index(req, "bpf_map_update_elem(&http_reqs, &conn, &http_req_zero, BPF_ANY);")
 	if hold < 0 || replace < 0 || hold > replace {
 		t.Fatal("a pending request must be checked before a new one may replace it")
 	}
-	resp := functionBody(t, text, "http_emit_response")
+	resp := functionBody(t, text, "http_response_at")
 	if !strings.Contains(resp, "if (!req || !http_response_matches(req->answered, req->inbound, inbound ? 1 : 0))") {
 		t.Fatal("a response must travel opposite its request and answer it once")
 	}
@@ -227,7 +227,9 @@ func TestHTTPPairingRemembersDirection(t *testing.T) {
 
 func TestScratchCopiesAreCheckedForOwnership(t *testing.T) {
 	cases := []struct{ file, function, slot string }{
-		{"http.c", "http_emit_request", "SCRATCH_OWNER_HTTP_SCAN"},
+		{"http.c", "http_request_at", "SCRATCH_OWNER_HTTP_SCAN"},
+		{"http.c", "http_response_at", "SCRATCH_OWNER_HTTP_SCAN"},
+		{"http.c", "http_frame_message", "SCRATCH_OWNER_HTTP_SCAN"},
 		{"grpcgo.c", "grpc_go_process", "SCRATCH_OWNER_GRPC_GO"},
 		{"nghttp3.c", "nghttp3_collect", "SCRATCH_OWNER_H3_TXN"},
 		{"quiche.c", "quiche_collect", "SCRATCH_OWNER_H3_TXN"},
@@ -246,7 +248,7 @@ func TestScratchCopiesAreCheckedForOwnership(t *testing.T) {
 		}
 	}
 	held := map[string][]string{
-		"http.c":    {"http_emit_request"},
+		"http.c":    {"http_request_at", "http_response_at", "http_frame_message", "http_scan_message"},
 		"grpcgo.c":  {"grpc_go_process"},
 		"nghttp3.c": {"h3_txn_output", "h3_adapter_stash_request"},
 		"quiche.c":  {"uprobe_quiche_h3_send_request"},
@@ -342,7 +344,7 @@ func TestResponseSideTrafficReleasesAPendingRequest(t *testing.T) {
 		!strings.Contains(spoke, "req->answered = 1;") {
 		t.Fatal("bytes from the response side must end the exchange the same way a parsed response does")
 	}
-	resp := functionBody(t, text, "http_emit_response")
+	resp := functionBody(t, text, "http_response_at")
 	if strings.Count(resp, "http_peer_spoke(conn, inbound ? 1 : 0);") != 2 {
 		t.Fatal("an unparsed or malformed response must still release the pending request")
 	}

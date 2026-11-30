@@ -132,6 +132,7 @@ type Tracer struct {
 	lastDNSDrops                  uint64
 	dropReport                    atomic.Pointer[dropReportFn]
 	eventSlotRaces                atomic.Uint64
+	httpPipelineDrops             [len(httpPipelineDropReasons)]atomic.Uint64
 	cgroupPaths                   atomic.Pointer[[]string]
 	useUserspaceCgroupFilter      atomic.Bool
 	denyWhenNoTargets             atomic.Bool
@@ -2966,6 +2967,7 @@ func (t *Tracer) publishL7DecoderStats() {
 func (t *Tracer) pollBPFMapUtilization() {
 	t.publishL7DecoderStats()
 	t.pollEventSlotRaces()
+	t.pollHTTPPipelineDrops()
 	if t.collection == nil {
 		return
 	}
