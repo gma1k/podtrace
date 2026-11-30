@@ -57,6 +57,7 @@ enum event_type {
 	EVENT_TCP_RTT,
 	EVENT_CONNECT_RESULT,
 	EVENT_REQUEST_DONE,
+	EVENT_DB_LOCK_WAIT,
 };
 
 struct event {

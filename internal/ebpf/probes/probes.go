@@ -238,6 +238,10 @@ var tracepointProbes = []tracepointSpec{
 	{"tracepoint_sys_enter_fsync", "syscalls", "sys_enter_fsync", "fsync tracking unavailable", false},
 	{"tracepoint_sys_exit_fdatasync", "syscalls", "sys_exit_fdatasync", "fdatasync tracking unavailable", false},
 	{"tracepoint_sys_enter_fdatasync", "syscalls", "sys_enter_fdatasync", "fdatasync tracking unavailable", false},
+	{"tracepoint_sqlite_nanosleep_exit", "syscalls", "sys_exit_nanosleep", "SQLite lock wait tracking unavailable", false},
+	{"tracepoint_sqlite_nanosleep_enter", "syscalls", "sys_enter_nanosleep", "SQLite lock wait tracking unavailable", false},
+	{"tracepoint_sqlite_clock_nanosleep_exit", "syscalls", "sys_exit_clock_nanosleep", "SQLite lock wait tracking unavailable", false},
+	{"tracepoint_sqlite_clock_nanosleep_enter", "syscalls", "sys_enter_clock_nanosleep", "SQLite lock wait tracking unavailable", false},
 }
 
 // vectoredIO are the read and write syscalls that never reach vfs_read or
@@ -536,6 +540,45 @@ func attachLibcResolver(coll *ebpf.Collection, exe uprobeTarget, fn string) []li
 	return []link.Link{retLink, entryLink}
 }
 
+// sqliteLockSymbols are the SQLite entry points that can wait for a database
+// lock: running a statement, and preparing one, which reads the schema under
+// a shared lock. sqlite3_exec prepares and steps internally; it is hooked as
+// well because a statically linked SQLite may inline those inner calls.
+var sqliteLockSymbols = []string{
+	"sqlite3_step",
+	"sqlite3_exec",
+	"sqlite3_prepare",
+	"sqlite3_prepare_v2",
+	"sqlite3_prepare_v3",
+	"sqlite3_prepare16",
+	"sqlite3_prepare16_v2",
+	"sqlite3_prepare16_v3",
+}
+
+// attachSQLiteLockProbes marks a thread as inside SQLite for the length of
+// each lock-taking call, so the sleep tracepoints can charge the busy
+// handler's sleeps to it.
+func attachSQLiteLockProbes(coll *ebpf.Collection, exe uprobeTarget) []link.Link {
+	ret, entry := coll.Programs["uretprobe_sqlite_lock_exit"], coll.Programs["uprobe_sqlite_lock_enter"]
+	if ret == nil || entry == nil {
+		return nil
+	}
+	var links []link.Link
+	for _, symbol := range sqliteLockSymbols {
+		retLink, err := exe.Uretprobe(symbol, ret, nil)
+		if err != nil {
+			continue
+		}
+		entryLink, err := exe.Uprobe(symbol, entry, nil)
+		if err != nil {
+			_ = retLink.Close()
+			continue
+		}
+		links = append(links, retLink, entryLink)
+	}
+	return links
+}
+
 func AttachSyncProbes(coll *ebpf.Collection, containerID string) []link.Link {
 	return AttachSyncProbesWithPID(coll, containerID, 0, nil)
 }
@@ -780,6 +823,9 @@ func AttachPoolProbesWithPID(coll *ebpf.Collection, containerID string, pid uint
 						logger.Debug("Pool release probe unavailable", zap.String("database", dbConfig.name), zap.String("path", path), zap.Error(err))
 					}
 				}
+			}
+			if dbConfig.name == "sqlite" {
+				links = append(links, attachSQLiteLockProbes(coll, exe)...)
 			}
 		}
 	}

@@ -629,6 +629,22 @@ struct {
 	__type(value, struct pool_state);
 } pool_states SEC(".maps");
 
+struct sqlite_call {
+	u64 start_ns;
+	u64 outer_sp;
+	u64 sleep_start_ns;
+	u64 slept_ns;
+	u32 depth;
+	u32 pad;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, struct sqlite_call);
+} sqlite_calls SEC(".maps");
+
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);

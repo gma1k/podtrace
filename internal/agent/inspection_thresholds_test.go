@@ -62,4 +62,7 @@ func TestRuntimeThresholdsMatchTheShippedDefaults(t *testing.T) {
 		t.Errorf("TLS handshake failures fire at %v%% at runtime, defaults say %v%%",
 			got.TLSHandshakeFailurePercent, defaults.TLSHandshakeFailurePercent)
 	}
+	if got.LockWaitMean != defaults.LockWaitMean {
+		t.Errorf("LockWaitMean = %v at runtime, defaults say %v", got.LockWaitMean, defaults.LockWaitMean)
+	}
 }

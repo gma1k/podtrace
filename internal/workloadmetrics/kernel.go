@@ -118,6 +118,7 @@ var kernelHistogramLabels = map[string][]string{
 	"network_rtt_seconds":            {},
 	"tls_handshake_duration_seconds": {},
 	"db_connection_acquire_seconds":  {},
+	"db_lock_wait_seconds":           {"db_system", "outcome"},
 }
 
 var kernelHelp = map[string]string{
@@ -132,6 +133,7 @@ var kernelHelp = map[string]string{
 	"network_rtt_seconds":            "Smoothed round-trip time as the kernel measures it.",
 	"tls_handshake_duration_seconds": "Duration of TLS handshakes.",
 	"db_connection_acquire_seconds":  "Time callers spent obtaining a pooled database connection, queueing or reconnecting.",
+	"db_lock_wait_seconds":           "Time database calls spent waiting for a lock another connection held, by outcome.",
 }
 
 func kernelSeriesKey(family string, labelValues []string) string {
@@ -367,6 +369,12 @@ func (s *Sink) ingestKernelRow(row *kernelagg.Row) bool {
 
 	case events.EventPoolExhausted:
 		s.add(s.c.sat.poolExhausted, "db_pool_exhausted_total", base, count)
+
+	case events.EventDBLockWait:
+		variant := kernelagg.DecodeVariant(row.Key.Variant)
+		s.kernelObserve("db_lock_wait_seconds", appendLabels(base,
+			events.DBLockSystemOf(uint32(variant.StatusClass)),
+			events.DBLockOutcomeOf(uint32(variant.Transport))), row, seconds)
 
 	case events.EventHTTPResp, events.EventGRPCMethod,
 		events.EventFastCGIResp, events.EventRedisCmd, events.EventMemcachedCmd,

@@ -61,6 +61,7 @@ var allEventTypes = map[events.EventType]string{
 	events.EventTCPRTT:         "EventTCPRTT",
 	events.EventConnectResult:  "EventConnectResult",
 	events.EventRequestDone:    "EventRequestDone",
+	events.EventDBLockWait:     "EventDBLockWait",
 }
 
 var ignoredEventTypes = map[events.EventType]string{

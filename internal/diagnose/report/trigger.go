@@ -31,6 +31,7 @@ var issueSections = map[detector.ID]string{
 	detector.IDFSSlowOperations:        "File System Statistics",
 	detector.IDDNSFailureRate:          "DNS Statistics",
 	detector.IDTLSHandshakeFailureRate: "TLS Statistics",
+	detector.IDDBLockContention:        "Database Locks Statistics",
 }
 
 // GenerateTriggerSection opens the report of a session an issue started: what

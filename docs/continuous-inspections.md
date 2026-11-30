@@ -106,6 +106,7 @@ of large requests.
 | `fs.slow_operations` | more than 5% of the workload's regular-file reads, writes and fsyncs take longer than 50ms, at 0.1 operations per second or more | 3m |
 | `dns.failure_rate` | more than 5% of the workload's DNS lookups fail (SERVFAIL, REFUSED, another error rcode, or no answer at all), at 0.1 lookups per second or more; NXDOMAIN is an answer and never counts | 3m |
 | `tls.handshake_failure_rate` | more than 5% of the workload's TLS handshakes fail, at 0.1 handshakes per second or more; only handshakes through Go's `crypto/tls`, OpenSSL, LibreSSL, BoringSSL (gRPC-Java's netty-tcnative included), GnuTLS and mbedTLS are seen | 3m |
+| `db.lock_contention` | SQLite calls failed on a lock (`SQLITE_BUSY` or `SQLITE_LOCKED`), critical; or the calls that got their lock waited a mean of 100ms or more for it, warning | 2m |
 
 ### TLS: failed handshakes, from the C libraries
 
@@ -320,10 +321,15 @@ agent:
         fsSlowOperationsPercent: 5
         dnsFailurePercent: 5
         tlsHandshakeFailurePercent: 5
+        lockWaitMean: 100ms
 ```
 
 `poolUtilizationPercent` is the warning band for `db.pool_saturated`; it
 escalates to critical ten points higher.
+
+`lockWaitMean` is the mean lock wait at which `db.lock_contention` warns. A
+call that fails on a lock makes it critical at any wait: the application saw
+that error.
 
 `minRequestsPerMinute` is the traffic floor below which the error-rate,
 connection-failure and slow-DNS rules stay quiet. Without it, a single failed request during an idle interval reads
@@ -407,8 +413,8 @@ On the same workload:
 
 | Issue | Likely causes |
 |---|---|
-| `l7.latency_degraded` | `db.pool_saturated`, `db.connection_acquire_slow`, `cpu.contention`, `resource.saturation`, `dns.slow_lookup_rate`, `fs.slow_operations`, `net.rtt_spike_rate` |
-| `l7.error_rate` | `dns.failure_rate`, `tls.handshake_failure_rate`, `net.connection_failure_rate`, `db.pool_saturated` |
+| `l7.latency_degraded` | `db.pool_saturated`, `db.connection_acquire_slow`, `cpu.contention`, `resource.saturation`, `dns.slow_lookup_rate`, `fs.slow_operations`, `net.rtt_spike_rate`, `db.lock_contention` |
+| `l7.error_rate` | `dns.failure_rate`, `tls.handshake_failure_rate`, `net.connection_failure_rate`, `db.pool_saturated`, `db.lock_contention` |
 | `db.connection_acquire_slow` | `db.pool_saturated` |
 
 On a workload it called in the same window, read from the service map:

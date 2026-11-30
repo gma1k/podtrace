@@ -66,6 +66,10 @@ type AgentInspectionThresholdsSpecApplyConfiguration struct {
 	// handshakes through Go's crypto/tls, OpenSSL, LibreSSL, BoringSSL,
 	// GnuTLS and mbedTLS are seen.
 	TLSHandshakeFailurePercent *int32 `json:"tlsHandshakeFailurePercent,omitempty"`
+	// LockWaitMean is the mean time database calls wait for a lock another
+	// connection holds above which db.lock_contention warns. A call that
+	// fails on a lock makes it critical regardless. SQLite only.
+	LockWaitMean *v1.Duration `json:"lockWaitMean,omitempty"`
 }
 
 // AgentInspectionThresholdsSpecApplyConfiguration constructs a declarative configuration of the AgentInspectionThresholdsSpec type for use with
@@ -151,5 +155,13 @@ func (b *AgentInspectionThresholdsSpecApplyConfiguration) WithDNSFailurePercent(
 // If called multiple times, the TLSHandshakeFailurePercent field is set to the value of the last call.
 func (b *AgentInspectionThresholdsSpecApplyConfiguration) WithTLSHandshakeFailurePercent(value int32) *AgentInspectionThresholdsSpecApplyConfiguration {
 	b.TLSHandshakeFailurePercent = &value
+	return b
+}
+
+// WithLockWaitMean sets the LockWaitMean field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LockWaitMean field is set to the value of the last call.
+func (b *AgentInspectionThresholdsSpecApplyConfiguration) WithLockWaitMean(value v1.Duration) *AgentInspectionThresholdsSpecApplyConfiguration {
+	b.LockWaitMean = &value
 	return b
 }

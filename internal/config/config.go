@@ -201,6 +201,7 @@ var (
 	InspectionFSSlowOperationsPct  = getFloatEnvOrDefault("PODTRACE_INSPECTIONS_FS_SLOW_OPERATIONS_PCT", 5)
 	InspectionDNSFailurePct        = getFloatEnvOrDefault("PODTRACE_INSPECTIONS_DNS_FAILURE_PCT", 5)
 	InspectionTLSFailurePct        = getFloatEnvOrDefault("PODTRACE_INSPECTIONS_TLS_HANDSHAKE_FAILURE_PCT", 5)
+	InspectionLockWaitMean         = getDurationEnvOrDefault("PODTRACE_INSPECTIONS_LOCK_WAIT_MEAN", 100*time.Millisecond)
 
 	InspectionsHoldTime = getDurationEnvOrDefault("PODTRACE_INSPECTIONS_HOLD_TIME", 0)
 )

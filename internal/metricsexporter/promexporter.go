@@ -324,6 +324,15 @@ var (
 		[]string{"pool_id", "process_name", "namespace"},
 	)
 
+	dbLockWaitHistogram = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "podtrace_db_lock_wait_seconds",
+			Help:    "Time database calls waited for a lock another connection held, by outcome: acquired, busy (gave up with SQLITE_BUSY) or locked (SQLITE_LOCKED).",
+			Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
+		},
+		[]string{"db_system", "outcome", "process_name", "namespace"},
+	)
+
 	eventChannelDepthGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "podtrace_event_channel_depth",
@@ -467,6 +476,7 @@ func allCollectors() []prometheus.Collector {
 		poolReleasesCounter,
 		poolExhaustedCounter,
 		poolWaitTimeHistogram,
+		dbLockWaitHistogram,
 		eventChannelDepthGauge,
 		bpfMapUtilizationGauge,
 		redisLatencyHistogram,
@@ -695,6 +705,9 @@ func HandleEventWithContext(e *events.Event, k8sContext map[string]interface{}) 
 
 	case events.EventPoolExhausted:
 		ExportPoolExhaustedMetricWithContext(e, namespace)
+
+	case events.EventDBLockWait:
+		ExportDBLockWaitMetricWithContext(e, namespace)
 
 	case events.EventRedisCmd:
 		latSec := float64(e.LatencyNS) / 1e9
@@ -1208,6 +1221,13 @@ func ExportPoolAcquireMetricWithContext(e *events.Event, namespace string) {
 func ExportPoolReleaseMetricWithContext(e *events.Event, namespace string) {
 	poolID, processName := poolLabels(e)
 	poolReleasesCounter.WithLabelValues(poolID, processName, namespace).Inc()
+}
+
+// ExportDBLockWaitMetricWithContext records one database call's wait for a
+// lock, by database system and outcome.
+func ExportDBLockWaitMetricWithContext(e *events.Event, namespace string) {
+	dbLockWaitHistogram.WithLabelValues(e.DBLockSystem(), e.DBLockOutcome(), boundProcessName(e), namespace).
+		Observe(float64(e.LatencyNS) / 1e9)
 }
 
 func ExportPoolExhaustedMetricWithContext(e *events.Event, namespace string) {

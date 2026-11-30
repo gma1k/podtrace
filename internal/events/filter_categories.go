@@ -54,6 +54,7 @@ var filterCategoryOf = map[EventType]string{
 	EventPoolExhausted: FilterCategoryNet,
 	EventDBAcquire:     FilterCategoryNet,
 	EventDBPoolStats:   FilterCategoryNet,
+	EventDBLockWait:    FilterCategoryNet,
 
 	EventOpen:   FilterCategoryFS,
 	EventClose:  FilterCategoryFS,

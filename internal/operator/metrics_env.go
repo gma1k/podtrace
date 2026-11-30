@@ -40,6 +40,7 @@ const (
 	envInspectionFSSlow      = "PODTRACE_INSPECTIONS_FS_SLOW_OPERATIONS_PCT"
 	envInspectionDNSFailure  = "PODTRACE_INSPECTIONS_DNS_FAILURE_PCT"
 	envInspectionTLSFailure  = "PODTRACE_INSPECTIONS_TLS_HANDSHAKE_FAILURE_PCT"
+	envInspectionLockWait    = "PODTRACE_INSPECTIONS_LOCK_WAIT_MEAN"
 )
 
 // boolEnv renders a resolved toggle.
@@ -199,6 +200,12 @@ func inspectionsEnv(spec *podtracev1alpha1.AgentInspectionsSpec) []corev1.EnvVar
 		env = append(env, corev1.EnvVar{
 			Name:  envInspectionTLSFailure,
 			Value: strconv.FormatInt(int64(*t.TLSHandshakeFailurePercent), 10),
+		})
+	}
+	if t.LockWaitMean != nil && t.LockWaitMean.Duration > 0 {
+		env = append(env, corev1.EnvVar{
+			Name:  envInspectionLockWait,
+			Value: t.LockWaitMean.Duration.String(),
 		})
 	}
 	return env

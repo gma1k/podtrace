@@ -83,6 +83,7 @@ func TestTheNewInspectionThresholdsReachTheAgentEnvironment(t *testing.T) {
 				FSSlowOperationsPercent:    &fsPct,
 				DNSFailurePercent:          &dnsFailPct,
 				TLSHandshakeFailurePercent: &tlsFailPct,
+				LockWaitMean:               &metav1.Duration{Duration: 40 * time.Millisecond},
 			},
 		},
 	})
@@ -105,6 +106,9 @@ func TestTheNewInspectionThresholdsReachTheAgentEnvironment(t *testing.T) {
 	if v, ok := envValue(env, "PODTRACE_INSPECTIONS_TLS_HANDSHAKE_FAILURE_PCT"); !ok || v != "25" {
 		t.Errorf("PODTRACE_INSPECTIONS_TLS_HANDSHAKE_FAILURE_PCT=%q ok=%v want 25", v, ok)
 	}
+	if v, ok := envValue(env, "PODTRACE_INSPECTIONS_LOCK_WAIT_MEAN"); !ok || v != "40ms" {
+		t.Errorf("PODTRACE_INSPECTIONS_LOCK_WAIT_MEAN=%q ok=%v want 40ms", v, ok)
+	}
 }
 
 func TestUnsetInspectionThresholdsLeaveTheAgentOnItsDefaults(t *testing.T) {
@@ -120,6 +124,7 @@ func TestUnsetInspectionThresholdsLeaveTheAgentOnItsDefaults(t *testing.T) {
 		"PODTRACE_INSPECTIONS_FS_SLOW_OPERATIONS_PCT",
 		"PODTRACE_INSPECTIONS_DNS_FAILURE_PCT",
 		"PODTRACE_INSPECTIONS_TLS_HANDSHAKE_FAILURE_PCT",
+		"PODTRACE_INSPECTIONS_LOCK_WAIT_MEAN",
 	} {
 		if v, ok := envValue(env, name); ok {
 			t.Errorf("%s=%q was set from an unset field, pinning the agent to a value "+

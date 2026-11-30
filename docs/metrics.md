@@ -82,6 +82,7 @@ surface.
 | `podtrace_pool_releases_total` | Total connection pool releases |
 | `podtrace_pool_exhausted_total` | Total pool exhaustion events |
 | `podtrace_pool_wait_seconds` | Histogram of pool wait times |
+| `podtrace_db_lock_wait_seconds` | Histogram of database lock waits, by outcome |
 | `podtrace_redis_latency_seconds` | Distribution of Redis command latencies |
 | `podtrace_memcached_latency_seconds` | Distribution of Memcached operation latencies |
 | `podtrace_fastcgi_latency_seconds` | Distribution of FastCGI request latencies |
@@ -249,8 +250,13 @@ All metrics are labeled with:
 
 **`podtrace_pool_wait_seconds`** (Histogram)
 - Description: How long each queued acquisition counted by `podtrace_pool_exhausted_total` waited for a connection
-- Buckets: Exponential (0.0001s to ~52s)
+- Buckets: Exponential (0.001s to ~16s)
 - Labels: `namespace`, `pool_id`, `process_name`
+
+**`podtrace_db_lock_wait_seconds`** (Histogram)
+- Description: Time a SQLite call (`sqlite3_step`, `sqlite3_exec`, `sqlite3_prepare*`) spent waiting for a lock another connection held. `outcome` is `acquired` when the call got the lock, `busy` when it gave up with `SQLITE_BUSY`, `locked` when it failed with `SQLITE_LOCKED`; a call that gave up without waiting is recorded at zero
+- Buckets: Exponential (0.001s to ~16s)
+- Labels: `db_system`, `namespace`, `outcome`, `process_name`
 
 ### Language-Runtime Adapter Metrics
 

@@ -186,6 +186,8 @@ func inspectionThresholds() inspect.Thresholds {
 
 		TLSHandshakeFailurePercent: config.InspectionTLSFailurePct,
 
+		LockWaitMean: config.InspectionLockWaitMean,
+
 		HoldTime: config.InspectionsHoldTime,
 	}
 }

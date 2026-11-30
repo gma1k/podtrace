@@ -374,6 +374,7 @@ func TestRuleFamiliesCoversEveryFamilyTheRulesRead(t *testing.T) {
 		familyConnections, familyNetworkLatency, familyPoolUtilization,
 		familyCPURunqueue, familyLockContention, familyNetworkRTT,
 		familyDNSLatency, familyFSLatency, familyDNSLookups, familyTLSHandshake, familyErrors,
+		familyDBLockWait,
 	} {
 		read[family] = true
 	}
