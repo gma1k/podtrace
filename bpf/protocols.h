@@ -114,6 +114,14 @@ static __always_inline u32 tcp_copied_seq(u64 sk, u32 *seq)
 	return 1;
 }
 
+static __always_inline u32 tcp_write_seq(u64 sk, u32 *seq)
+{
+	struct tcp_sock *tp = (struct tcp_sock *)sk;
+	if (!tp || bpf_core_read(seq, sizeof(*seq), &tp->write_seq) != 0)
+		return 0;
+	return 1;
+}
+
 static __always_inline int tcp_recv_was_peek(u64 sk, u32 seq_known, u32 before)
 {
 	u32 after = 0;

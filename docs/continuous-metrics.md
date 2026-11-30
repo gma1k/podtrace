@@ -150,8 +150,12 @@ number on the dashboard.
 
 The `reason` label says where events were lost: `ringbuf` when the kernel
 ring buffer overran, `channel_full` when the pipeline behind it was full,
-`event_slot_race` for a per-CPU slot reused mid-copy, and
-`resource_reading_replaced` for resource utilization readings.
+`event_slot_race` for a per-CPU slot reused mid-copy,
+`resource_reading_replaced` for resource utilization readings, and
+`http1_pipeline_full`, `http1_pipeline_cap` and `http1_pipeline_unframed`
+for pipelined HTTP/1 messages that did not fit their connection's queue or
+the per-buffer framing cap, or did not start where the previous message
+ended (see [ebpf-internals.md](ebpf-internals.md#http1-request-pairing)).
 
 ### Environment variables
 

@@ -440,6 +440,67 @@ Flags:
 - `-D__TARGET_ARCH_x86`: Define target architecture
 - `-mcpu=v3`: Use BPF v3 instruction set
 
+## HTTP/1 request pairing
+
+An HTTP/1.1 message carries no identifier: a response answers the oldest
+unanswered request on its connection. Podtrace pairs them per socket, or per
+TLS session for encrypted traffic.
+
+- `http_reqs` holds the request being answered: its start time, which is
+  also its correlation id, its method, endpoint and direction. A response
+  must travel the opposite way to its request.
+- A request that arrives while another is still unanswered in the same
+  direction is pipelined. It joins `http_pipelines`, a per-connection queue
+  of up to eight requests, and its request event is emitted straight away.
+  When a response answers the head, the oldest queued request takes its
+  place with its own start time, so every response is paired with the
+  request it answers and its latency runs from that request's arrival. On
+  the server side the promoted request also becomes the one the thread is
+  serving for CPU attribution.
+- One read or write can carry several messages. The scan that looks for a
+  `traceparent` header also finds the end of the header block and the
+  `Content-Length`, which gives the start of the next message, and stops at
+  the end of the headers, so a later request's `traceparent` is never
+  attributed to an earlier one. Up to four messages per buffer are framed.
+  Responses are framed only while requests are queued, so connections that
+  do not pipeline pay nothing extra on the response side.
+- A read that returns only the first letters of a method, such as the
+  one-byte read Go's `net/http` server makes while a handler runs, is kept
+  with the connection's request entry and joined to the next read when that
+  one starts with the rest of the method and a space, so the request it
+  begins is still seen.
+- Framing stops rather than guesses. A `Transfer-Encoding` header, a
+  repeated or malformed `Content-Length`, a response with no
+  `Content-Length`, a header block longer than the 512-byte scan window, a
+  folded header line, a bare CR or LF, or a body that runs past the buffer
+  ends the walk for that buffer. A request with neither header has no body.
+  1xx, 204 and 304 responses and answers to `HEAD` have no body, and a 101
+  hands the connection to another protocol. A body that contains something
+  shaped like a request or status line is skipped with the rest of the
+  body.
+- A pipelined message at the start of a new read or write is accepted only
+  where the previous message in that direction ended. On plaintext TCP every
+  buffer's stream position is known (`write_seq` on send, `copied_seq` on
+  receive), so each framed message records the position it ends at. Bytes
+  before that position are body and are skipped, even when they look like a
+  request or status line in a write of their own. A read that holds the end
+  of one body and the start of the next message resumes at that position.
+  TLS hooks have no stream position, so over TLS pipelined messages are
+  followed within one buffer. When a message starts anywhere else, or a
+  response with queued requests behind it has no end podtrace can follow,
+  the queue is dropped and the connection pairs one request at a time until
+  it pipelines again.
+- Loss that the kernel can see is counted in
+  `podtrace_agent_kernel_events_dropped_total`: `http1_pipeline_full` for a
+  request that found its connection's queue full, `http1_pipeline_cap` for a
+  buffer that still starts another message after the fourth, and
+  `http1_pipeline_unframed` for a pipelined message that did not start where
+  the previous one ended, together with the queued requests dropped with it.
+
+The framing rules live in `bpf/http1_framing.h`, which compiles natively as
+well, and `internal/ebpf/bpf_http1_framing_test.go` runs them against
+pipelined, malformed and forged messages.
+
 ## Kernel-side metric aggregation
 
 `bpf/agg.h` folds metric observations into a BPF map instead of shipping one

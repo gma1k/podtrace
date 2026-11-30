@@ -62,7 +62,7 @@ func TestPeekedTCPReceivesAreNotParsedAsConsumedData(t *testing.T) {
 	if !strings.Contains(functionBody(t, h2, "h2_tcp_recvmsg_return"), "if (tcp_recv_was_peek(info.conn_id, info.seq_known, info.copied_seq))\n\t\treturn 0;") {
 		t.Fatal("h2_tcp_recvmsg_return parses a MSG_PEEK receive; HPACK inserts would be applied twice")
 	}
-	if !strings.Contains(bpfSource(t, "vmlinux.h"), "struct tcp_sock {\n\tunsigned int copied_seq;\n};") {
+	if !strings.Contains(bpfSource(t, "vmlinux.h"), "struct tcp_sock {\n\tunsigned int copied_seq;\n") {
 		t.Fatal("the stub vmlinux.h must declare tcp_sock.copied_seq for builds without bpftool")
 	}
 }

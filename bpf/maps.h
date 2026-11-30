@@ -6,6 +6,7 @@
 #include "common.h"
 #include "events.h"
 #include "agg.h"
+#include "http1_framing.h"
 
 struct stack_trace_t {
 	u64 ips[MAX_STACK_DEPTH];
@@ -750,6 +751,7 @@ struct {
 	__type(value, char[MAX_STRING_LEN]);
 } grpc_methods SEC(".maps");
 
+#define HTTP_CARRY_LEN 8
 struct http_req {
 	u64 start_ns;
 	u64 touched_ns;
@@ -757,6 +759,14 @@ struct http_req {
 	u8 method;
 	u8 inbound;
 	u8 answered;
+	u8 queued;
+	u8 promoted;
+	u8 carry_len;
+	char carry[HTTP_CARRY_LEN];
+	u8 req_boundary_known;
+	u8 resp_boundary_known;
+	u32 req_boundary_seq;
+	u32 resp_boundary_seq;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -764,6 +774,47 @@ struct {
 	__type(key, u64);
 	__type(value, struct http_req);
 } http_reqs SEC(".maps");
+
+struct http_queued_req {
+	u64 start_ns;
+	char endpoint[MAX_STRING_LEN];
+	u8 method;
+	u8 pad[7];
+};
+struct http_pipeline {
+	u32 first;
+	u32 pad;
+	struct http_queued_req q[H1_PIPELINE_DEPTH];
+};
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u64);
+	__type(value, struct http_pipeline);
+} http_pipelines SEC(".maps");
+
+#define HTTP_PIPELINE_DROP_FULL 0
+#define HTTP_PIPELINE_DROP_CAP  1
+#define HTTP_PIPELINE_DROP_UNFRAMED 2
+#define HTTP_PIPELINE_DROP_REASONS 3
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, HTTP_PIPELINE_DROP_REASONS);
+	__type(key, u32);
+	__type(value, u64);
+} http_pipeline_drops SEC(".maps");
+
+struct http_scan_state {
+	struct h1_scan frame;
+	s32 tp_pos;
+	u32 emit_pending;
+};
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, struct http_scan_state);
+} http_scan_state SEC(".maps");
 
 struct ssl_read_state {
 	u64 buf;
