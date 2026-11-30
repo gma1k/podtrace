@@ -60,12 +60,14 @@ var LocalCauses = map[ID][]ID{
 		IDDNSSlowLookupRate,
 		IDFSSlowOperations,
 		IDRTTSpikeRate,
+		IDDBLockContention,
 	},
 	IDL7ErrorRate: {
 		IDDNSFailureRate,
 		IDTLSHandshakeFailureRate,
 		IDConnectionFailureRate,
 		IDDBPoolSaturated,
+		IDDBLockContention,
 	},
 	IDDBAcquireSlow: {
 		IDDBPoolSaturated,

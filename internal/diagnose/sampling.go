@@ -32,6 +32,7 @@ var eventTypeSamplingRates = map[events.EventType]int{
 	events.EventSchedSwitch:    200,
 	events.EventLockContention: 50,
 	events.EventDBQuery:        20,
+	events.EventDBLockWait:     20,
 	events.EventExec:           10,
 	events.EventFork:           10,
 	events.EventOpen:           100,

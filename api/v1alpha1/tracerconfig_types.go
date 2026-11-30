@@ -325,6 +325,12 @@ type AgentInspectionThresholdsSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	TLSHandshakeFailurePercent *int32 `json:"tlsHandshakeFailurePercent,omitempty"`
+
+	// LockWaitMean is the mean time database calls wait for a lock another
+	// connection holds above which db.lock_contention warns. A call that
+	// fails on a lock makes it critical regardless. SQLite only.
+	// +optional
+	LockWaitMean *metav1.Duration `json:"lockWaitMean,omitempty"`
 }
 
 // AgentMetricsLabelsSpec opts into labels that are deliberately absent by

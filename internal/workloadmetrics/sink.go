@@ -636,6 +636,11 @@ func (s *Sink) record(e *events.Event, base []string) bool {
 		s.add(s.c.sat.poolExhausted, "db_pool_exhausted_total", base, 1)
 		return true
 
+	case events.EventDBLockWait:
+		s.observe(e, s.c.sat.lockWait, "db_lock_wait_seconds",
+			appendLabels(base, e.DBLockSystem(), e.DBLockOutcome()), seconds)
+		return true
+
 	case events.EventResourceLimit, events.EventPoolAcquire,
 		events.EventPoolRelease, events.EventDBPoolStats:
 		return s.recordSaturation(e, base)

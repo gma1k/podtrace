@@ -23,6 +23,7 @@ func TestTheIssueVocabularyIsStable(t *testing.T) {
 		"fs.slow_operations",
 		"dns.failure_rate",
 		"tls.handshake_failure_rate",
+		"db.lock_contention",
 	}
 
 	got := make([]string, 0, len(Registry))

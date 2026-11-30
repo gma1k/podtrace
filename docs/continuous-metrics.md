@@ -618,6 +618,7 @@ errors everywhere else, with nothing in either family saying what ran out.
 | `podtrace_workload_db_pool_utilization_percent` | Gauge | — |
 | `podtrace_workload_db_pool_connections_open` | Gauge | — |
 | `podtrace_workload_db_pool_exhausted_total` | Counter | — |
+| `podtrace_workload_db_lock_wait_seconds` | Histogram | `db_system`, `outcome` |
 
 `resource` is `cpu`, `memory`, `io` or `other`. `db_system` is `postgresql`,
 `mysql`, `sqlite` or `other`, following OpenTelemetry's `db.system` vocabulary.
@@ -832,6 +833,43 @@ Pool exhaustion is reported only for Go `database/sql`, the one hooked
 runtime with a pool and a queue to measure. SQLite, libpq and libmysqlclient
 hold a connection per handle with no pool in front of it, so they have nothing
 to exhaust; their probes report connections opened and closed.
+
+#### Database lock waits, for SQLite
+
+SQLite has no server and no connection pool. When one connection writes, the
+others wait for the database file's lock. Their calls run the busy handler,
+which `sqlite3_busy_timeout` installs and which Python's `sqlite3` module and
+`mattn/go-sqlite3` set by default. The handler sleeps in growing steps and
+retries until the lock comes free or the timeout runs out.
+
+`podtrace_workload_db_lock_wait_seconds` records that wait for every call that
+had one:
+
+| `outcome` | Meaning |
+|---|---|
+| `acquired` | the call waited, then got the lock and ran |
+| `busy` | the call gave up with `SQLITE_BUSY`: the busy timeout ran out, or none was set |
+| `locked` | the call failed with `SQLITE_LOCKED`, a conflict with another connection in the same process |
+
+The wait is the time the thread spent asleep inside `sqlite3_step`,
+`sqlite3_exec` or `sqlite3_prepare*`. SQLite sleeps there only to wait for a
+lock, in the busy handler or while a WAL reader retries, so the sum is the
+time callers lost to other writers and the query's own work never counts. A
+call that gives up at once, with no busy timeout, is recorded at zero, so the
+`busy` count shows every refused call.
+
+```promql
+# Calls refused a lock, per second
+sum by (namespace, workload) (rate(podtrace_workload_db_lock_wait_seconds_count{outcome="busy"}[5m]))
+
+# Mean wait of the calls that got their lock
+sum by (namespace, workload) (rate(podtrace_workload_db_lock_wait_seconds_sum{outcome="acquired"}[5m]))
+  / sum by (namespace, workload) (rate(podtrace_workload_db_lock_wait_seconds_count{outcome="acquired"}[5m]))
+```
+
+It works for a shared `libsqlite3` and for SQLite compiled into a Go binary
+with cgo, as `mattn/go-sqlite3` does. A pure-Go SQLite such as
+`modernc.org/sqlite` makes no calls to hook.
 
 #### Saturation is always on the event path
 

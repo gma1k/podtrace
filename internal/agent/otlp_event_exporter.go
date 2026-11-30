@@ -197,6 +197,7 @@ var eventTypeNames = map[events.EventType]string{
 	events.EventDBQuery:        "db.query",
 	events.EventDBAcquire:      "db.pool.acquire",
 	events.EventDBPoolStats:    "db.pool.stats",
+	events.EventDBLockWait:     "db.lock_wait",
 	events.EventPoolAcquire:    "pool.acquire",
 	events.EventPoolRelease:    "pool.release",
 	events.EventPoolExhausted:  "pool.exhausted",

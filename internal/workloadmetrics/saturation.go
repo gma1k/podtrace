@@ -68,6 +68,16 @@ func newSaturationCollectors(native bool, withBase func(...string) []string) sat
 			withBase(),
 		),
 
+		lockWait: prometheus.NewHistogramVec(
+			histogramOpts("db_lock_wait_seconds",
+				"Time database calls spent waiting for a lock another connection held, by db_system "+
+					"and outcome: acquired once the lock came free, busy when the call gave up with "+
+					"SQLITE_BUSY, locked when it failed with SQLITE_LOCKED. Measured for SQLite: the "+
+					"busy handler's sleeps inside sqlite3_step, sqlite3_exec and sqlite3_prepare. "+
+					"A call that gave up at once, with no busy timeout set, is recorded at zero.", native),
+			withBase("db_system", "outcome"),
+		),
+
 		poolUtilization: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: metricPrefix + "db_pool_utilization_percent",
 			Help: "How busy a Go database/sql connection pool is as callers meet it, 0-100: the mean share of SetMaxOpenConns that acquisitions found in use, open minus idle, over each second. An idle open connection is not busy. Alert on this before callers start queueing, which is what db_connection_acquire_seconds shows after the fact. Absent when SetMaxOpenConns is unlimited, since there is no capacity to be a fraction of, and absent for binaries built without DWARF.",
@@ -94,6 +104,7 @@ type saturationCollectors struct {
 	connectionsClosed *prometheus.CounterVec
 
 	acquireWait *prometheus.HistogramVec
+	lockWait    *prometheus.HistogramVec
 
 	poolUtilization *prometheus.GaugeVec
 	poolOpen        *prometheus.GaugeVec
@@ -126,12 +137,15 @@ func (s saturationCollectors) all() []prometheus.Collector {
 // kernelHist collector owns these series and registering the plain vec under
 // the same name would leave an empty family shadowing it.
 func (s saturationCollectors) histograms() []prometheus.Collector {
-	return []prometheus.Collector{s.acquireWait}
+	return []prometheus.Collector{s.acquireWait, s.lockWait}
 }
 
 func (s saturationCollectors) histogramFor(family string) (*prometheus.HistogramVec, bool) {
-	if family == "db_connection_acquire_seconds" {
+	switch family {
+	case "db_connection_acquire_seconds":
 		return s.acquireWait, true
+	case "db_lock_wait_seconds":
+		return s.lockWait, true
 	}
 	return nil, false
 }

@@ -126,10 +126,17 @@ var probeGroupMap = map[string]ProbeGroup{
 	"uprobe_sqlite3_prepare16":    GroupPool,
 	"uprobe_sqlite3_prepare16_v2": GroupPool,
 	"uretprobe_sqlite3_finalize":  GroupPool,
-	"uprobe_PQconnectStart":       GroupPool,
-	"uretprobe_PQfinish":          GroupPool,
-	"uprobe_mysql_real_connect":   GroupPool,
-	"uretprobe_mysql_close":       GroupPool,
+	"uprobe_sqlite_lock_enter":    GroupPool,
+	"uretprobe_sqlite_lock_exit":  GroupPool,
+
+	"tracepoint_sqlite_nanosleep_enter":       GroupPool,
+	"tracepoint_sqlite_nanosleep_exit":        GroupPool,
+	"tracepoint_sqlite_clock_nanosleep_enter": GroupPool,
+	"tracepoint_sqlite_clock_nanosleep_exit":  GroupPool,
+	"uprobe_PQconnectStart":                   GroupPool,
+	"uretprobe_PQfinish":                      GroupPool,
+	"uprobe_mysql_real_connect":               GroupPool,
+	"uretprobe_mysql_close":                   GroupPool,
 
 	// Cache (Redis / Memcached)
 	"uprobe_redisCommand":        GroupCache,

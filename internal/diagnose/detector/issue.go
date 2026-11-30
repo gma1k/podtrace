@@ -34,6 +34,8 @@ const (
 	IDDNSFailureRate ID = "dns.failure_rate"
 
 	IDTLSHandshakeFailureRate ID = "tls.handshake_failure_rate"
+
+	IDDBLockContention ID = "db.lock_contention"
 )
 
 // Registry is the documented issue vocabulary. Every ID the detector or the
@@ -51,6 +53,7 @@ var Registry = []ID{
 	IDFSSlowOperations,
 	IDDNSFailureRate,
 	IDTLSHandshakeFailureRate,
+	IDDBLockContention,
 }
 
 // Subject is what an issue is about.

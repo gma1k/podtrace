@@ -26,6 +26,7 @@ const (
 	familyDNSLookups      = "podtrace_workload_dns_lookups_total"
 	familyTLSHandshake    = "podtrace_workload_tls_handshake_duration_seconds"
 	familyErrors          = "podtrace_workload_errors_total"
+	familyDBLockWait      = "podtrace_workload_db_lock_wait_seconds"
 )
 
 // RuleFamilies is every family the built-in rules read, and nothing else.
@@ -46,6 +47,7 @@ func RuleFamilies() []string {
 		familyDNSLookups,
 		familyTLSHandshake,
 		familyErrors,
+		familyDBLockWait,
 	}
 }
 
@@ -86,6 +88,8 @@ type Thresholds struct {
 
 	TLSHandshakeFailurePercent float64
 
+	LockWaitMean time.Duration
+
 	HoldTime time.Duration
 
 	HoldTimes map[detector.ID]time.Duration
@@ -113,6 +117,7 @@ func (t Thresholds) unset() bool {
 		t.FSSlowRatePercent == 0 &&
 		t.DNSFailureRatePercent == 0 &&
 		t.TLSHandshakeFailurePercent == 0 &&
+		t.LockWaitMean == 0 &&
 		t.HoldTime == 0 &&
 		len(t.HoldTimes) == 0
 }
@@ -170,6 +175,8 @@ func DefaultThresholds() Thresholds {
 		DNSFailureRatePercent: 5,
 
 		TLSHandshakeFailurePercent: 5,
+
+		LockWaitMean: 100 * time.Millisecond,
 	}
 }
 
@@ -188,6 +195,7 @@ func Rules() []Rule {
 		fsSlowOperationsRule(),
 		dnsFailureRateRule(),
 		tlsHandshakeFailureRule(),
+		dbLockContentionRule(),
 	}
 }
 
@@ -1062,4 +1070,101 @@ func tlsHandshakeFailureRule() Rule {
 			return issues
 		},
 	}
+}
+
+// dbLockContentionRule fires when a workload's database calls wait for
+// locks other connections hold: critically when calls gave up, so the
+// application saw SQLITE_BUSY or SQLITE_LOCKED, and as a warning when the
+// calls that got their lock waited long on average.
+func dbLockContentionRule() Rule {
+	return Rule{
+		ID:  detector.IDDBLockContention,
+		For: 2 * time.Minute,
+		Query: `sum by (namespace, workload) (rate(podtrace_workload_db_lock_wait_seconds_count{outcome!="acquired"}[5m])) > 0
+  or sum by (namespace, workload) (rate(podtrace_workload_db_lock_wait_seconds_sum{outcome="acquired"}[5m]))
+  / sum by (namespace, workload) (rate(podtrace_workload_db_lock_wait_seconds_count{outcome="acquired"}[5m]))`,
+		Eval: func(w Window, t Thresholds) []detector.Issue {
+			if !w.Ready() {
+				return nil
+			}
+
+			type totals struct {
+				sample   Sample
+				waited   uint64
+				waitSum  float64
+				gaveUp   uint64
+				dbSystem string
+			}
+			byWorkload := map[string]*totals{}
+			for _, d := range w.Deltas(familyDBLockWait) {
+				if d.Reset || d.Count == 0 {
+					continue
+				}
+				key := d.Sample.Namespace + "/" + d.Sample.Workload
+				agg, ok := byWorkload[key]
+				if !ok {
+					agg = &totals{sample: d.Sample, dbSystem: d.Sample.Label("db_system")}
+					byWorkload[key] = agg
+				}
+				if d.Sample.Label("outcome") == events.DBLockAcquired {
+					agg.waited += d.Count
+					agg.waitSum += d.Sum
+				} else {
+					agg.gaveUp += d.Count
+				}
+			}
+
+			var issues []detector.Issue
+			for _, agg := range byWorkload {
+				var mean time.Duration
+				if agg.waited > 0 {
+					mean = time.Duration(agg.waitSum / float64(agg.waited) * float64(time.Second))
+				}
+				slow := t.LockWaitMean > 0 && agg.waited > 0 && mean >= t.LockWaitMean
+				if agg.gaveUp == 0 && !slow {
+					continue
+				}
+				severity := alerting.SeverityWarning
+				if agg.gaveUp > 0 {
+					severity = alerting.SeverityCritical
+				}
+				s := agg.sample
+				issues = append(issues, detector.Issue{
+					ID:       detector.IDDBLockContention,
+					Severity: severity,
+					Subject:  detector.Subject{Namespace: s.Namespace, Workload: s.Workload},
+					Evidence: []detector.Evidence{
+						detector.NewEvidence("failed_calls", float64(agg.gaveUp), 0, "count"),
+						detector.NewEvidence("waiting_calls", float64(agg.waited), 0, "count"),
+						detector.NewEvidence("mean_lock_wait", mean.Seconds(), t.LockWaitMean.Seconds(), "s"),
+					},
+					Remediation: "Another connection holds the database's write lock for long stretches. " +
+						"Keep write transactions short, switch the database to WAL mode " +
+						"(PRAGMA journal_mode=WAL) so readers stop waiting on writers, and raise the " +
+						"busy timeout if calls give up while waits are short.",
+					Message: lockContentionMessage(agg.dbSystem, s, agg.gaveUp, agg.waited, mean, t.LockWaitMean),
+				})
+			}
+			return issues
+		},
+	}
+}
+
+// lockContentionMessage states what fired: the calls that gave up when any
+// did, else the mean wait against its threshold.
+func lockContentionMessage(dbSystem string, s Sample, gaveUp, waited uint64, mean, threshold time.Duration) string {
+	name := dbSystem
+	if dbSystem == events.DBLockSystemSQLite {
+		name = "SQLite"
+	}
+	if gaveUp == 0 {
+		return fmt.Sprintf("%s lock contention: %s/%s had %d calls wait a mean of %s for a lock another connection held (threshold: %s)",
+			name, s.Namespace, s.Workload, waited, mean.Round(time.Millisecond), threshold.Round(time.Millisecond))
+	}
+	msg := fmt.Sprintf("%s lock contention: %s/%s had %d calls give up on a lock another connection held",
+		name, s.Namespace, s.Workload, gaveUp)
+	if waited > 0 {
+		msg += fmt.Sprintf(", and %d more waited a mean of %s for one", waited, mean.Round(time.Millisecond))
+	}
+	return msg
 }

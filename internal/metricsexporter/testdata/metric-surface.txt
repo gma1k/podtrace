@@ -3,6 +3,7 @@ podtrace_attribution_total{event,source}
 podtrace_bpf_map_utilization_ratio{map}
 podtrace_cpu_block_seconds_gauge{namespace,process_name,type}
 podtrace_cpu_block_seconds_histogram{namespace,process_name,type}
+podtrace_db_lock_wait_seconds{db_system,namespace,outcome,process_name}
 podtrace_dns_drops_total{}
 podtrace_dns_latency_seconds_gauge{namespace,process_name,type}
 podtrace_dns_latency_seconds_histogram{namespace,process_name,type}

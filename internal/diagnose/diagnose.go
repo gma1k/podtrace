@@ -473,6 +473,7 @@ func (d *Diagnostician) GenerateReportWithContext(ctx context.Context) string {
 		func() string { return report.GenerateMemorySection(d, duration) },
 		func() string { return report.GenerateResourceSection(d) },
 		func() string { return report.GeneratePoolSection(d, duration) },
+		func() string { return report.GenerateDBLockSection(d, duration) },
 		func() string { return profiling.GenerateProcessCPUReport(allEvents, duration, d.ProcessCPU()) },
 		func() string { return stacktrace.GenerateStackTraceSectionWithContext(d, ctx) },
 		func() string { return report.GenerateSyscallSection(d, duration) },

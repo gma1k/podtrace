@@ -15,6 +15,7 @@
 #include "memory.c"
 #include "syscalls.c"
 #include "database.c"
+#include "sqlite_lock.c"
 #include "redis.c"
 #include "memcached.c"
 #include "kafka.c"

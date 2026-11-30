@@ -112,6 +112,7 @@ const (
 	EventTCPRTT
 	EventConnectResult
 	EventRequestDone
+	EventDBLockWait
 )
 
 type Event struct {
@@ -417,7 +418,7 @@ func (e *Event) TypeString() string {
 		return "LOCK"
 	case EventTCPRetrans, EventNetDevError, EventTCPRTT, EventConnectResult:
 		return "NET"
-	case EventDBQuery:
+	case EventDBQuery, EventDBLockWait:
 		return "DB"
 	case EventExec, EventFork:
 		return "PROC"

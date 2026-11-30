@@ -330,6 +330,10 @@ static __noinline int agg_from_event(struct event *e, s32 status_num)
 		bucketed = 0;
 		break;
 
+	case EVENT_DB_LOCK_WAIT:
+		variant = AGG_VARIANT(e->tcp_state & 0xff, (e->tcp_state >> 8) & 0xff, e->error != 0);
+		break;
+
 	case EVENT_CONNECT:
 		variant = AGG_VARIANT(e->tcp_state, 0, is_error);
 		bucketed = 0;

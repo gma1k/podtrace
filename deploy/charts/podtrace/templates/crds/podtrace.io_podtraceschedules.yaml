@@ -581,6 +581,7 @@ spec:
                           - fs.slow_operations
                           - dns.failure_rate
                           - tls.handshake_failure_rate
+                          - db.lock_contention
                           type: string
                         kind:
                           description: |-
