@@ -6,26 +6,41 @@ import (
 	"time"
 )
 
-func TestRedactionCostStaysLinearOnHostileText(t *testing.T) {
-	r := Default()
-	const size = 1 << 20
-	for name, unit := range map[string]string{
-		"unclosed containers": `{"auth":{`,
-		"unclosed credential": `{"token":[`,
-		"assignments":         `token=`,
-		"bare separators":     `a=b%3D`,
-		"yaml keys":           "token:\n",
-		"json keys":           `"token":`,
-		"escaped json keys":   `\"token\":`,
-		"xml tags":            `<token>`,
-		"flags":               ` --token`,
-		"colons after quotes": `a":`,
-	} {
-		in := strings.Repeat(unit, size/len(unit)) + " token"
+func fastestRun(transform func(string) string, in string) time.Duration {
+	best := time.Duration(-1)
+	for i := 0; i < 3; i++ {
 		start := time.Now()
-		r.RedactText(in)
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("%s: %d bytes took %v", name, len(in), took)
+		transform(in)
+		if took := time.Since(start); best < 0 || took < best {
+			best = took
+		}
+	}
+	return best
+}
+
+func TestCredentialScannersStayLinearOnHostileText(t *testing.T) {
+	const growth = 16
+	for _, c := range []struct {
+		name      string
+		transform func(string) string
+		unit      string
+		small     int
+	}{
+		{"json unclosed containers", redactJSONCredentials, `{"auth":{`, 64 << 10},
+		{"json unclosed credential", redactJSONCredentials, `{"token":[`, 64 << 10},
+		{"json keys", redactJSONCredentials, `"token":`, 16 << 10},
+		{"json colons after quotes", redactJSONCredentials, `a":`, 16 << 10},
+		{"assignments", redactCredentialAssignments, `token=`, 16 << 10},
+		{"bare separators", redactCredentialAssignments, `a=b%3D`, 16 << 10},
+		{"yaml keys", redactYAMLCredentials, "token:\n", 16 << 10},
+		{"escaped json keys", redactEscapedJSONCredentials, `\"token\":`, 16 << 10},
+		{"xml tags", redactXMLCredentials, `<token>`, 16 << 10},
+		{"flags", redactFlagCredentials, ` --token`, 16 << 10},
+	} {
+		short := fastestRun(c.transform, strings.Repeat(c.unit, c.small/len(c.unit))+" token")
+		long := fastestRun(c.transform, strings.Repeat(c.unit, growth*c.small/len(c.unit))+" token")
+		if ratio := float64(long) / float64(max(short, time.Millisecond)); ratio > 2*growth {
+			t.Errorf("%s: %dx the text took %.1fx the time (%v, %v), want linear growth", c.name, growth, ratio, short, long)
 		}
 	}
 }
