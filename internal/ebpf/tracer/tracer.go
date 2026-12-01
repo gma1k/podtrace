@@ -2,6 +2,7 @@ package tracer
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -2063,6 +2064,7 @@ func (t *Tracer) processAndDispatch(ctx context.Context, event *events.Event,
 		cache.SnapshotCPUTime(event.PID)
 	}
 
+	event.BoundText()
 	if t.piiRedactor != nil {
 		t.piiRedactor.Redact(event)
 	}
@@ -2671,7 +2673,10 @@ type quicFlowKey struct {
 // extracted (quic-go splits the ClientHello across two Initials) or the BPF
 // per-flow packet cap is reached.
 type quicFlowState struct {
-	pkts        [][]byte
+	key         quicFlowKey
+	elem        *list.Element
+	flow        quicinitial.Flow
+	packets     int
 	done        bool
 	lastSeen    time.Time
 	windowStart uint64
@@ -2682,42 +2687,109 @@ const (
 	quicMaxTrackedFlows   = 2048
 	quicFlowTTL           = 30 * time.Second
 	quicInitialWindowNs   = uint64(2 * time.Second)
+
+	quicNewFlowsPerSecond = 1024
+	quicNewFlowBurst      = 2 * quicNewFlowsPerSecond
+	quicMaxAdmissions     = 4096
 )
 
-// evictQUICFlows makes room in the flow table without discarding flows that are
-// still mid-reassembly.
-func evictQUICFlows(flows map[quicFlowKey]*quicFlowState, now time.Time) {
-	var oldestKey quicFlowKey
-	var oldest time.Time
-	found := false
-	for k, st := range flows {
-		if now.Sub(st.lastSeen) > quicFlowTTL {
-			delete(flows, k)
-			continue
-		}
-		if !found || st.lastSeen.Before(oldest) {
-			oldestKey, oldest, found = k, st.lastSeen, true
-		}
-	}
-	if len(flows) >= quicMaxTrackedFlows && found {
-		delete(flows, oldestKey)
+// quicFlowTable is the QUIC Initial reassembly state of one reader: the
+// flows, least recently seen first, and each cgroup's new-flow allowance.
+type quicFlowTable struct {
+	flows      map[quicFlowKey]*quicFlowState
+	order      *list.List
+	admissions map[uint64]*quicAdmission
+	refused    uint64
+}
+
+// quicAdmission is a cgroup's token bucket of new flows.
+type quicAdmission struct {
+	tokens float64
+	at     time.Time
+}
+
+func newQUICFlowTable() *quicFlowTable {
+	return &quicFlowTable{
+		flows:      make(map[quicFlowKey]*quicFlowState),
+		order:      list.New(),
+		admissions: make(map[uint64]*quicAdmission),
 	}
 }
 
-// quicFlowFor returns the reassembly state for the flow an Initial packet
-// stamped at stamp belongs to.
-func quicFlowFor(flows map[quicFlowKey]*quicFlowState, key quicFlowKey, stamp uint64,
-	now time.Time) *quicFlowState {
-	st := flows[key]
+// evict makes room for one flow: expired flows go first, then, if the table
+// is still full, the least recently seen one.
+func (t *quicFlowTable) evict(now time.Time) {
+	for front := t.order.Front(); front != nil; front = t.order.Front() {
+		st := front.Value.(*quicFlowState)
+		if now.Sub(st.lastSeen) <= quicFlowTTL && len(t.flows) < quicMaxTrackedFlows {
+			return
+		}
+		t.remove(st)
+	}
+}
+
+func (t *quicFlowTable) remove(st *quicFlowState) {
+	t.order.Remove(st.elem)
+	delete(t.flows, st.key)
+}
+
+// touch marks a flow as seen now.
+func (t *quicFlowTable) touch(st *quicFlowState, now time.Time) {
+	st.lastSeen = now
+	t.order.MoveToBack(st.elem)
+}
+
+// admit takes one new flow from a cgroup's allowance.
+func (t *quicFlowTable) admit(cgroup uint64, now time.Time) bool {
+	a := t.admissions[cgroup]
+	if a == nil {
+		if len(t.admissions) >= quicMaxAdmissions {
+			t.forgetIdleAdmissions(now)
+		}
+		a = &quicAdmission{tokens: quicNewFlowBurst, at: now}
+		t.admissions[cgroup] = a
+	}
+	if elapsed := now.Sub(a.at).Seconds(); elapsed > 0 {
+		a.tokens = min(quicNewFlowBurst, a.tokens+elapsed*quicNewFlowsPerSecond)
+	}
+	a.at = now
+	if a.tokens < 1 {
+		t.refused++
+		return false
+	}
+	a.tokens--
+	return true
+}
+
+// forgetIdleAdmissions drops the allowances that have refilled: a cgroup
+// with a full bucket is indistinguishable from one never seen.
+func (t *quicFlowTable) forgetIdleAdmissions(now time.Time) {
+	for cgroup, a := range t.admissions {
+		if a.tokens+now.Sub(a.at).Seconds()*quicNewFlowsPerSecond >= quicNewFlowBurst {
+			delete(t.admissions, cgroup)
+		}
+	}
+}
+
+// flowFor returns the reassembly state for the flow an Initial packet
+// stamped at stamp belongs to, or nil when the packet would open a new flow
+// past its cgroup's allowance.
+func (t *quicFlowTable) flowFor(key quicFlowKey, stamp uint64, now time.Time) *quicFlowState {
+	st := t.flows[key]
 	if st != nil && stamp > st.windowStart && stamp-st.windowStart > quicInitialWindowNs {
-		st.pkts, st.done, st.windowStart = nil, false, stamp
+		if !t.admit(key.cgroup, now) {
+			return nil
+		}
+		st.flow, st.packets, st.done, st.windowStart = quicinitial.Flow{}, 0, false, stamp
 	}
 	if st == nil {
-		if len(flows) >= quicMaxTrackedFlows {
-			evictQUICFlows(flows, now)
+		if !t.admit(key.cgroup, now) {
+			return nil
 		}
-		st = &quicFlowState{lastSeen: now, windowStart: stamp}
-		flows[key] = st
+		t.evict(now)
+		st = &quicFlowState{key: key, lastSeen: now, windowStart: stamp}
+		st.elem = t.order.PushBack(st)
+		t.flows[key] = st
 	}
 	return st
 }
@@ -2734,7 +2806,7 @@ func (t *Tracer) runQUICInitialReader(ctx context.Context, eventChan chan<- *eve
 				zap.Any("panic", r), zap.ByteString("stack", debug.Stack()))
 		}
 	}()
-	flows := make(map[quicFlowKey]*quicFlowState)
+	flows := newQUICFlowTable()
 	for {
 		select {
 		case <-ctx.Done():
@@ -2751,8 +2823,12 @@ func (t *Tracer) runQUICInitialReader(ctx context.Context, eventChan chan<- *eve
 		}
 		func() {
 			defer recoverReaderPanic("http/3 quic")
+			refused := flows.refused
 			if ev := quicInitialEvent(flows, record.RawSample, time.Now()); ev != nil {
 				t.processAndDispatch(ctx, ev, eventChan, stackMap, ec, time.Now())
+			}
+			if flows.refused != refused {
+				metricsexporter.RecordL7DecoderDrops("h3", "initial_rate_limited", flows.refused-refused)
 			}
 		}()
 	}
@@ -2763,7 +2839,7 @@ const quicInitialRecordHeader = 60
 // quicInitialEvent adds one captured Initial packet to its flow and returns the
 // connection event once the flow's ClientHello is reassembled or its packet
 // budget is spent.
-func quicInitialEvent(flows map[quicFlowKey]*quicFlowState, data []byte, now time.Time) *events.Event {
+func quicInitialEvent(flows *quicFlowTable, data []byte, now time.Time) *events.Event {
 	if len(data) <= quicInitialRecordHeader {
 		return nil
 	}
@@ -2784,25 +2860,22 @@ func quicInitialEvent(flows map[quicFlowKey]*quicFlowState, data []byte, now tim
 		port:   dport,
 		lport:  binary.LittleEndian.Uint16(data[42:44]),
 	}
-	st := quicFlowFor(flows, key, binary.LittleEndian.Uint64(data[0:8]), now)
-	if st.done {
+	st := flows.flowFor(key, binary.LittleEndian.Uint64(data[0:8]), now)
+	if st == nil || st.done {
 		return nil
 	}
-	st.lastSeen = now
+	flows.touch(st, now)
 	pktEnd := quicInitialRecordHeader + int(binary.LittleEndian.Uint16(data[40:42]))
 	if pktEnd > len(data) {
 		pktEnd = len(data)
 	}
-	pkt := make([]byte, pktEnd-quicInitialRecordHeader)
-	copy(pkt, data[quicInitialRecordHeader:pktEnd])
-	st.pkts = append(st.pkts, pkt)
-
-	info, xerr := quicinitial.ExtractPackets(st.pkts)
-	if xerr != nil && len(st.pkts) < quicInitialMaxPackets {
+	st.packets++
+	info, xerr := st.flow.Add(data[quicInitialRecordHeader:pktEnd])
+	if xerr != nil && st.packets < quicInitialMaxPackets {
 		return nil
 	}
 	st.done = true
-	st.pkts = nil
+	st.flow = quicinitial.Flow{}
 
 	ev := &events.Event{}
 	ev.Timestamp = binary.LittleEndian.Uint64(data[0:8])
@@ -2970,6 +3043,7 @@ func (t *Tracer) publishL7DecoderStats() {
 		metricsexporter.RecordL7DecoderDrops("h2", "late_record", s.LateRecords-last.h2.LateRecords)
 		metricsexporter.RecordL7DecoderDrops("h2", "sequence_restart", s.SequenceRestarts-last.h2.SequenceRestarts)
 		metricsexporter.RecordL7DecoderDrops("h2", "budget_shed", s.BudgetSheds-last.h2.BudgetSheds)
+		metricsexporter.RecordL7DecoderDrops("h2", "stream_evicted", s.StreamEvictions-last.h2.StreamEvictions)
 		metricsexporter.RecordL7DecoderRetainedBytes("h2", s.RetainedBytes)
 		last.h2 = s
 	}

@@ -17,6 +17,8 @@ type Rule struct {
 	Replace   string
 	Validate  func(match string) bool
 	Transform func(s string) string
+
+	prefilter func(folded string) bool
 }
 
 // ruleSpec is the JSON shape of a custom rule as carried in the
@@ -118,25 +120,90 @@ func (r *Redactor) RedactText(s string) string {
 // applyRules runs every rule over s. A rule without Validate uses a straight
 // regex replace (with $-group expansion).
 func (r *Redactor) applyRules(s string) string {
+	folded, foldedValid := "", false
 	for _, rule := range r.rules {
-		if rule.Transform != nil {
-			s = rule.Transform(s)
-			continue
-		}
-		if rule.Validate == nil {
-			s = rule.Pattern.ReplaceAllString(s, rule.Replace)
-			continue
-		}
-		rule := rule
-		s = rule.Pattern.ReplaceAllStringFunc(s, func(m string) string {
-			if !rule.Validate(m) {
-				return m
+		if rule.prefilter != nil {
+			if !foldedValid {
+				folded, foldedValid = foldCase(s), true
 			}
-			idx := rule.Pattern.FindStringSubmatchIndex(m)
-			return string(rule.Pattern.ExpandString(nil, rule.Replace, m, idx))
-		})
+			if !rule.prefilter(folded) {
+				continue
+			}
+		}
+		if out := applyRule(rule, s); out != s {
+			s, foldedValid = out, false
+		}
 	}
 	return s
+}
+
+func applyRule(rule Rule, s string) string {
+	if rule.Transform != nil {
+		return rule.Transform(s)
+	}
+	if rule.Validate == nil {
+		return rule.Pattern.ReplaceAllString(s, rule.Replace)
+	}
+	return rule.Pattern.ReplaceAllStringFunc(s, func(m string) string {
+		if !rule.Validate(m) {
+			return m
+		}
+		idx := rule.Pattern.FindStringSubmatchIndex(m)
+		return string(rule.Pattern.ExpandString(nil, rule.Replace, m, idx))
+	})
+}
+
+// foldCase lower-cases s the way the rules' case-insensitive matching
+// folds it, so a prefilter never rules out text a rule would match.
+func foldCase(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8RuneSelf {
+			return strings.ReplaceAll(strings.ToLower(s), "\u017f", "s")
+		}
+	}
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// anyOf returns a prefilter that passes text holding any of subs.
+func anyOf(subs ...string) func(string) bool {
+	return func(folded string) bool { return containsAny(folded, subs) }
+}
+
+// allOf returns a prefilter that passes text every one of filters passes.
+func allOf(filters ...func(string) bool) func(string) bool {
+	return func(folded string) bool {
+		for _, f := range filters {
+			if !f(folded) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// namesCredential passes text holding a credential stem.
+var namesCredential = anyOf(credentialStems...)
+
+// minCardDigits is the fewest digits a card number has.
+const minCardDigits = 13
+
+// holdsCardDigits passes text with at least as many digits as a card number.
+func holdsCardDigits(folded string) bool {
+	n := 0
+	for i := 0; i < len(folded); i++ {
+		if c := folded[i]; c >= '0' && c <= '9' {
+			if n++; n >= minCardDigits {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // luhnValid reports whether the digits in s form a Luhn-valid sequence of a
@@ -190,13 +257,6 @@ const (
 )
 
 var (
-	escapedJSONCredential = regexp.MustCompile(`(?i)\\"(` + affixedCredentialKey + `)\\"\s*:\s*` +
-		`(?:\\"(?:[^"\\]|\\\\\\\\|\\\\\\"|\\[^"\\])*(?:\\"|\\*$)|[^\s,}\]"\\{\[]+)`)
-	yamlCredential = regexp.MustCompile(`(?i)(')?\b(` + affixedCredentialKey + `)'?\s*:\s*` +
-		`(?:` + doubleQuotedValue + `|` + singleQuotedValue + `|[^\s,}]+)`)
-	xmlCredential  = regexp.MustCompile(`(?i)<((?:[\w.\-]+:)?(` + affixedCredentialKey + `))(\s[^<>]*)?>[^<]+`)
-	flagCredential = regexp.MustCompile(`(?im)(^|[\s"'])(--?(` + affixedCredentialKey + `))[ \t]+` +
-		`(?:` + doubleQuotedValue + `|` + singleQuotedValue + `|[^\s"'\-][^\s"']*)`)
 	redisAuthCommand = regexp.MustCompile(`(?im)^([ \t]*(?:AUTH|HELLO[ \t]+\S+[ \t]+AUTH|CONFIG[ \t]+SET[ \t]+(?:requirepass|masterauth)))[ \t]+\S.*$`)
 )
 
@@ -209,109 +269,119 @@ func redactRedisAuth(s string) string {
 func defaultRules() []Rule {
 	return []Rule{
 		{
-			Name:    "private_key_block",
-			Pattern: regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`),
-			Replace: "-----BEGIN ${1}PRIVATE KEY-----***-----END ${1}PRIVATE KEY-----",
+			Name:      "private_key_block",
+			Pattern:   regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`),
+			Replace:   "-----BEGIN ${1}PRIVATE KEY-----***-----END ${1}PRIVATE KEY-----",
+			prefilter: anyOf("-----begin "),
 		},
 		{
-			Name:    "sensitive_headers",
-			Pattern: regexp.MustCompile(`(?im)^(` + sensitiveHeaderNames + `)[ \t]*:[ \t]*.+$`),
-			Replace: "${1}: ***",
+			Name:      "sensitive_headers",
+			Pattern:   regexp.MustCompile(`(?im)^(` + sensitiveHeaderNames + `)[ \t]*:[ \t]*.+$`),
+			Replace:   "${1}: ***",
+			prefilter: allOf(anyOf(":"), anyOf("cookie", "authoriz", "authentic", "x-auth-token", "x-api-key", "x-csrf-token", "x-xsrf-token")),
 		},
 		{
-			Name: "credential_kv",
-			Pattern: regexp.MustCompile(`(?i)(` + credentialKeyNames + `)[ \t]*(?:=|%3D)[ \t]*` +
-				`(?:` + doubleQuotedValue + `|` + singleQuotedValue + `|[^\s&;,]+)`),
-			Replace: "${1}=***",
+			Name:      "bearer_token",
+			Pattern:   regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/\-]+=*`),
+			Replace:   "Bearer ***",
+			prefilter: anyOf("bearer"),
 		},
 		{
-			Name:    "credential_query_param",
-			Pattern: regexp.MustCompile(`(?i)((?:[?&]|%3F|%26)(?:sig|key|code))(=|%3D)[^\s&#;,"'<>]+`),
-			Replace: "${1}${2}***",
+			Name:      "basic_auth",
+			Pattern:   regexp.MustCompile(`(?i)Basic\s+[A-Za-z0-9+/]+=*`),
+			Replace:   "Basic ***",
+			prefilter: anyOf("basic"),
 		},
 		{
-			Name:    "google_api_key",
-			Pattern: regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`),
-			Replace: "AIza***",
+			Name:      "credential_kv",
+			Transform: redactCredentialAssignments,
+			prefilter: allOf(anyOf("=", "%3d"), namesCredential),
 		},
 		{
-			Name:    "bearer_token",
-			Pattern: regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/\-]+=*`),
-			Replace: "Bearer ***",
+			Name:      "credential_query_param",
+			Pattern:   regexp.MustCompile(`(?i)((?:[?&]|%3F|%26)(?:sig|key|code))(=|%3D)[^\s&#;,"'<>]+`),
+			Replace:   "${1}${2}***",
+			prefilter: anyOf("sig", "key", "code"),
 		},
 		{
-			Name:    "basic_auth",
-			Pattern: regexp.MustCompile(`(?i)Basic\s+[A-Za-z0-9+/]+=*`),
-			Replace: "Basic ***",
+			Name:      "google_api_key",
+			Pattern:   regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`),
+			Replace:   "AIza***",
+			prefilter: anyOf("aiza"),
 		},
 		{
-			Name:    "url_userinfo",
-			Pattern: regexp.MustCompile(`(?i)([a-z][a-z0-9+.\-]*://)[^/@\s]+@`),
-			Replace: "${1}***@",
+			Name:      "url_userinfo",
+			Pattern:   regexp.MustCompile(`(?i)([a-z][a-z0-9+.\-]*://)[^/@\s]+@`),
+			Replace:   "${1}***@",
+			prefilter: allOf(anyOf("://"), anyOf("@")),
 		},
 		{
-			Name:    "jwt",
-			Pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`),
-			Replace: "eyJ***",
+			Name:      "jwt",
+			Pattern:   regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`),
+			Replace:   "eyJ***",
+			prefilter: anyOf("eyj"),
 		},
 		{
-			Name:    "aws_access_key_id",
-			Pattern: regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{12,124}\b`),
-			Replace: "${1}***",
+			Name:      "aws_access_key_id",
+			Pattern:   regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{12,124}\b`),
+			Replace:   "${1}***",
+			prefilter: anyOf("akia", "asia"),
 		},
 		{
-			Name:    "github_token",
-			Pattern: regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{22,255}\b`),
-			Replace: "${1}***",
+			Name:      "github_token",
+			Pattern:   regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{22,255}\b`),
+			Replace:   "${1}***",
+			prefilter: anyOf("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
 		},
 		{
-			Name:    "slack_token",
-			Pattern: regexp.MustCompile(`\b(xox[abposr]-)[A-Za-z0-9-]{10,}`),
-			Replace: "${1}***",
+			Name:      "slack_token",
+			Pattern:   regexp.MustCompile(`\b(xox[abposr]-)[A-Za-z0-9-]{10,}`),
+			Replace:   "${1}***",
+			prefilter: anyOf("xox"),
 		},
 		{
-			Name:    "stripe_key",
-			Pattern: regexp.MustCompile(`\b([rs]k_(?:live|test)_)[A-Za-z0-9]{10,}`),
-			Replace: "${1}***",
+			Name:      "stripe_key",
+			Pattern:   regexp.MustCompile(`\b([rs]k_(?:live|test)_)[A-Za-z0-9]{10,}`),
+			Replace:   "${1}***",
+			prefilter: anyOf("k_live_", "k_test_"),
 		},
 		{
 			Name:      "credential_json",
 			Transform: redactJSONCredentials,
+			prefilter: allOf(anyOf(`"`), anyOf(":"), namesCredential),
 		},
 		{
-			Name:     "credential_escaped_json",
-			Pattern:  escapedJSONCredential,
-			Replace:  `\"${1}\":\"***\"`,
-			Validate: keyGroupValidator(escapedJSONCredential, 1),
+			Name:      "credential_escaped_json",
+			Transform: redactEscapedJSONCredentials,
+			prefilter: allOf(anyOf(`\"`), namesCredential),
 		},
 		{
-			Name:     "credential_yaml",
-			Pattern:  yamlCredential,
-			Replace:  "${1}${2}${1}: ***",
-			Validate: keyGroupValidator(yamlCredential, 2),
+			Name:      "credential_yaml",
+			Transform: redactYAMLCredentials,
+			prefilter: allOf(anyOf(":"), namesCredential),
 		},
 		{
-			Name:     "credential_xml",
-			Pattern:  xmlCredential,
-			Replace:  "<${1}${3}>***",
-			Validate: keyGroupValidator(xmlCredential, 2),
+			Name:      "credential_xml",
+			Transform: redactXMLCredentials,
+			prefilter: allOf(anyOf("<"), namesCredential),
 		},
 		{
-			Name:     "credential_flag",
-			Pattern:  flagCredential,
-			Replace:  "${1}${2} ***",
-			Validate: keyGroupValidator(flagCredential, 3),
+			Name:      "credential_flag",
+			Transform: redactFlagCredentials,
+			prefilter: allOf(anyOf("-"), namesCredential),
 		},
 		{
-			Name:    "email",
-			Pattern: regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`),
-			Replace: "***@***",
+			Name:      "email",
+			Pattern:   regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`),
+			Replace:   "***@***",
+			prefilter: anyOf("@"),
 		},
 		{
-			Name:     "credit_card",
-			Pattern:  regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`),
-			Replace:  "****-****-****-****",
-			Validate: luhnValid,
+			Name:      "credit_card",
+			Pattern:   regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`),
+			Replace:   "****-****-****-****",
+			Validate:  luhnValid,
+			prefilter: holdsCardDigits,
 		},
 	}
 }

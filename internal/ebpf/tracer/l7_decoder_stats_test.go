@@ -62,6 +62,19 @@ func TestPollPublishesL7DecoderDropsAsDeltas(t *testing.T) {
 	}
 }
 
+func TestPollPublishesH2StreamEvictions(t *testing.T) {
+	dec := h2decode.New()
+	tr := &Tracer{h2Decoder: dec}
+	before := l7DropsCounter(t, "h2", "stream_evicted")
+	for stream := uint32(1); stream <= 8194*2; stream += 2 {
+		dec.Ingest(&h2decode.RawRecord{ConnID: 7, Seq: stream / 2, StreamID: stream, Flags: 0x1, Frag: []byte{0x82, 0x84}})
+	}
+	tr.pollBPFMapUtilization()
+	if got := l7DropsCounter(t, "h2", "stream_evicted") - before; got != 2 {
+		t.Fatalf("h2 stream_evicted delta = %v, want 2", got)
+	}
+}
+
 func TestPollWithoutDecodersPublishesNothing(t *testing.T) {
 	tr := &Tracer{}
 	tr.pollBPFMapUtilization()

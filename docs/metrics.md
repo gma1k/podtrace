@@ -105,7 +105,7 @@ operating podtrace, but do not build a product surface on them.
 | `podtrace_dns_drops_total` | DNS events dropped in the kernel |
 | `podtrace_filtered_event_drops_total` | Events discarded by the userspace filter |
 | `podtrace_event_tee_aux_drops_total` | Events dropped by the auxiliary tee sink |
-| `podtrace_l7_decoder_drops_total` | Records or sections the userspace L7 decoders discarded, labeled `decoder` (`h2`/`h3`) and `reason` (h3 `shutdown` counts transactions still awaiting their inbound headers when the agent stops) |
+| `podtrace_l7_decoder_drops_total` | Records or sections the userspace L7 decoders discarded, labeled `decoder` (`h2`/`h3`) and `reason` (h2 `stream_evicted` counts requests whose response correlation was given up at the stream bound, taken from the cgroup holding the most; h3 `initial_rate_limited` counts QUIC flows past a cgroup's 1024 new flows per second; h3 `shutdown` counts transactions still awaiting their inbound headers when the agent stops) |
 | `podtrace_l7_decoder_retained_bytes` | Traffic-controlled state an L7 decoder holds, labeled `decoder` |
 | `podtrace_event_processing_latency_seconds` | Time to process one event in userspace |
 | `podtrace_event_channel_depth` | Current depth of each internal event channel, labeled `channel` |

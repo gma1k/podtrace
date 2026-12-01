@@ -132,7 +132,7 @@ spec:
   [language-runtime-adapters.md](language-runtime-adapters.md#pii-redaction).
 - **`capture.headers`** — allowlist of up to 4 HTTP header names whose
   values are captured onto HTTP/2 and HTTP/3 events (appended to event
-  `Details`, one `name: value` line each, values truncated at 64 bytes).
+  `Details`, one `name: value` line per name, values truncated at 64 bytes).
   Captured values pass through the redaction engine when `redaction` is
   enabled. See [http3.md](http3.md#header-allowlist-capture).
 - **`egress`** — outbound connections to exporter, alerting and

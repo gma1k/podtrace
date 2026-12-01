@@ -159,37 +159,60 @@ func Extract(b []byte) (Info, error) { return extract(b) }
 // ExtractPackets decrypts several Initial packets of one flow and parses the
 // ClientHello from their combined CRYPTO frames.
 func ExtractPackets(pkts [][]byte) (Info, error) {
-	var version uint32
-	var plains [][]byte
-	var lastErr error
-	var connection []byte
+	var f Flow
 	for _, b := range pkts {
-		dcid, ok := initialDCID(b)
-		if ok && connection != nil && !bytes.Equal(dcid, connection) {
-			continue
-		}
-		plain, v, err := decryptInitial(b)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if connection == nil {
-			connection = dcid
-		}
-		version = v
-		plains = append(plains, plain)
+		f.add(b)
 	}
-	if len(plains) == 0 {
-		if lastErr == nil {
-			lastErr = fmt.Errorf("no packets")
-		}
-		return Info{}, lastErr
+	return f.info()
+}
+
+// Flow reassembles one flow's ClientHello as its Initial packets arrive,
+// decrypting each packet once: a client that splits its ClientHello over
+// several packets costs one decryption per packet, not one per packet for
+// every packet that follows it.
+type Flow struct {
+	connection []byte
+	version    uint32
+	plains     [][]byte
+	lastErr    error
+}
+
+// Add decrypts one more Initial packet of the flow and parses the
+// ClientHello from the CRYPTO frames of every packet added so far.
+func (f *Flow) Add(pkt []byte) (Info, error) {
+	f.add(pkt)
+	return f.info()
+}
+
+func (f *Flow) add(pkt []byte) {
+	dcid, ok := initialDCID(pkt)
+	if ok && f.connection != nil && !bytes.Equal(dcid, f.connection) {
+		return
 	}
-	hs := reassembleCrypto(plains...)
+	plain, v, err := decryptInitial(pkt)
+	if err != nil {
+		f.lastErr = err
+		return
+	}
+	if f.connection == nil {
+		f.connection = bytes.Clone(dcid)
+	}
+	f.version = v
+	f.plains = append(f.plains, plain)
+}
+
+func (f *Flow) info() (Info, error) {
+	if len(f.plains) == 0 {
+		if f.lastErr == nil {
+			return Info{}, fmt.Errorf("no packets")
+		}
+		return Info{}, f.lastErr
+	}
+	hs := reassembleCrypto(f.plains...)
 	if hs == nil {
 		return Info{}, fmt.Errorf("no contiguous CRYPTO data")
 	}
-	info := Info{Version: version}
+	info := Info{Version: f.version}
 	var ok bool
 	info.SNI, info.ALPN, ok = parseClientHello(hs)
 	if !ok {

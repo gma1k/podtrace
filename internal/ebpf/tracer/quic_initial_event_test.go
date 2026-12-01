@@ -114,7 +114,7 @@ func (r quicRecord) bytes() []byte {
 
 func TestQUICInitialEventReportsTheServerNameOnce(t *testing.T) {
 	now := time.Now()
-	flows := map[quicFlowKey]*quicFlowState{}
+	flows := newQUICFlowTable()
 	rec := quicRecord{
 		stamp: 1_000, cgroup: 77, pid: 4321, addr: net.IPv4(10, 0, 0, 9), dport: 443, lport: 50001,
 		comm: "curl", pkt: quicSealedInitial(t, []byte{1, 2, 3, 4, 5, 6, 7, 8}, quicClientHello("api.example", []string{"h3", "h3-29"})),
@@ -143,7 +143,7 @@ func TestQUICInitialEventWithoutALPNNamesOnlyTheServer(t *testing.T) {
 		addr: net.IPv4(10, 0, 0, 9), dport: 443, lport: 50001,
 		pkt: quicSealedInitial(t, []byte{8, 7, 6, 5}, quicClientHello("plain.example", nil)),
 	}
-	ev := quicInitialEvent(map[quicFlowKey]*quicFlowState{}, rec.bytes(), time.Now())
+	ev := quicInitialEvent(newQUICFlowTable(), rec.bytes(), time.Now())
 	if ev == nil || ev.Details != "sni: plain.example" {
 		t.Fatalf("event = %+v", ev)
 	}
@@ -151,7 +151,7 @@ func TestQUICInitialEventWithoutALPNNamesOnlyTheServer(t *testing.T) {
 
 func TestQUICInitialEventGivesUpAfterThePacketBudget(t *testing.T) {
 	now := time.Now()
-	flows := map[quicFlowKey]*quicFlowState{}
+	flows := newQUICFlowTable()
 	rec := quicRecord{
 		v6: true, addr: net.ParseIP("2001:db8::7"), dport: 8443, lport: 40000,
 		pkt: []byte{0xc0, 1, 2, 3}, length: 400,
@@ -172,7 +172,7 @@ func TestQUICInitialEventGivesUpAfterThePacketBudget(t *testing.T) {
 
 func TestQUICInitialEventSeparatesConnectionsByLocalPort(t *testing.T) {
 	now := time.Now()
-	flows := map[quicFlowKey]*quicFlowState{}
+	flows := newQUICFlowTable()
 	hello := quicClientHello("api.example", nil)
 	for i, lport := range []uint16{50001, 50002} {
 		rec := quicRecord{
@@ -186,8 +186,8 @@ func TestQUICInitialEventSeparatesConnectionsByLocalPort(t *testing.T) {
 }
 
 func TestQUICInitialEventIgnoresATruncatedRecord(t *testing.T) {
-	flows := map[quicFlowKey]*quicFlowState{}
-	if quicInitialEvent(flows, make([]byte, quicInitialRecordHeader), time.Now()) != nil || len(flows) != 0 {
+	flows := newQUICFlowTable()
+	if quicInitialEvent(flows, make([]byte, quicInitialRecordHeader), time.Now()) != nil || len(flows.flows) != 0 {
 		t.Fatal("a record without packet bytes must be dropped before it creates a flow")
 	}
 }
