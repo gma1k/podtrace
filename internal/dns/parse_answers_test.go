@@ -136,7 +136,7 @@ func TestParse_TooManyLabels(t *testing.T) {
 }
 
 func TestResolvedIPs_SkipsCNAMEOnlyAnswers(t *testing.T) {
-	r := Record{Msg: Message{Answers: []Answer{
+	r := Record{QueryName: "www.example.com", Msg: Message{QName: "www.example.com", Answers: []Answer{
 		{Type: TypeCNAME, Name: "www.example.com", CNAME: "example.com"},
 		{Type: TypeA, Name: "example.com", IP: "93.184.216.34"},
 	}}}

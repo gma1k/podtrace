@@ -38,6 +38,9 @@ func payloadRecord(hdr map[string]any, payload []byte) []byte {
 	if v, ok := hdr["rcode"].(uint8); ok {
 		b[56] = v
 	}
+	if v, ok := hdr["qname"].(string); ok {
+		copy(b[recordQueryNameOffset:recordHeaderSize], v)
+	}
 	copy(b[recordHeaderSize:], payload)
 	return b
 }
@@ -54,6 +57,7 @@ func TestParseRecord_HeaderAndAnswers(t *testing.T) {
 		"qtype":     uint16(TypeA),
 		"transport": uint8(1),
 		"rcode":     uint8(0),
+		"qname":     "example.com",
 	}, payload)
 
 	r, ok := ParseRecord(buf)
@@ -69,7 +73,7 @@ func TestParseRecord_HeaderAndAnswers(t *testing.T) {
 	if r.ServerIP != 0x0808080A {
 		t.Errorf("ServerIP = %x, want 0808080A", r.ServerIP)
 	}
-	if r.Msg.QName != "example.com" {
+	if r.Msg.QName != "example.com" || r.QueryName != "example.com" {
 		t.Errorf("QName = %q, want example.com", r.Msg.QName)
 	}
 	if len(r.Msg.Answers) != 2 {
@@ -84,7 +88,7 @@ func TestParseRecord_HeaderAndAnswers(t *testing.T) {
 func TestParseRecord_ResolvedIPsDedup(t *testing.T) {
 	answers := append(aRecord([4]byte{10, 0, 0, 1}), aRecord([4]byte{10, 0, 0, 1})...)
 	payload := msg(0x1, 0x8180, "dup.example", TypeA, 2, answers)
-	buf := payloadRecord(map[string]any{"qtype": uint16(TypeA)}, payload)
+	buf := payloadRecord(map[string]any{"qtype": uint16(TypeA), "qname": "dup.example"}, payload)
 
 	r, ok := ParseRecord(buf)
 	if !ok {

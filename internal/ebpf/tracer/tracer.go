@@ -423,6 +423,24 @@ func (t *Tracer) attachContainerUprobes(id string, pids []uint32, set *container
 	return out
 }
 
+// commitContainerLinksLocked records links attached for a container in set
+// and returns those of groups disabled while they were being attached, which
+// the caller closes once it releases probeGroupsMu.
+func (t *Tracer) commitContainerLinksLocked(set *containerUprobeSet, links map[probes.ProbeGroup][]link.Link) []link.Link {
+	var disabled []link.Link
+	for g, ls := range links {
+		if _, off := t.intentionallyDisabled[g]; off {
+			disabled = append(disabled, ls...)
+			continue
+		}
+		if set.links == nil {
+			set.links = map[probes.ProbeGroup][]link.Link{}
+		}
+		set.links[g] = append(set.links[g], ls...)
+	}
+	return disabled
+}
+
 // SetContainerTargets reconciles container-scoped uprobes against the full set
 // of currently-targeted containers.
 func (t *Tracer) SetContainerTargets(targets []ContainerProbeTarget) error {
@@ -502,13 +520,12 @@ func (t *Tracer) SetContainerTargets(targets []ContainerProbeTarget) error {
 			closeLinks((&containerUprobeSet{links: links}).allLinks())
 			continue
 		}
-		for g, ls := range links {
-			j.set.links[g] = append(j.set.links[g], ls...)
-		}
+		disabled := t.commitContainerLinksLocked(j.set, links)
 		for pid, ident := range idents {
 			j.set.recordRepresentative(pid, ident)
 		}
 		t.probeGroupsMu.Unlock()
+		closeLinks(disabled)
 		if !slices.Contains(rescan, j.id) {
 			rescan = append(rescan, j.id)
 		}
@@ -574,19 +591,15 @@ func (t *Tracer) reattachContainerGroupUprobes(g probes.ProbeGroup) int {
 			continue
 		}
 		t.probeGroupsMu.Lock()
-		if set, ok := t.containerUprobes[c.id]; ok {
-			if set.links == nil {
-				set.links = map[probes.ProbeGroup][]link.Link{}
-			}
-			set.links[g] = append(set.links[g], ls...)
-			reattached += len(ls)
+		if set, ok := t.containerUprobes[c.id]; ok && !t.probesClosed {
+			disabled := t.commitContainerLinksLocked(set, map[probes.ProbeGroup][]link.Link{g: ls})
 			t.probeGroupsMu.Unlock()
+			closeLinks(disabled)
+			reattached += len(ls) - len(disabled)
 			continue
 		}
 		t.probeGroupsMu.Unlock()
-		for _, l := range ls {
-			_ = l.Close()
-		}
+		closeLinks(ls)
 	}
 	return reattached
 }
@@ -1980,7 +1993,6 @@ type eventCounters struct {
 	filteringDisabled *atomic.Bool
 }
 
-// processAndDispatch enriches a parsed event (stack, process name, redaction,
 // resolveAndConsumeStack copies the captured user stack for event.StackKey
 // out of stackMap onto the event, then deletes the entry.
 func resolveAndConsumeStack(stackMap *ebpf.Map, event *events.Event) {
@@ -2004,11 +2016,29 @@ func resolveAndConsumeStack(stackMap *ebpf.Map, event *events.Event) {
 	_ = stackMap.Delete(&key)
 }
 
-// critical-path), applies cgroup filtering, and forwards it to eventChan.
+// discardStack deletes the stack captured for an event that is not
+// dispatched, so its entry does not linger in stackMap.
+func discardStack(stackMap *ebpf.Map, event *events.Event) {
+	if stackMap == nil || event.StackKey == 0 {
+		return
+	}
+	key := event.StackKey
+	_ = stackMap.Delete(&key)
+}
+
+// processAndDispatch applies cgroup filtering to a parsed event and, when the
+// event is admitted, enriches it (stack, process name, redaction) and forwards
+// it to eventChan.
 func (t *Tracer) processAndDispatch(ctx context.Context, event *events.Event,
 	eventChan chan<- *events.Event, stackMap *ebpf.Map, ec *eventCounters,
 	processingStart time.Time) {
 	ec.parsed.Add(1)
+	if !t.admitEvent(event, ec) {
+		discardStack(stackMap, event)
+		parser.PutEvent(event)
+		return
+	}
+
 	resolveAndConsumeStack(stackMap, event)
 	attributionSource := t.attributeProcessName(event)
 	event.ProcessName = validation.SanitizeProcessName(event.ProcessName)
@@ -2044,56 +2074,53 @@ func (t *Tracer) processAndDispatch(ctx context.Context, event *events.Event,
 		metricsexporter.RecordError(event.TypeString(), event.Error)
 	}
 
-	allowed := true
-	if !ec.filteringDisabled.Load() {
-		var gate cgroupGate
-		allowed, gate = t.admitByCgroup(event)
-		if !allowed {
-			if ec.filtered.Add(1) <= 5 || time.Now().Unix()%10 == 0 {
-				switch gate {
-				case cgroupGateID:
-					logger.Debug("Event filtered by cgroup ID mismatch",
-						zap.Uint64("event_cgroup_id", event.CgroupID),
-						zap.Int("target_cgroup_id_count", len(t.loadCgroupIDs())),
-						zap.Uint32("pid", event.PID),
-						zap.String("process", event.ProcessName))
-				case cgroupGatePID:
-					logger.Debug("Event filtered by userspace PID cgroup check",
-						zap.Uint32("pid", event.PID),
-						zap.String("process", event.ProcessName),
-						zap.String("cgroup_path", t.primaryCgroupPath()))
-				}
-			}
-		} else if gate == cgroupGateAllowAll && ec.parsed.Load() <= 5 {
-			logger.Debug("No cgroup filtering active, allowing all events",
-				zap.Uint64("event_cgroup_id", event.CgroupID),
-				zap.Int("target_cgroup_id_count", len(t.loadCgroupIDs())),
-				zap.Bool("use_userspace_filter", t.useUserspaceCgroupFilter.Load()))
+	select {
+	case <-ctx.Done():
+		parser.PutEvent(event)
+	case eventChan <- event:
+		if ec.collected.Add(1) <= 5 {
+			logger.Debug("Event collected",
+				zap.Uint64("cgroup_id", event.CgroupID),
+				zap.Uint32("pid", event.PID),
+				zap.String("process", event.ProcessName),
+				zap.String("type", event.TypeString()))
 		}
-	}
-
-	if allowed {
-		select {
-		case <-ctx.Done():
-			parser.PutEvent(event)
-			return
-		case eventChan <- event:
-			if ec.collected.Add(1) <= 5 {
-				logger.Debug("Event collected",
-					zap.Uint64("cgroup_id", event.CgroupID),
-					zap.Uint32("pid", event.PID),
-					zap.String("process", event.ProcessName),
-					zap.String("type", event.TypeString()))
-			}
-			metricsexporter.RecordEventProcessingLatency(time.Since(processingStart))
-		default:
-			metricsexporter.RecordRingBufferDrop()
-			t.reportDrop("channel_full", 1)
-			parser.PutEvent(event)
-		}
-	} else {
+		metricsexporter.RecordEventProcessingLatency(time.Since(processingStart))
+	default:
+		metricsexporter.RecordRingBufferDrop()
+		t.reportDrop("channel_full", 1)
 		parser.PutEvent(event)
 	}
+}
+
+// admitEvent reports whether the cgroup target gate admits event, logging a
+// sample of the events it refuses.
+func (t *Tracer) admitEvent(event *events.Event, ec *eventCounters) bool {
+	if ec.filteringDisabled.Load() {
+		return true
+	}
+	allowed, gate := t.admitByCgroup(event)
+	if !allowed {
+		if ec.filtered.Add(1) <= 5 || time.Now().Unix()%10 == 0 {
+			switch gate {
+			case cgroupGateID:
+				logger.Debug("Event filtered by cgroup ID mismatch",
+					zap.Uint64("event_cgroup_id", event.CgroupID),
+					zap.Int("target_cgroup_id_count", len(t.loadCgroupIDs())),
+					zap.Uint32("pid", event.PID))
+			case cgroupGatePID:
+				logger.Debug("Event filtered by userspace PID cgroup check",
+					zap.Uint32("pid", event.PID),
+					zap.String("cgroup_path", t.primaryCgroupPath()))
+			}
+		}
+	} else if gate == cgroupGateAllowAll && ec.parsed.Load() <= 5 {
+		logger.Debug("No cgroup filtering active, allowing all events",
+			zap.Uint64("event_cgroup_id", event.CgroupID),
+			zap.Int("target_cgroup_id_count", len(t.loadCgroupIDs())),
+			zap.Bool("use_userspace_filter", t.useUserspaceCgroupFilter.Load()))
+	}
+	return allowed
 }
 
 // runH2DecodeReader drains the raw HPACK fragment ringbuf, feeds the userspace
@@ -2274,15 +2301,16 @@ func (t *Tracer) populateDNSResolved(rec dns.Record) {
 	if t.dnsNames == nil {
 		return
 	}
-	for _, a := range rec.Msg.Answers {
+	name := rec.Name()
+	for _, a := range rec.Answers() {
 		switch a.Type {
 		case dns.TypeA:
 			if ip4 := net.ParseIP(a.IP).To4(); ip4 != nil {
-				t.dnsNames.rememberV4(rec.CgroupID, ip4, rec.Msg.QName)
+				t.dnsNames.rememberV4(rec.CgroupID, ip4, name)
 			}
 		case dns.TypeAAAA:
 			if ip6 := net.ParseIP(a.IP).To16(); ip6 != nil {
-				t.dnsNames.rememberV6(rec.CgroupID, ip6, rec.Msg.QName)
+				t.dnsNames.rememberV6(rec.CgroupID, ip6, name)
 			}
 		}
 	}
@@ -2312,7 +2340,7 @@ func buildDNSEventFromRecord(rec dns.Record) *events.Event {
 		DNSServerIP:  rec.ServerIP,
 		DNSServerIP6: rec.ServerIP6,
 		DNSTransport: rec.Transport,
-		Target:       sanitize.Terminal(rec.Msg.QName),
+		Target:       sanitize.Terminal(rec.Name()),
 
 		KernelAggregated: rec.AggRecorded,
 	}
@@ -2320,7 +2348,7 @@ func buildDNSEventFromRecord(rec dns.Record) *events.Event {
 	if ips := rec.ResolvedIPs(); len(ips) > 0 {
 		e.Details = strings.Join(ips, ", ")
 	} else {
-		for _, a := range rec.Msg.Answers {
+		for _, a := range rec.Answers() {
 			if a.CNAME != "" {
 				e.Details = sanitize.Terminal(a.CNAME)
 				break
@@ -2903,14 +2931,8 @@ func (t *Tracer) getProcessNameQuick(pid uint32) string {
 
 	name := ""
 
-	if cmdline, err := procfs.ReadFile(pidStr + "/cmdline"); err == nil {
-		parts := strings.Split(string(cmdline), "\x00")
-		if len(parts) > 0 && parts[0] != "" {
-			name = parts[0]
-			if idx := strings.LastIndex(name, "/"); idx >= 0 {
-				name = name[idx+1:]
-			}
-		}
+	if argv0, ok := procfs.Argv0(pidStr); ok {
+		name = argv0[strings.LastIndexByte(argv0, '/')+1:]
 	}
 
 	if name == "" && statReadErr == nil {
@@ -3049,13 +3071,7 @@ func (t *Tracer) SetEnabledCategories(categories []string) error {
 		if probeGroupNeededBy(g, wanted) {
 			continue
 		}
-		t.DisableProbeGroup(g)
-		t.probeGroupsMu.Lock()
-		if t.intentionallyDisabled == nil {
-			t.intentionallyDisabled = map[probes.ProbeGroup]struct{}{}
-		}
-		t.intentionallyDisabled[g] = struct{}{}
-		t.probeGroupsMu.Unlock()
+		t.disableProbeGroup(g, true)
 	}
 
 	for c := range wanted {
@@ -3241,8 +3257,22 @@ var groupCategoryNeeds = map[probes.ProbeGroup][]string{
 // DisableProbeGroup closes all links associated with the given group,
 // including the container-scoped uprobes attached for it.
 func (t *Tracer) DisableProbeGroup(g probes.ProbeGroup) {
+	t.disableProbeGroup(g, false)
+}
+
+// disableProbeGroup closes the group's links. When intentional, it also marks
+// the group disabled in the same critical section, so an attach still in
+// flight sees the mark when it commits and closes what it attached instead of
+// keeping the group alive.
+func (t *Tracer) disableProbeGroup(g probes.ProbeGroup, intentional bool) {
 	t.probeGroupsMu.Lock()
 	defer t.probeGroupsMu.Unlock()
+	if intentional {
+		if t.intentionallyDisabled == nil {
+			t.intentionallyDisabled = map[probes.ProbeGroup]struct{}{}
+		}
+		t.intentionallyDisabled[g] = struct{}{}
+	}
 	ls := t.probeGroups[g]
 	var containerLinks []link.Link
 	for _, set := range t.containerUprobes {

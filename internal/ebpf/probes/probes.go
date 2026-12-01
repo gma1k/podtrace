@@ -1081,19 +1081,10 @@ func findGoBinaryViaProcessMaps(pid uint32) string {
 func findGoBinaryInContainer(containerID string, pid uint32) string {
 	procRootPath := procRoot(pid)
 
-	if cmdlineData, err := procfs.ReadFile(fmt.Sprintf("%d/cmdline", pid)); err == nil {
-		cmdline := string(cmdlineData)
-		if len(cmdline) > 0 {
-			parts := strings.Split(cmdline, "\x00")
-			if len(parts) > 0 && parts[0] != "" {
-				binaryPath := parts[0]
-				if filepath.IsAbs(binaryPath) {
-					if hostPath := fileWithinRoot(procRootPath, binaryPath); hostPath != "" {
-						logger.Debug("Found binary via cmdline", zap.Uint32("pid", pid), zap.String("cmdline_path", binaryPath), zap.String("host_path", hostPath))
-						return hostPath
-					}
-				}
-			}
+	if binaryPath, ok := procfs.Argv0(fmt.Sprint(pid)); ok && filepath.IsAbs(binaryPath) {
+		if hostPath := fileWithinRoot(procRootPath, binaryPath); hostPath != "" {
+			logger.Debug("Found binary via cmdline", zap.Uint32("pid", pid), zap.String("cmdline_path", binaryPath), zap.String("host_path", hostPath))
+			return hostPath
 		}
 	}
 

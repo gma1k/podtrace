@@ -312,11 +312,11 @@ func TestTheKeysMatchTheKernelLayout(t *testing.T) {
 func TestPopulateDNSResolvedGoesThroughTheRing(t *testing.T) {
 	m := newNameCacheMaps()
 	tr := &Tracer{dnsNames: m.cache}
-	rec := dns.Record{CgroupID: 42, Msg: dns.Message{QName: "svc.example", Answers: []dns.Answer{
-		{Type: dns.TypeA, IP: "10.9.8.7"},
-		{Type: dns.TypeAAAA, IP: "2001:db8::7"},
-		{Type: dns.TypeCNAME, CNAME: "alias.example"},
-		{Type: dns.TypeA, IP: "not-an-ip"},
+	rec := dns.Record{CgroupID: 42, QueryName: "svc.example", Msg: dns.Message{QName: "svc.example", Answers: []dns.Answer{
+		{Type: dns.TypeA, Name: "svc.example", IP: "10.9.8.7"},
+		{Type: dns.TypeAAAA, Name: "svc.example", IP: "2001:db8::7"},
+		{Type: dns.TypeCNAME, Name: "svc.example", CNAME: "alias.example"},
+		{Type: dns.TypeA, Name: "svc.example", IP: "not-an-ip"},
 	}}}
 	tr.populateDNSResolved(rec)
 	if name, ok := m.nameV4(t, 42, net.ParseIP("10.9.8.7").To4()); !ok || name != "svc.example" {
