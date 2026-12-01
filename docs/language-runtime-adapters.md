@@ -189,10 +189,18 @@ Built-in redaction rules:
 JSON, XML, YAML and flag rules match compound key names as well as the bare
 ones: `db_password`, `clientSecret`, `x-api-key` and `aws_secret_access_key`
 are masked, while names that describe a secret rather than hold it
-(`secretName`, `token_type`, `--token-file`) are kept. A JSON array or object
-under a secret key (`"password": {"value": …}`) is masked whole; under a key
-that groups credentials (`credentials`, `auth`, `session`) only its secret
-members are.
+(`secretName`, `token_type`, `--token-file`) are kept. Plurals count too:
+`passwords`, `tokens`, `secrets` and `apiKeys` are masked in every format, and
+a plural holding a bare number is kept as the count it is
+(`"prompt_tokens": 12`). JSON keys may contain spaces (`"db password"`). A
+JSON array or object under a secret key (`"password": {"value": …}`) is
+masked whole; under a key that groups credentials (`credentials`, `auth`,
+`session`) only its secret members are.
+
+Each rule reads the text once, and the built-in rules skip text holding none
+of what they look for, so redaction costs a few microseconds for an ordinary
+event and grows linearly with the text. Event `Target` and `Details` are cut
+at 8 KiB before redaction.
 
 Captured payloads are prefixes cut at a fixed size, so a quoted value whose
 closing quote was not captured is masked to the end of the text, and a quoted

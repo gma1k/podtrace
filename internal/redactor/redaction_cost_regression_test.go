@@ -1,0 +1,98 @@
+package redactor
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func fastestRun(transform func(string) string, in string) time.Duration {
+	best := time.Duration(-1)
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		transform(in)
+		if took := time.Since(start); best < 0 || took < best {
+			best = took
+		}
+	}
+	return best
+}
+
+func TestCredentialScannersStayLinearOnHostileText(t *testing.T) {
+	const growth = 16
+	for _, c := range []struct {
+		name      string
+		transform func(string) string
+		unit      string
+		small     int
+	}{
+		{"json unclosed containers", redactJSONCredentials, `{"auth":{`, 64 << 10},
+		{"json unclosed credential", redactJSONCredentials, `{"token":[`, 64 << 10},
+		{"json keys", redactJSONCredentials, `"token":`, 16 << 10},
+		{"json colons after quotes", redactJSONCredentials, `a":`, 16 << 10},
+		{"assignments", redactCredentialAssignments, `token=`, 16 << 10},
+		{"bare separators", redactCredentialAssignments, `a=b%3D`, 16 << 10},
+		{"yaml keys", redactYAMLCredentials, "token:\n", 16 << 10},
+		{"escaped json keys", redactEscapedJSONCredentials, `\"token\":`, 16 << 10},
+		{"xml tags", redactXMLCredentials, `<token>`, 16 << 10},
+		{"flags", redactFlagCredentials, ` --token`, 16 << 10},
+	} {
+		short := fastestRun(c.transform, strings.Repeat(c.unit, c.small/len(c.unit))+" token")
+		long := fastestRun(c.transform, strings.Repeat(c.unit, growth*c.small/len(c.unit))+" token")
+		if ratio := float64(long) / float64(max(short, time.Millisecond)); ratio > 2*growth {
+			t.Errorf("%s: %dx the text took %.1fx the time (%v, %v), want linear growth", c.name, growth, ratio, short, long)
+		}
+	}
+}
+
+func TestPrefiltersSkipTextWithoutTheirTrigger(t *testing.T) {
+	ran := 0
+	r := New([]Rule{{
+		Name:      "counting",
+		Transform: func(s string) string { ran++; return s },
+		prefilter: anyOf("needle"),
+	}})
+	r.RedactText("haystack")
+	if ran != 0 {
+		t.Fatal("a rule whose trigger is absent must not run")
+	}
+	r.RedactText("hay NEEDLE stack")
+	if ran != 1 {
+		t.Fatal("a rule must run on its trigger in any case")
+	}
+}
+
+func TestPrefiltersSeeWhatEarlierRulesWrote(t *testing.T) {
+	r := New([]Rule{
+		{Name: "writer", Transform: func(s string) string { return s + " marker" }, prefilter: anyOf("x")},
+		{Name: "reader", Transform: func(s string) string { return strings.ReplaceAll(s, "marker", "seen") }, prefilter: anyOf("marker")},
+	})
+	if got := r.RedactText("x"); got != "x seen" {
+		t.Fatalf("RedactText = %q, want the second rule to see the first rule's output", got)
+	}
+}
+
+func TestCustomRulesAlwaysRun(t *testing.T) {
+	rules, err := ParseRules(`[{"name":"internal-id","pattern":"ID-[0-9]+","replace":"ID-***"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := New(rules).RedactText("call ID-42"); got != "call ID-***" {
+		t.Fatalf("RedactText = %q", got)
+	}
+}
+
+func TestFoldCaseFoldsLikeCaseInsensitiveMatching(t *testing.T) {
+	if got := foldCase("ToKEN"); got != "token" {
+		t.Fatalf("foldCase = %q", got)
+	}
+	if got := foldCase("PASS\u212a\u017f"); got != "passks" {
+		t.Fatalf("foldCase = %q, want the Kelvin sign and long s folded", got)
+	}
+}
+
+func TestHoldsCardDigits(t *testing.T) {
+	if holdsCardDigits("4111 1111 1111") || !holdsCardDigits("4111 1111 1111 1") {
+		t.Fatal("holdsCardDigits must pass text from 13 digits on")
+	}
+}

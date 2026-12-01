@@ -44,9 +44,44 @@ const (
 	defaultGapTimeout       = 2 * time.Second
 
 	defaultMaxRetainedBytes = 64 << 20
+	defaultMaxStreamBytes   = 16 << 20
 
 	maxGrpcStatusCode = 16
 )
+
+// Bounds on the header values an event carries.
+const (
+	methodMax        = 16
+	pathMax          = 2048
+	statusMax        = 16
+	traceparentMax   = 64
+	capturedValueMax = 64
+)
+
+// boundedField returns a header value cut to max bytes with its control
+// characters replaced by spaces.
+func boundedField(v string, max int) string {
+	v = events.TruncateString(v, max)
+	if strings.IndexFunc(v, isControl) < 0 {
+		return v
+	}
+	return strings.Map(func(r rune) rune {
+		if isControl(r) {
+			return ' '
+		}
+		return r
+	}, v)
+}
+
+func isControl(r rune) bool {
+	return r < 0x20 || r == 0x7f
+}
+
+// validTraceparent reports whether a traceparent value fits the W3C length
+// and holds no control characters.
+func validTraceparent(v string) bool {
+	return len(v) <= traceparentMax && strings.IndexFunc(v, isControl) < 0
+}
 
 // unknownPathPlaceholder stands in for a request :path that was HPACK-indexed
 // into the connection's dynamic table before capture attached, so its literal
@@ -182,6 +217,9 @@ func (st *dirState) takePending(seq uint32) (*RawRecord, bool) {
 type pendingReq struct {
 	key       streamKey
 	elem      *list.Element
+	cgroup    uint64
+	groupElem *list.Element
+	cost      int
 	method    string
 	path      string
 	transport uint8
@@ -195,6 +233,32 @@ type pendingReq struct {
 	generation uint32
 }
 
+// pendingReqOverhead is what a stream correlation costs beyond its strings:
+// the entry, its map slot, its connection index slot and its two list
+// elements.
+var pendingReqOverhead = int(unsafe.Sizeof(pendingReq{})) + int(unsafe.Sizeof(streamKey{})) +
+	int(unsafe.Sizeof(&pendingReq{})) + int(unsafe.Sizeof(uint32(0))) + 2*int(unsafe.Sizeof(list.Element{}))
+
+// heldEventOverhead is the fixed size of a held response event.
+var heldEventOverhead = int(unsafe.Sizeof(events.Event{}))
+
+// retainedCost is the memory a stream correlation holds, held response
+// included.
+func (r *pendingReq) retainedCost() int {
+	cost := pendingReqOverhead + len(r.method) + len(r.path)
+	if ev := r.held; ev != nil {
+		cost += heldEventOverhead + len(ev.Target) + len(ev.Details) + len(ev.PeerSrcIP) + len(ev.PeerDstIP)
+	}
+	return cost
+}
+
+// streamGroup is the stream correlations of one cgroup, least recently used
+// first, and the bytes they hold.
+type streamGroup struct {
+	order *list.List
+	bytes int
+}
+
 // isGRPCContentType reports whether a content-type header names gRPC.
 func isGRPCContentType(v string) bool {
 	return strings.HasPrefix(strings.ToLower(v), "application/grpc")
@@ -206,12 +270,13 @@ func isGRPCContentType(v string) bool {
 // eviction under pressure is O(1); connStreams indexes streams by connection
 // so a close only touches that connection's streams.
 type Decoder struct {
-	mu          sync.Mutex
-	dirs        map[connKey]*dirState
-	dirOrder    *list.List
-	streams     map[streamKey]*pendingReq
-	streamOrder *list.List
-	connStreams map[uint64]map[uint32]struct{}
+	mu           sync.Mutex
+	dirs         map[connKey]*dirState
+	dirOrder     *list.List
+	streams      map[streamKey]*pendingReq
+	streamOrder  *list.List
+	connStreams  map[uint64]map[uint32]struct{}
+	streamGroups map[uint64]*streamGroup
 
 	captureHeaders []string
 
@@ -220,12 +285,14 @@ type Decoder struct {
 	maxAssembly      int
 	maxStreams       int
 	maxRetainedBytes int
+	maxStreamBytes   int
 	ttl              time.Duration
 	gapTimeout       time.Duration
 
 	nowFn func() time.Time
 
 	retainedBytes int
+	streamBytes   int
 
 	released []*events.Event
 
@@ -238,6 +305,7 @@ type Decoder struct {
 	sequenceRestarts  uint64
 	budgetSheds       uint64
 	ownerChanges      uint64
+	streamEvictions   uint64
 }
 
 // New returns a Decoder with default tunables.
@@ -248,11 +316,13 @@ func New() *Decoder {
 		streams:          make(map[streamKey]*pendingReq),
 		streamOrder:      list.New(),
 		connStreams:      make(map[uint64]map[uint32]struct{}),
+		streamGroups:     make(map[uint64]*streamGroup),
 		maxConns:         defaultMaxConns,
 		maxPendingPerDir: defaultMaxPendingPerDir,
 		maxAssembly:      defaultMaxAssembly,
 		maxStreams:       defaultMaxStreams,
 		maxRetainedBytes: defaultMaxRetainedBytes,
+		maxStreamBytes:   defaultMaxStreamBytes,
 		ttl:              defaultTTL,
 		gapTimeout:       defaultGapTimeout,
 		nowFn:            time.Now,
@@ -515,6 +585,7 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 
 	var method, path, status, traceparent, grpcStatus string
 	var extra []string
+	var captured []bool
 	grpc := false
 	for _, f := range fields {
 		if strings.EqualFold(f.Name, "content-type") && isGRPCContentType(f.Value) {
@@ -522,21 +593,30 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		}
 		switch {
 		case f.Name == ":method":
-			method = f.Value
+			method = boundedField(f.Value, methodMax)
 		case f.Name == ":path":
-			path = f.Value
+			path = boundedField(f.Value, pathMax)
 		case f.Name == ":status":
-			status = f.Value
+			status = boundedField(f.Value, statusMax)
 		case f.Name == "grpc-status":
-			grpcStatus = f.Value
+			grpcStatus = boundedField(f.Value, statusMax)
 		case strings.EqualFold(f.Name, "traceparent"):
-			traceparent = f.Value
+			if validTraceparent(f.Value) {
+				traceparent = f.Value
+			}
 		default:
-			for _, want := range d.captureHeaders {
-				if strings.EqualFold(f.Name, want) {
-					extra = append(extra, want+": "+f.Value)
-					break
+			for i, want := range d.captureHeaders {
+				if !strings.EqualFold(f.Name, want) {
+					continue
 				}
+				if captured == nil {
+					captured = make([]bool, len(d.captureHeaders))
+				}
+				if !captured[i] {
+					captured[i] = true
+					extra = append(extra, want+": "+boundedField(f.Value, capturedValueMax))
+				}
+				break
 			}
 		}
 	}
@@ -732,11 +812,11 @@ func (d *Decoder) holdGRPCResponseLocked(rec *RawRecord, status, traceparent str
 			requestDir: otherDirection(rec.Direction),
 			generation: d.generationLocked(rec.ConnID, rec.Direction),
 		}
-		d.putStreamLocked(sk, req)
+		d.putStreamLocked(sk, rec.CgroupID, req)
 	}
 	req.grpc = true
 	req.lastSeen = d.now()
-	d.streamOrder.MoveToBack(req.elem)
+	d.touchStreamLocked(req)
 	ev := &events.Event{}
 	ev.Timestamp = rec.Timestamp
 	ev.PID = rec.PID
@@ -763,6 +843,7 @@ func (d *Decoder) holdGRPCResponseLocked(rec *RawRecord, status, traceparent str
 	setEventPeer(ev, rec)
 	req.held = ev
 	req.heldDir = rec.Direction
+	d.chargeStreamLocked(req)
 }
 
 // isHeldTrailersLocked reports whether a block carrying neither a status nor
@@ -836,7 +917,7 @@ func (d *Decoder) rememberStreamLocked(rec *RawRecord, method, path string) {
 	if rec.StreamID == 0 {
 		return
 	}
-	d.putStreamLocked(streamKey{conn: rec.ConnID, stream: rec.StreamID}, &pendingReq{
+	d.putStreamLocked(streamKey{conn: rec.ConnID, stream: rec.StreamID}, rec.CgroupID, &pendingReq{
 		method:     method,
 		path:       path,
 		transport:  rec.Transport,
@@ -847,18 +928,23 @@ func (d *Decoder) rememberStreamLocked(rec *RawRecord, method, path string) {
 	})
 }
 
-// putStreamLocked stores req under sk, replacing any previous request on
-// that stream and evicting the least recently used one when full. A held
-// response on a stream it lets go of is released, not lost.
-func (d *Decoder) putStreamLocked(sk streamKey, req *pendingReq) {
+// putStreamLocked stores req under sk for cgroup, replacing any previous
+// request on that stream.
+func (d *Decoder) putStreamLocked(sk streamKey, cgroup uint64, req *pendingReq) {
 	d.releaseStreamLocked(sk)
-	if len(d.streams) >= d.maxStreams {
-		if front := d.streamOrder.Front(); front != nil {
-			d.releaseStreamLocked(front.Value.(*pendingReq).key)
-		}
+	for len(d.streams) >= d.maxStreams {
+		d.streamEvictions++
+		d.evictStreamLocked(d.largestGroupLocked(func(g *streamGroup) int { return g.order.Len() }))
+	}
+	group := d.streamGroups[cgroup]
+	if group == nil {
+		group = &streamGroup{order: list.New()}
+		d.streamGroups[cgroup] = group
 	}
 	req.key = sk
+	req.cgroup = cgroup
 	req.elem = d.streamOrder.PushBack(req)
+	req.groupElem = group.order.PushBack(req)
 	d.streams[sk] = req
 	byConn := d.connStreams[sk.conn]
 	if byConn == nil {
@@ -866,6 +952,44 @@ func (d *Decoder) putStreamLocked(sk streamKey, req *pendingReq) {
 		d.connStreams[sk.conn] = byConn
 	}
 	byConn[sk.stream] = struct{}{}
+	d.chargeStreamLocked(req)
+}
+
+// touchStreamLocked marks a stream as the most recently used, overall and in
+// its cgroup.
+func (d *Decoder) touchStreamLocked(req *pendingReq) {
+	d.streamOrder.MoveToBack(req.elem)
+	d.streamGroups[req.cgroup].order.MoveToBack(req.groupElem)
+}
+
+// chargeStreamLocked brings a stream's share of the stream budget up to date
+// and, while the budget is exceeded, takes the least recently used stream of
+// the cgroup holding the most bytes.
+func (d *Decoder) chargeStreamLocked(req *pendingReq) {
+	cost := req.retainedCost()
+	d.streamBytes += cost - req.cost
+	d.streamGroups[req.cgroup].bytes += cost - req.cost
+	req.cost = cost
+	for d.streamBytes > d.maxStreamBytes && len(d.streams) > 0 {
+		d.budgetSheds++
+		d.evictStreamLocked(d.largestGroupLocked(func(g *streamGroup) int { return g.bytes }))
+	}
+}
+
+// largestGroupLocked returns the cgroup stream group with the largest size.
+func (d *Decoder) largestGroupLocked(size func(*streamGroup) int) *streamGroup {
+	var largest *streamGroup
+	for _, g := range d.streamGroups {
+		if largest == nil || size(g) > size(largest) {
+			largest = g
+		}
+	}
+	return largest
+}
+
+// evictStreamLocked lets go of a group's least recently used stream.
+func (d *Decoder) evictStreamLocked(group *streamGroup) {
+	d.releaseStreamLocked(group.order.Front().Value.(*pendingReq).key)
 }
 
 func (d *Decoder) deleteStreamLocked(sk streamKey) {
@@ -875,6 +999,14 @@ func (d *Decoder) deleteStreamLocked(sk streamKey) {
 	}
 	d.streamOrder.Remove(req.elem)
 	delete(d.streams, sk)
+	d.streamBytes -= req.cost
+	if group := d.streamGroups[req.cgroup]; group != nil {
+		group.order.Remove(req.groupElem)
+		group.bytes -= req.cost
+		if group.order.Len() == 0 {
+			delete(d.streamGroups, req.cgroup)
+		}
+	}
 	if byConn := d.connStreams[sk.conn]; byConn != nil {
 		delete(byConn, sk.stream)
 		if len(byConn) == 0 {
@@ -884,9 +1016,7 @@ func (d *Decoder) deleteStreamLocked(sk streamKey) {
 }
 
 // skipGapLocked advances past the lowest missing seq so a lost fragment cannot
-// stall the connection. Dynamic-table insertions may have happened inside the
-// gap, so the observed-insertion window restarts. When the awaited record is
-// already buffered there is no gap and nothing is skipped.
+// stall the connection.
 func (d *Decoder) skipGapLocked(st *dirState) {
 	lowest, ok := lowestSeq(st.pending)
 	if !ok || lowest == st.nextSeq {
@@ -986,6 +1116,7 @@ type Stats struct {
 	SequenceRestarts  uint64
 	BudgetSheds       uint64
 	OwnerChanges      uint64
+	StreamEvictions   uint64
 }
 
 func (d *Decoder) Stats() Stats {
@@ -997,13 +1128,14 @@ func (d *Decoder) Stats() Stats {
 		DecodeErrors:      d.decodeErrors,
 		GapsSkipped:       d.gapsSkipped,
 		Evictions:         d.evictions,
-		RetainedBytes:     d.retainedBytes,
+		RetainedBytes:     d.retainedBytes + d.streamBytes,
 		PartialBlocks:     d.partialBlocks,
 		AnonymousRequests: d.anonymousRequests,
 		LateRecords:       d.lateRecords,
 		SequenceRestarts:  d.sequenceRestarts,
 		BudgetSheds:       d.budgetSheds,
 		OwnerChanges:      d.ownerChanges,
+		StreamEvictions:   d.streamEvictions,
 	}
 }
 

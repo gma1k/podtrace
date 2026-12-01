@@ -13,6 +13,8 @@ const (
 	maxNameLabels = 127
 	maxAnswers    = 64
 	headerLen     = 12
+
+	maxNameOctets = 255
 )
 
 type Answer struct {
@@ -134,6 +136,7 @@ func decodeName(b []byte, off int) (string, int, bool) {
 	next := -1
 	jumps := 0
 	labels := 0
+	octets := 1
 	for {
 		if off < 0 || off >= len(b) {
 			return "", 0, false
@@ -161,7 +164,8 @@ func decodeName(b []byte, off int) (string, int, bool) {
 			return string(out), next, true
 		}
 		labels++
-		if labels > maxNameLabels {
+		octets += 1 + int(c)
+		if labels > maxNameLabels || octets > maxNameOctets {
 			return "", 0, false
 		}
 		start := off + 1

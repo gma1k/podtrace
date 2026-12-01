@@ -19,30 +19,30 @@ func TerminalLine(s string) string {
 }
 
 // Terminal returns s with every terminal-unsafe rune, and every byte that is
-// not valid UTF-8, replaced by Replacement. A stray byte is unsafe because a
-// terminal that is not decoding UTF-8 reads 0x9b as an 8-bit CSI.
+// not valid UTF-8, replaced by Replacement.
 func Terminal(s string) string {
 	if clean(s) {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
+	prev := rune(-1)
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		if unsafeRune(r) || (r == utf8.RuneError && size == 1) {
+		if unsafeRune(r) || (r == utf8.RuneError && size == 1) || strayVariationSelector(s[i+size:], r, prev) {
 			b.WriteRune(Replacement)
-			continue
+			prev = Replacement
+		} else {
+			b.WriteRune(r)
+			prev = r
 		}
-		b.WriteRune(r)
+		i += size
 	}
 	return b.String()
 }
 
 // ValidUTF8 returns s with every byte sequence that is not valid UTF-8
-// replaced by Replacement, leaving everything else untouched. Protobuf
-// refuses a string field holding invalid UTF-8, so one such value in an OTLP
-// export request fails the whole request.
+// replaced by Replacement, leaving everything else untouched.
 func ValidUTF8(s string) string {
 	if utf8.ValidString(s) {
 		return s
@@ -52,18 +52,51 @@ func ValidUTF8(s string) string {
 
 // clean reports whether s needs no replacement.
 func clean(s string) bool {
+	prev := rune(-1)
 	for i := 0; i < len(s); {
 		if c := s[i]; c >= 0x20 && c < 0x7f {
+			prev = rune(c)
 			i++
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if unsafeRune(r) || (r == utf8.RuneError && size == 1) {
+		if unsafeRune(r) || (r == utf8.RuneError && size == 1) || strayVariationSelector(s[i+size:], r, prev) {
 			return false
 		}
+		prev = r
 		i += size
 	}
 	return true
+}
+
+// keycapMark is U+20E3 COMBINING ENCLOSING KEYCAP, which turns "1" plus
+// U+FE0F into the 1️⃣ emoji.
+const keycapMark = 0x20e3
+
+// strayVariationSelector reports whether r is a variation selector that
+// selects nothing: one at the start, after another selector, or after an
+// ASCII character outside an emoji keycap.
+func strayVariationSelector(rest string, r, prev rune) bool {
+	if !variationSelector(r) {
+		return false
+	}
+	switch {
+	case prev < 0, prev == Replacement, variationSelector(prev):
+		return true
+	case prev < utf8.RuneSelf:
+		next, _ := utf8.DecodeRuneInString(rest)
+		return r != 0xfe0f || next != keycapMark || !keycapBase(prev)
+	default:
+		return false
+	}
+}
+
+func variationSelector(r rune) bool {
+	return (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef)
+}
+
+func keycapBase(r rune) bool {
+	return (r >= '0' && r <= '9') || r == '#' || r == '*'
 }
 
 // unsafeRune reports whether r can manipulate a terminal or forge report
@@ -115,10 +148,6 @@ func unsafeRune(r rune) bool {
 const responseBodyMarker = "body: "
 
 // WithholdResponseBody drops the remote response body from an export error.
-// Exporter endpoints are tenant-chosen, so echoing what one answered into a
-// status, a log or an alert would let the privileged agent read back any
-// in-cluster HTTP service a tenant names. The status line before the body
-// stays, since it tells a wrong endpoint from a rejected credential.
 func WithholdResponseBody(text string) string {
 	i := strings.Index(text, responseBodyMarker)
 	if i < 0 {

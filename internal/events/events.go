@@ -35,6 +35,15 @@ func PeerIP(family uint8, v4 uint32, v6 [16]byte) string {
 	}
 }
 
+// MaxTextBytes bounds an event's Target and Details.
+const MaxTextBytes = 8 << 10
+
+// BoundText cuts Target and Details to MaxTextBytes.
+func (e *Event) BoundText() {
+	e.Target = TruncateString(e.Target, MaxTextBytes)
+	e.Details = TruncateString(e.Details, MaxTextBytes)
+}
+
 // TruncateString shortens s to at most max bytes without splitting a
 // multi-byte UTF-8 rune, so the result is always valid UTF-8.
 func TruncateString(s string, max int) string {
