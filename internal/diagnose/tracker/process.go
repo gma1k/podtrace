@@ -170,14 +170,8 @@ func getProcessNameFromProc(pid uint32) string {
 	}
 
 	if name == "" {
-		if cmdline, err := procfs.ReadFile(pidStr + "/cmdline"); err == nil {
-			parts := strings.Split(string(cmdline), "\x00")
-			if len(parts) > 0 && parts[0] != "" {
-				name = parts[0]
-				if idx := strings.LastIndex(name, "/"); idx >= 0 {
-					name = name[idx+1:]
-				}
-			}
+		if argv0, ok := procfs.Argv0(pidStr); ok {
+			name = argv0[strings.LastIndexByte(argv0, '/')+1:]
 		}
 	}
 

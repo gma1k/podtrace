@@ -1,8 +1,19 @@
 package dns
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+	"strings"
+)
 
-const recordHeaderSize = 64
+const (
+	recordQueryNameOffset = 64
+	recordQueryNameSize   = 128
+	recordHeaderSize      = recordQueryNameOffset + recordQueryNameSize
+)
+
+// boundQueryNameMaxLen is the longest name the kernel records for a query.
+const boundQueryNameMaxLen = recordQueryNameSize - 2
 
 // Record is a decoded DNS payload ringbuf entry: the BPF-supplied metadata plus
 // the fully parsed DNS message.
@@ -20,6 +31,7 @@ type Record struct {
 	RCode     uint8
 
 	AggRecorded bool
+	QueryName   string
 	Msg         Message
 }
 
@@ -48,16 +60,73 @@ func ParseRecord(data []byte) (Record, bool) {
 	r.IsV6 = data[55] != 0
 	r.RCode = data[56]
 	r.AggRecorded = data[57] != 0
+	qname := data[recordQueryNameOffset:recordHeaderSize]
+	if end := bytes.IndexByte(qname, 0); end >= 0 {
+		qname = qname[:end]
+	}
+	r.QueryName = string(qname)
 	r.Msg = Parse(data[recordHeaderSize:end])
 	return r, true
 }
 
-// ResolvedIPs returns the unique A/AAAA answer addresses in the message, in
-// first-seen order. CNAME-only answers contribute no IPs.
-func (r Record) ResolvedIPs() []string {
-	seen := make(map[string]struct{}, len(r.Msg.Answers))
-	var ips []string
+// Name returns the name that was looked up: the response's spelling of it
+// when the response's question is the query's, otherwise the query's name.
+func (r Record) Name() string {
+	if r.answersQuery() {
+		return r.Msg.QName
+	}
+	return r.QueryName
+}
+
+// answersQuery reports whether the response's question is the name the
+// query asked.
+func (r Record) answersQuery() bool {
+	if strings.EqualFold(r.Msg.QName, r.QueryName) {
+		return true
+	}
+	return len(r.QueryName) >= boundQueryNameMaxLen && len(r.Msg.QName) > len(r.QueryName) &&
+		strings.EqualFold(r.Msg.QName[:len(r.QueryName)], r.QueryName)
+}
+
+// Answers returns the answers that belong to the query: those owned by the
+// asked name or by a name its CNAME chain leads to.
+func (r Record) Answers() []Answer {
+	if !r.answersQuery() {
+		return nil
+	}
+	owners := map[string]struct{}{strings.ToLower(r.Msg.QName): {}}
+	for grew := true; grew; {
+		grew = false
+		for _, a := range r.Msg.Answers {
+			if a.Type != TypeCNAME || a.CNAME == "" {
+				continue
+			}
+			if _, ok := owners[strings.ToLower(a.Name)]; !ok {
+				continue
+			}
+			target := strings.ToLower(a.CNAME)
+			if _, ok := owners[target]; !ok {
+				owners[target] = struct{}{}
+				grew = true
+			}
+		}
+	}
+	var out []Answer
 	for _, a := range r.Msg.Answers {
+		if _, ok := owners[strings.ToLower(a.Name)]; ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ResolvedIPs returns the unique A/AAAA addresses among the query's
+// answers, in first-seen order. CNAME-only answers contribute no IPs.
+func (r Record) ResolvedIPs() []string {
+	answers := r.Answers()
+	seen := make(map[string]struct{}, len(answers))
+	var ips []string
+	for _, a := range answers {
 		if a.IP == "" {
 			continue
 		}

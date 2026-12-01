@@ -99,19 +99,26 @@ func ValidatePID(pid uint32) bool {
 	return pid > 0 && pid < 4194304
 }
 
+// MaxProcessNameLength bounds a sanitized process name. NAME_MAX, the
+// longest file name, so no binary's basename is cut, while a name taken from
+// a process-chosen argv[0] cannot grow to the 128 KiB the kernel allows.
+const MaxProcessNameLength = 255
+
+// SanitizeProcessName keeps the printable ASCII of name, up to its first
+// NUL, and at most MaxProcessNameLength bytes of it.
 func SanitizeProcessName(name string) string {
 	if end := strings.IndexByte(name, 0); end >= 0 {
 		name = name[:end]
 	}
 	name = strings.TrimSpace(name)
 	var result strings.Builder
-	result.Grow(len(name))
-	for _, r := range name {
-		if r >= 32 && r < 127 && r != '%' {
-			result.WriteRune(r)
+	result.Grow(min(len(name), MaxProcessNameLength))
+	for i := 0; i < len(name) && result.Len() < MaxProcessNameLength; i++ {
+		if c := name[i]; c >= 32 && c < 127 && c != '%' {
+			result.WriteByte(c)
 		}
 	}
-	return result.String()
+	return strings.TrimRight(result.String(), " ")
 }
 
 var containerIDRegex = regexp.MustCompile(`^[a-f0-9]{64}$|^[a-f0-9]{12,}$`)

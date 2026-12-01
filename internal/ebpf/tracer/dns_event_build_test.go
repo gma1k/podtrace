@@ -35,9 +35,14 @@ func TestBuildDNSEventFromRecord_ResolvedIPsJoined(t *testing.T) {
 		Timestamp: 100,
 		LatencyNS: 5,
 		QType:     1,
+		QueryName: "svc.local",
 		Msg: dns.Message{
-			QName:   "svc.local",
-			Answers: []dns.Answer{{IP: "10.0.0.1"}, {IP: "10.0.0.2"}, {IP: "10.0.0.1"}},
+			QName: "svc.local",
+			Answers: []dns.Answer{
+				{Type: dns.TypeA, Name: "svc.local", IP: "10.0.0.1"},
+				{Type: dns.TypeA, Name: "svc.local", IP: "10.0.0.2"},
+				{Type: dns.TypeA, Name: "svc.local", IP: "10.0.0.1"},
+			},
 		},
 	}
 	e := buildDNSEventFromRecord(rec)
@@ -54,9 +59,13 @@ func TestBuildDNSEventFromRecord_ResolvedIPsJoined(t *testing.T) {
 
 func TestBuildDNSEventFromRecord_CNAMEFallback(t *testing.T) {
 	rec := dns.Record{
+		QueryName: "alias.example",
 		Msg: dns.Message{
-			QName:   "alias.example",
-			Answers: []dns.Answer{{IP: ""}, {CNAME: "canonical.example"}},
+			QName: "alias.example",
+			Answers: []dns.Answer{
+				{Type: dns.TypeA, Name: "alias.example"},
+				{Type: dns.TypeCNAME, Name: "alias.example", CNAME: "canonical.example"},
+			},
 		},
 	}
 	e := buildDNSEventFromRecord(rec)

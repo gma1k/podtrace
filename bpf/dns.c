@@ -550,6 +550,7 @@ static __noinline void emit_dns_payload(struct __sk_buff *skb, int dns_off,
 	scr->rec.is_v6 = m->is_v6;
 	scr->rec.rcode = m->rcode;
 	scr->rec.agg_recorded = m->agg_recorded;
+	__builtin_memcpy(scr->rec.qname, q->name, MAX_STRING_LEN);
 
 	u32 avail = skb->len > (u32)dns_off ? skb->len - (u32)dns_off : 0;
 	if (avail > DNS_PAYLOAD_MAX - 1)

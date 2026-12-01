@@ -184,9 +184,7 @@ func (t *Tracer) attachRescannedBinaries(id string, set *containerUprobeSet, pid
 		closeLinks((&containerUprobeSet{links: links}).allLinks())
 		return
 	}
-	for g, ls := range links {
-		set.links[g] = append(set.links[g], ls...)
-	}
+	closeLinks(t.commitContainerLinksLocked(set, links))
 	for _, pid := range pids {
 		set.recordRepresentative(pid, idents[pid])
 	}
@@ -195,8 +193,7 @@ func (t *Tracer) attachRescannedBinaries(id string, set *containerUprobeSet, pid
 }
 
 // attachScopedProcess attaches the process-scoped uprobes for one more process
-// of an attached binary. A process that has none is recorded too, so it is not
-// looked at again while it runs.
+// of an attached binary.
 func (t *Tracer) attachScopedProcess(id string, set *containerUprobeSet, pid uint32, ident processIdentity, starts processStarts) {
 	ls := attachProcessScopedProbes(t.collection, pid)
 	if !starts.sameProcess(pid) {

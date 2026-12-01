@@ -21,6 +21,7 @@
 package procfs
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,34 @@ func readFileLimit(rel string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s is over %d bytes", ErrFileTooLarge, rel, limit)
 	}
 	return data, nil
+}
+
+// MaxArgv0Bytes bounds the argv[0] Argv0 returns: PATH_MAX, the longest
+// path a process can have been started from.
+const MaxArgv0Bytes = 4096
+
+// Argv0 returns the first NUL-terminated argument of /proc/<pid>/cmdline,
+// reading no more than MaxArgv0Bytes+1 bytes of it.
+func Argv0(pid string) (string, bool) {
+	r, err := rootForBase(config.ProcBasePath)
+	if err != nil {
+		return "", false
+	}
+	f, err := r.Open(pid + "/cmdline")
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	head, err := io.ReadAll(io.LimitReader(f, MaxArgv0Bytes+1))
+	if err != nil {
+		return "", false
+	}
+	if end := bytes.IndexByte(head, 0); end >= 0 {
+		head = head[:end]
+	} else if len(head) > MaxArgv0Bytes {
+		return "", false
+	}
+	return string(head), len(head) > 0
 }
 
 // Stat returns FileInfo for a path within procfs.

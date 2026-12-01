@@ -262,6 +262,7 @@ struct dns_payload_record {
 	u8  rcode;
 	u8  agg_recorded;
 	u8  _pad[6];
+	char qname[MAX_STRING_LEN];
 };
 
 struct dns_payload_scratch {
