@@ -27,14 +27,20 @@ import (
 //
 // SessionRuntimeSpec tunes the per-session Job pods the operator creates.
 type SessionRuntimeSpecApplyConfiguration struct {
-	Resources                     *v1.ResourceRequirements `json:"resources,omitempty"`
-	TTLSecondsAfterFinished       *int32                   `json:"ttlSecondsAfterFinished,omitempty"`
-	ActiveDeadlineOffset          *metav1.Duration         `json:"activeDeadlineOffset,omitempty"`
-	BackoffLimit                  *int32                   `json:"backoffLimit,omitempty"`
-	MaxDuration                   *metav1.Duration         `json:"maxDuration,omitempty"`
-	SidecarUploader               *bool                    `json:"sidecarUploader,omitempty"`
-	PriorityClassName             *string                  `json:"priorityClassName,omitempty"`
-	MaxActiveSessionsPerNamespace *int32                   `json:"maxActiveSessionsPerNamespace,omitempty"`
+	Resources               *v1.ResourceRequirements `json:"resources,omitempty"`
+	TTLSecondsAfterFinished *int32                   `json:"ttlSecondsAfterFinished,omitempty"`
+	ActiveDeadlineOffset    *metav1.Duration         `json:"activeDeadlineOffset,omitempty"`
+	BackoffLimit            *int32                   `json:"backoffLimit,omitempty"`
+	MaxDuration             *metav1.Duration         `json:"maxDuration,omitempty"`
+	SidecarUploader         *bool                    `json:"sidecarUploader,omitempty"`
+	// PriorityClassName is the priority class of session Job pods. Unset,
+	// they run at the cluster's default priority: a session does not take
+	// the agent's class, so it cannot preempt other workloads to fit.
+	PriorityClassName *string `json:"priorityClassName,omitempty"`
+	// MaxActiveSessionsPerNamespace bounds how many sessions from one
+	// namespace run Jobs at the same time. A session over the bound waits,
+	// like one waiting for a node slot. 0 or unset sets no bound.
+	MaxActiveSessionsPerNamespace *int32 `json:"maxActiveSessionsPerNamespace,omitempty"`
 }
 
 // SessionRuntimeSpecApplyConfiguration constructs a declarative configuration of the SessionRuntimeSpec type for use with
