@@ -208,6 +208,13 @@ session:
   # slot fails after 30 minutes either way. Continuous tracing (PodTrace) is
   # never capped.
   maxDuration: ""
+  # Optional bound on how many sessions from one namespace run Jobs at the
+  # same time, e.g. 2. Unset (0), any namespace may use every node slot.
+  maxActiveSessionsPerNamespace: 0
+  # Priority class of session Job pods. Empty runs them at the cluster's
+  # default priority; agent.priorityClassName is not inherited, so a tenant's
+  # session cannot preempt other workloads to fit on a full node.
+  priorityClassName: ""
   resources:
     requests:
       cpu: 100m

@@ -348,7 +348,7 @@ func TestUploadIfPresent_ObjectStoreSchemeError(t *testing.T) {
 	}
 	t.Setenv(envObjectStoreCredentialsDir, "")
 
-	err := uploadIfPresent(context.Background(), reportUploaderOptions{
+	_, _, err := uploadIfPresent(context.Background(), reportUploaderOptions{
 		ReportFile:   reportPath,
 		ReportToSpec: "unsupported://bucket/key",
 	})

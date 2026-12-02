@@ -426,11 +426,12 @@ func tolerationsFrom(tc *podtracev1alpha1.TracerConfig) []corev1.Toleration {
 	return tc.Spec.Tolerations
 }
 
+// priorityClassNameFrom returns the session's own priority class.
 func priorityClassNameFrom(tc *podtracev1alpha1.TracerConfig) string {
 	if tc == nil {
 		return ""
 	}
-	return tc.Spec.Agent.PriorityClassName
+	return tc.Spec.Session.PriorityClassName
 }
 
 // makeSessionJobRefs rolls up a list of child Jobs into the slim status

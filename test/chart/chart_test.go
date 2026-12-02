@@ -701,3 +701,21 @@ func TestChart_WebhooksMatchGeneratedReference(t *testing.T) {
 		}
 	}
 }
+
+func TestChart_SessionPriorityAndNamespaceBoundAreOptIn(t *testing.T) {
+	out := renderChart(t, "operator.enabled=true")
+	if regexp.MustCompile(`maxActiveSessionsPerNamespace: [0-9]`).Match(out) {
+		t.Error("the default TracerConfig must not bound sessions per namespace")
+	}
+	if bytes.Contains(out, []byte(`priorityClassName: ""`)) || bytes.Contains(out, []byte(`priorityClassName: "podtrace-session"`)) {
+		t.Error("the default TracerConfig must not give sessions a priority class")
+	}
+	out = renderChart(t, "operator.enabled=true",
+		"session.priorityClassName=podtrace-session",
+		"session.maxActiveSessionsPerNamespace=2")
+	for _, marker := range []string{`priorityClassName: "podtrace-session"`, "maxActiveSessionsPerNamespace: 2"} {
+		if !bytes.Contains(out, []byte(marker)) {
+			t.Errorf("rendered TracerConfig missing %q", marker)
+		}
+	}
+}

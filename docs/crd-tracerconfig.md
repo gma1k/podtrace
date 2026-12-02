@@ -39,6 +39,8 @@ applies the CR from `values.yaml` via a post-install hook Job:
 | `session.backoffLimit` | `spec.session.backoffLimit` |
 | `session.maxConcurrentSessionsPerNode` | `spec.maxConcurrentSessionsPerNode` |
 | `session.maxDuration` (default unset: no cap below the 24h Job limit) | `spec.session.maxDuration` |
+| `session.maxActiveSessionsPerNamespace` (default `0`: no bound) | `spec.session.maxActiveSessionsPerNamespace` |
+| `session.priorityClassName` (default empty: cluster default priority) | `spec.session.priorityClassName` |
 | `tracerConfig.sidecarUploader` | `spec.session.sidecarUploader` |
 | `tracerConfig.redaction` | `spec.redaction` |
 | `tracerConfig.capture` | `spec.capture` |
@@ -84,6 +86,8 @@ spec:
     activeDeadlineOffset: 90s
     backoffLimit: 0
     sidecarUploader: false
+    priorityClassName: ""           # session pods; the agent's class is not used
+    maxActiveSessionsPerNamespace: 0  # 0 = no bound
     resources:
       requests: { cpu: 100m, memory: 128Mi }
       limits:   { cpu: 1,    memory: 1Gi }
@@ -109,7 +113,22 @@ spec:
   `configMap` or `hostPath`. Ignored, and rejected at admission, in any other
   mode: a staged blob nothing loads reads as a configured feature.
 - **`maxConcurrentSessionsPerNode`** — protects nodes from privileged
-  Job pile-ups when many sessions land on the same node.
+  Job pile-ups when many sessions land on the same node. Every session Job is
+  a privileged pod in the system namespace, outside the tenant's
+  ResourceQuota. The chart sets `2`, and so does the TracerConfig the operator
+  creates on OLM and raw-manifest installs; a value you set or remove there is
+  kept.
+- **`session.maxActiveSessionsPerNamespace`** — bounds how many sessions from
+  one namespace run Jobs at once, so on a shared cluster one tenant cannot hold
+  every node slot. Unset by default. A session over the bound waits with
+  `Degraded/NamespaceCapacity` and fails after 30 minutes, like one waiting for
+  a node slot. The bound only gates a session's start: one that has started
+  runs and completes normally.
+- **`session.priorityClassName`** — priority class of session Job pods.
+  Sessions do not take `agent.priorityClassName`: that is
+  `system-node-critical`, which would let a tenant's session preempt other
+  workloads on a full node. Unset, session pods run at the cluster's default
+  priority.
 - **`fleetPriority`** — orders fleets that target the same node. Advisory:
   it decides what the `Conflict` condition reports, not which agent
   runs. See [Multiple TracerConfigs](#multiple-tracerconfigs).

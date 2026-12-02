@@ -14,6 +14,12 @@ import (
 // manager cache, whose Secret transform drops Data: a CreateOrUpdate against
 // the cache sees an empty Secret on every pass and rewrites it every time.
 func applySecret(ctx context.Context, c client.Client, reader client.Reader, desired *corev1.Secret) error {
+	return applySecretIfAdoptable(ctx, c, reader, desired, nil)
+}
+
+// applySecretIfAdoptable is applySecret with adoptable deciding, on the live
+// Secret it read, whether an existing Secret may be changed at all.
+func applySecretIfAdoptable(ctx context.Context, c client.Client, reader client.Reader, desired *corev1.Secret, adoptable func(live *corev1.Secret) error) error {
 	if desired.Type == "" {
 		desired.Type = corev1.SecretTypeOpaque
 	}
@@ -24,6 +30,11 @@ func applySecret(ctx context.Context, c client.Client, reader client.Reader, des
 	}
 	if err != nil {
 		return fmt.Errorf("read Secret %s/%s: %w", desired.Namespace, desired.Name, err)
+	}
+	if adoptable != nil {
+		if err := adoptable(&live); err != nil {
+			return err
+		}
 	}
 	if secretMatches(&live, desired) {
 		return nil

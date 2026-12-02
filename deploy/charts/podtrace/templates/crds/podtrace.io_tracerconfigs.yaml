@@ -1535,7 +1535,22 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  maxActiveSessionsPerNamespace:
+                    description: |-
+                      MaxActiveSessionsPerNamespace bounds how many sessions from one
+                      namespace run Jobs at the same time. A session over the bound waits,
+                      like one waiting for a node slot. 0 or unset sets no bound.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   maxDuration:
+                    type: string
+                  priorityClassName:
+                    description: |-
+                      PriorityClassName is the priority class of session Job pods. Unset,
+                      they run at the cluster's default priority: a session does not take
+                      the agent's class, so it cannot preempt other workloads to fit.
+                    maxLength: 253
                     type: string
                   resources:
                     description: ResourceRequirements describes the compute resource

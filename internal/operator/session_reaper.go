@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -67,6 +68,24 @@ type reapCandidate struct {
 // reapOrphanSessionChildren lists every operator-managed object that names an
 // owning session via labels and deletes those whose session is gone.
 func reapOrphanSessionChildren(ctx context.Context, c client.Client, now time.Time, grace time.Duration) (int, error) {
+	return reapSessionChildren(ctx, c, c, client.MatchingLabels{LabelManagedBy: ManagedByValue}, now, grace)
+}
+
+// reapChildrenOfDeletedSession removes, without waiting for the sweep, what a
+// session left behind when it was deleted without its finalizer having run:
+// stripping the finalizer must not leave its Jobs tracing, least of all in a
+// namespace that has since withdrawn its consent.
+func reapChildrenOfDeletedSession(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName) (int, error) {
+	return reapSessionChildren(ctx, c, reader, client.MatchingLabels{
+		LabelManagedBy:   ManagedByValue,
+		LabelSessionNS:   key.Namespace,
+		LabelSessionName: key.Name,
+	}, time.Time{}, 0)
+}
+
+// reapSessionChildren deletes the objects matching sel whose session is gone
+// or is a newer session under the same name.
+func reapSessionChildren(ctx context.Context, c client.Client, reader client.Reader, sel client.MatchingLabels, now time.Time, grace time.Duration) (int, error) {
 	var candidates []reapCandidate
 	consider := func(o client.Object) {
 		labels := o.GetLabels()
@@ -82,8 +101,6 @@ func reapOrphanSessionChildren(ctx context.Context, c client.Client, now time.Ti
 		}
 		candidates = append(candidates, reapCandidate{obj: o, sessionNS: sns, sessionName: sn, sessionUID: labels[LabelSessionUID]})
 	}
-
-	sel := client.MatchingLabels{LabelManagedBy: ManagedByValue}
 
 	var jobs batchv1.JobList
 	if err := c.List(ctx, &jobs, sel); err != nil {
@@ -140,7 +157,7 @@ func reapOrphanSessionChildren(ctx context.Context, c client.Client, now time.Ti
 		live, checked := alive[key]
 		if !checked {
 			var s podtracev1alpha1.PodTraceSession
-			err := c.Get(ctx, types.NamespacedName{Namespace: cand.sessionNS, Name: cand.sessionName}, &s)
+			err := reader.Get(ctx, types.NamespacedName{Namespace: cand.sessionNS, Name: cand.sessionName}, &s)
 			switch {
 			case err == nil:
 				live = liveSession{exists: true, uid: string(s.UID)}
@@ -154,7 +171,7 @@ func reapOrphanSessionChildren(ctx context.Context, c client.Client, now time.Ti
 		if live.exists && (cand.sessionUID == "" || cand.sessionUID == live.uid) {
 			continue
 		}
-		if err := c.Delete(ctx, cand.obj); err != nil && !apierrors.IsNotFound(err) {
+		if err := c.Delete(ctx, cand.obj, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
 			return deleted, fmt.Errorf("reap orphan %T %s/%s: %w",
 				cand.obj, cand.obj.GetNamespace(), cand.obj.GetName(), err)
 		}

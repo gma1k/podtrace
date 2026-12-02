@@ -120,10 +120,16 @@ func checkSecretReportTarget(ctx context.Context, c client.Client, s *podtracev1
 	if err != nil {
 		return fmt.Errorf("inspect session report Secret %s/%s: %w", s.Namespace, name, err)
 	}
+	return secretReportTargetConflict(&existing, s)
+}
+
+// secretReportTargetConflict fails unless the existing Secret is this
+// session's report or one of its schedule's earlier runs.
+func secretReportTargetConflict(existing *corev1.Secret, s *podtracev1alpha1.PodTraceSession) error {
 	if reportObjectOwnedBySession(existing.Labels, s) || reportObjectOfSchedule(existing.Labels, controllingSchedule(s)) {
 		return nil
 	}
-	return &reportObjectConflictError{namespace: s.Namespace, name: name, resource: "secrets"}
+	return &reportObjectConflictError{namespace: existing.Namespace, name: existing.Name, resource: "secrets"}
 }
 
 // errNothingStaged reports a session with no report to publish: it ended
@@ -189,7 +195,9 @@ func publishSessionSecretReport(ctx context.Context, c client.Client, reader cli
 		Type:       corev1.SecretTypeOpaque,
 		Data:       data,
 	}
-	if err := applySecret(ctx, c, reader, report); err != nil {
+	if err := applySecretIfAdoptable(ctx, c, reader, report, func(live *corev1.Secret) error {
+		return secretReportTargetConflict(live, s)
+	}); err != nil {
 		return fmt.Errorf("publish session report Secret %s/%s: %w", s.Namespace, name, err)
 	}
 

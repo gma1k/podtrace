@@ -11,6 +11,11 @@ container finishes writing `/var/run/podtrace/report.txt`, the sidecar
 uploads it (and the matching `summary.json`) to the cloud object store
 named by `spec.reportRef.objectStore.uri`.
 
+The sidecar uploads each report once, then stays up until the pod ends, so
+`status.reportAttempts` counts real attempts. A failed upload exits non-zero
+and kubelet retries it with backoff; a sidecar restarted after a successful
+upload does not upload again.
+
 Once the upload succeeds, the operator surfaces:
 
 - `status.reportLocation` — the resolved object URI, e.g.

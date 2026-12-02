@@ -95,8 +95,8 @@ can introspect a finished session without scraping pod logs:
    `TracerConfig.spec.session.sidecarUploader=true` and the report goes to
    `reportRef.objectStore`, the Job runs a native sidecar (k8s 1.29+ init
    container with `restartPolicy: Always`) that uploads the report file the
-   CLI leaves behind once the main container ends. A `configMap` or `secret`
-   report is written by the CLI itself and gets no sidecar.
+   CLI leaves behind, once, and stays up until the pod ends. A `configMap` or
+   `secret` report is written by the CLI itself and gets no sidecar.
 
 ## Status reference
 
@@ -170,7 +170,9 @@ kubectl delete podtracesession diag-api -n my-app
     to the system-NS `podtrace-session` ServiceAccount
 
 All five objects are tied to the session via the
-`podtrace.io/cleanup` finalizer; deleting the CR reaps them.
+`podtrace.io/cleanup` finalizer; deleting the CR reaps them. A session deleted
+after its finalizer was removed by hand has its running Jobs, with their pods,
+and the rest of its objects removed as soon as the operator sees the deletion.
 
 ## Multi-node behavior
 
@@ -214,6 +216,15 @@ If none of the three steps resolves, the session fails terminally with
 `Degraded/TracerConfigUnresolved` naming the node. It does not create a
 Job — an image-less Job would be rejected by the apiserver with a message
 about container validation that says nothing about the real cause.
+
+The resolution is checked again while a session's Jobs run, including after
+the session ended on another node. When the TracerConfig stops entitling the
+session's namespace (its `podtrace.io/allow-sessions-from` no longer lists
+it) or is refused (its image left the allowed repositories, or its
+`systemNamespace` is refused), the running Jobs are stopped. A live session
+fails with `TracerConfigUnresolved`; one that had already ended records
+`Reconciled/TracerConfigWithdrawn`. Finished Jobs, and the reports they
+wrote, are kept.
 
 Fleets that set different `spec.systemNamespace` put their Jobs in
 different namespaces. The operator provisions the exporter bundle,
@@ -270,6 +281,7 @@ kubectl describe podtracesession <name> -n <ns>
 ```
 Look at the `Conditions` block. Likely candidates:
 - `Degraded=True ExporterNotFound` — fix the `exporterRef`.
+- `Degraded=True NamespaceCapacity` — the namespace already runs `TracerConfig.spec.session.maxActiveSessionsPerNamespace` sessions. The session starts when one of them ends; one still waiting 30 minutes after creation fails with `NamespaceCapacityDeadlineExceeded`.
 - `Degraded=True NodeCapacity` — `TracerConfig.spec.maxConcurrentSessionsPerNode` saturated. A session that is still waiting for a slot 30 minutes after creation fails with `NodeCapacityDeadlineExceeded`. On a shared cluster, set `TracerConfig.spec.session.maxDuration` to bound how long one session can hold a slot; it is unset by default. For always-on tracing use a `PodTrace`, which holds no slot and has no duration.
 - No matched pods — selector matches no `Running` pods.
 

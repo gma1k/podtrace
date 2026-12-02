@@ -17,11 +17,19 @@ import (
 
 // errNoTracerConfig reports that nothing resolved for a node.
 type errNoTracerConfig struct {
-	node    string
-	pinned  string
-	reason  string
-	configs []string
-	refused bool
+	node        string
+	pinned      string
+	reason      string
+	configs     []string
+	refused     bool
+	notEntitled bool
+}
+
+// withdrawsSession reports a resolution the TracerConfig's owner refuses
+// rather than one that merely finds nothing: a refused config or a namespace
+// it no longer entitles.
+func (e *errNoTracerConfig) withdrawsSession() bool {
+	return e.refused || e.notEntitled
 }
 
 func (e *errNoTracerConfig) Error() string {
@@ -91,7 +99,8 @@ func (r *PodTraceSessionReconciler) resolveSessionTracerConfigs(
 		}
 		if !podtracev1alpha1.TracerConfigAllowsSessionFrom(&pinned, s.Namespace, r.SystemNamespace) {
 			return out, &errNoTracerConfig{
-				pinned: ref.Name,
+				pinned:      ref.Name,
+				notEntitled: true,
 				reason: fmt.Sprintf("not entitled: TracerConfig %q does not grant sessions from namespace %q (set annotation %s on the config)",
 					ref.Name, s.Namespace, podtracev1alpha1.AllowSessionsFromAnnotation),
 			}

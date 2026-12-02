@@ -139,8 +139,12 @@ func TestJobHelpersTolerateNilTracerConfig(t *testing.T) {
 	if len(tolerationsFrom(tc)) != 1 {
 		t.Error("tolerations must pass through when a config is present")
 	}
-	if priorityClassNameFrom(tc) != "system-node-critical" {
-		t.Error("priorityClassName must pass through when a config is present")
+	if got := priorityClassNameFrom(tc); got != "" {
+		t.Errorf("priorityClassNameFrom = %q; a session took the agent's class", got)
+	}
+	tc.Spec.Session.PriorityClassName = "podtrace-session"
+	if got := priorityClassNameFrom(tc); got != "podtrace-session" {
+		t.Errorf("priorityClassNameFrom = %q, want the session's own class", got)
 	}
 }
 

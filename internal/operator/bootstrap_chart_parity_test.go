@@ -17,7 +17,9 @@ type chartValues struct {
 		Tolerations []corev1.Toleration         `json:"tolerations"`
 	} `json:"agent"`
 	Session struct {
-		Resources corev1.ResourceRequirements `json:"resources"`
+		Resources                    corev1.ResourceRequirements `json:"resources"`
+		MaxConcurrentSessionsPerNode int32                       `json:"maxConcurrentSessionsPerNode"`
+		PriorityClassName            string                      `json:"priorityClassName"`
 	} `json:"session"`
 }
 

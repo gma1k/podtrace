@@ -91,11 +91,15 @@ Rules:
   rewrite the PodTrace's exporter bundle, for example because the
   ExporterConfig's credential Secret is gone: a bundle that still
   targets the withdrawn namespace is withdrawn instead of left in place.
+  A paused PodTrace is checked too, so unpausing it never resumes tracing a
+  namespace that withdrew its grant meanwhile.
 - A running `PodTraceSession` cannot be narrowed, because its targets
   are fixed in the session Job's arguments. When a namespace a session
   Job traces withdraws its grant, the operator stops that Job and fails
   the session with reason `CrossNamespaceGrantRevoked`. A namespace that
-  is deleted or terminating is not a withdrawal.
+  is deleted or terminating is not a withdrawal. Removing the session's
+  finalizer and deleting it does not keep its Jobs running: the operator
+  stops them, with their pods, as soon as it sees the deletion.
 - `spec.podRefs` naming an ungranted foreign namespace are **rejected at
   admission** (the webhook) and dropped at reconcile (the operator).
   `spec.namespaceSelector` matches in ungranted namespaces are
@@ -318,8 +322,9 @@ spec:
   outward with `namespaceSelector`.
 - **Many target namespaces × many nodes → many Jobs**. For very wide
   rollouts use `TracerConfig.spec.maxConcurrentSessionsPerNode` to
-  cap per-node Jobs, or stagger work via `PodTraceSchedule` instead
-  of one large session.
+  cap per-node Jobs, `TracerConfig.spec.session.maxActiveSessionsPerNamespace`
+  to bound how many sessions one namespace runs at once, or stagger work via
+  `PodTraceSchedule` instead of one large session.
 
 ## See also
 
