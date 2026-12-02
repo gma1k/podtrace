@@ -83,6 +83,11 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err := r.Get(ctx, req.NamespacedName, &session); err != nil {
 		if apierrors.IsNotFound(err) {
 			forgetReportObservations(req.Namespace, req.Name)
+			if n, err := reapChildrenOfDeletedSession(ctx, r.Client, r.reader(), req.NamespacedName); err != nil {
+				return ctrl.Result{}, fmt.Errorf("remove what the deleted session left behind: %w", err)
+			} else if n > 0 {
+				logger.Info("removed children of a session deleted without its cleanup", "count", n)
+			}
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("get PodTraceSession: %w", err)
@@ -181,6 +186,11 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		var missing *errNoTracerConfig
 		if errors.As(err, &missing) {
+			if missing.withdrawsSession() {
+				if _, err := r.stopRunningSessionJobs(ctx, &session); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
 			return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "TracerConfigUnresolved", err.Error())
 		}
 		return ctrl.Result{}, err
@@ -314,7 +324,30 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "NodeCapacityDeadlineExceeded",
 					fmt.Sprintf("%s; no slot freed within %s of creation", message, pendingMatchDeadline))
 			}
+			if session.Status.State == "" {
+				session.Status.State = podtracev1alpha1.SessionStatePending
+			}
 			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "NodeCapacity", message)
+			_ = r.Status().Update(ctx, &session)
+			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+		}
+	}
+
+	if limit := effectiveMaxActiveSessionsPerNamespace(tc); limit > 0 && len(session.Status.Jobs) == 0 {
+		active, admitted, err := r.activeSessionsInNamespace(ctx, &session)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !admitted && active >= int(limit) {
+			message := fmt.Sprintf("namespace %s already runs %d session(s), the most TracerConfig %s allows at once", session.Namespace, active, tc.Name)
+			if deadline := sessionPendingDeadline(&session); !deadline.IsZero() && r.now().After(deadline) {
+				return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "NamespaceCapacityDeadlineExceeded",
+					fmt.Sprintf("%s; no session ended within %s of creation", message, pendingMatchDeadline))
+			}
+			if session.Status.State == "" {
+				session.Status.State = podtracev1alpha1.SessionStatePending
+			}
+			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "NamespaceCapacity", message)
 			_ = r.Status().Update(ctx, &session)
 			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 		}
@@ -674,7 +707,7 @@ func (r *PodTraceSessionReconciler) nodesAtCapacity(ctx context.Context, candida
 	counts := map[string]int32{}
 	for _, ns := range namespaces {
 		var jobs batchv1.JobList
-		if err := r.List(ctx, &jobs, client.InNamespace(ns), client.MatchingLabels{
+		if err := r.reader().List(ctx, &jobs, client.InNamespace(ns), client.MatchingLabels{
 			LabelManagedBy: ManagedByValue,
 			LabelComponent: ComponentSession,
 		}); err != nil {
@@ -704,6 +737,41 @@ func (r *PodTraceSessionReconciler) nodesAtCapacity(ctx context.Context, candida
 	return over, nil
 }
 
+// activeSessionsInNamespace counts the other sessions of s's namespace that
+// have a running Job, and reports whether s itself already has one: a session
+// that runs is never held back by the namespace bound.
+func (r *PodTraceSessionReconciler) activeSessionsInNamespace(ctx context.Context, s *podtracev1alpha1.PodTraceSession) (int, bool, error) {
+	namespaces, err := sessionSystemNamespaces(ctx, r.Client, r.SystemNamespace)
+	if err != nil {
+		return 0, false, err
+	}
+	others := map[string]struct{}{}
+	admitted := false
+	for _, ns := range namespaces {
+		var jobs batchv1.JobList
+		if err := r.reader().List(ctx, &jobs, client.InNamespace(ns), client.MatchingLabels{
+			LabelManagedBy: ManagedByValue,
+			LabelComponent: ComponentSession,
+			LabelSessionNS: s.Namespace,
+		}); err != nil {
+			return 0, false, fmt.Errorf("list session Jobs in %s: %w", ns, err)
+		}
+		for i := range jobs.Items {
+			job := &jobs.Items[i]
+			if jobSucceeded(job) || jobFailed(job) {
+				continue
+			}
+			name := job.Labels[LabelSessionName]
+			if name == s.Name {
+				admitted = true
+				continue
+			}
+			others[name] = struct{}{}
+		}
+	}
+	return len(others), admitted, nil
+}
+
 // sessionSystemNamespaces returns the namespaces session Jobs and their
 // staging Secrets can legitimately live in: every fleet's system namespace
 // plus the operator's own.
@@ -729,6 +797,15 @@ func effectiveMaxConcurrentSessionsPerNode(tc *podtracev1alpha1.TracerConfig) in
 		return 0
 	}
 	return tc.Spec.MaxConcurrentSessionsPerNode
+}
+
+// effectiveMaxActiveSessionsPerNamespace returns the namespace bound, 0 for
+// none.
+func effectiveMaxActiveSessionsPerNamespace(tc *podtracev1alpha1.TracerConfig) int32 {
+	if tc == nil {
+		return 0
+	}
+	return tc.Spec.Session.MaxActiveSessionsPerNamespace
 }
 
 // sessionJobNamespaces returns every namespace a session Job can be in: the
@@ -927,6 +1004,72 @@ func (r *PodTraceSessionReconciler) stopRevokedJobs(ctx context.Context, s *podt
 	return out, nil
 }
 
+// stopRunningSessionJobs deletes, with their pods, every Job of the session
+// that has not finished, and returns how many it stopped.
+func (r *PodTraceSessionReconciler) stopRunningSessionJobs(ctx context.Context, s *podtracev1alpha1.PodTraceSession) (int, error) {
+	namespaces, err := r.sessionJobNamespaces(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	jobs, err := r.ownedSessionJobs(ctx, s, namespaces)
+	if err != nil {
+		return 0, err
+	}
+	stopped := 0
+	for i := range jobs {
+		job := &jobs[i]
+		if jobSucceeded(job) || jobFailed(job) {
+			continue
+		}
+		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
+			return stopped, fmt.Errorf("stop Job %s/%s: %w", job.Namespace, job.Name, err)
+		}
+		stopped++
+	}
+	return stopped, nil
+}
+
+// tracerConfigWithdrawn returns the resolution error when the TracerConfig
+// governing one of nodes now refuses the session, and nil when it still
+// accepts it or merely no longer resolves.
+func (r *PodTraceSessionReconciler) tracerConfigWithdrawn(ctx context.Context, s *podtracev1alpha1.PodTraceSession, nodes []string) (*errNoTracerConfig, error) {
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	_, err := r.resolveSessionTracerConfigs(ctx, s, nodes)
+	if err == nil {
+		return nil, nil
+	}
+	var missing *errNoTracerConfig
+	if !errors.As(err, &missing) {
+		return nil, err
+	}
+	if !missing.withdrawsSession() {
+		return nil, nil
+	}
+	return missing, nil
+}
+
+// runningJobNodes returns, sorted, the nodes whose session Job has not
+// finished.
+func runningJobNodes(jobs []batchv1.Job) []string {
+	seen := map[string]struct{}{}
+	for i := range jobs {
+		if jobSucceeded(&jobs[i]) || jobFailed(&jobs[i]) {
+			continue
+		}
+		if node := jobs[i].Labels[LabelNodeName]; node != "" {
+			seen[node] = struct{}{}
+		}
+	}
+	nodes := make([]string, 0, len(seen))
+	for node := range seen {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+	return nodes
+}
+
 // namespaceWithdrewGrant reports whether namespace still exists but no longer
 // lets source trace it.
 func (r *PodTraceSessionReconciler) namespaceWithdrewGrant(ctx context.Context, namespace, source string) (bool, error) {
@@ -1078,6 +1221,19 @@ func (r *PodTraceSessionReconciler) enforceGrantsOnTerminalSession(ctx context.C
 		}
 	}
 	if running == 0 {
+		return false, nil
+	}
+	if withdrawn, err := r.tracerConfigWithdrawn(ctx, s, runningJobNodes(jobs)); err != nil {
+		return false, err
+	} else if withdrawn != nil {
+		if _, err := r.stopRunningSessionJobs(ctx, s); err != nil {
+			return false, err
+		}
+		r.setCondition(s, ConditionReconciled, metav1.ConditionTrue, "TracerConfigWithdrawn",
+			fmt.Sprintf("%v; stopped the session Jobs that still ran under it", withdrawn))
+		if err := r.Status().Update(ctx, s); err != nil && !apierrors.IsConflict(err) {
+			return false, fmt.Errorf("update status: %w", err)
+		}
 		return false, nil
 	}
 	revoked, err := r.stopRevokedJobs(ctx, s, namespaces)

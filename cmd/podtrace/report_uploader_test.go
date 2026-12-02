@@ -116,7 +116,7 @@ func TestUploadIfPresent_MissingFileIsNoop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if err := uploadIfPresent(ctx, opts); err != nil {
+	if _, _, err := uploadIfPresent(ctx, opts); err != nil {
 		t.Fatalf("missing file should be no-op, got: %v", err)
 	}
 }

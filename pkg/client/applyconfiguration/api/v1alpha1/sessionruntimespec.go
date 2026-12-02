@@ -33,6 +33,14 @@ type SessionRuntimeSpecApplyConfiguration struct {
 	BackoffLimit            *int32                   `json:"backoffLimit,omitempty"`
 	MaxDuration             *metav1.Duration         `json:"maxDuration,omitempty"`
 	SidecarUploader         *bool                    `json:"sidecarUploader,omitempty"`
+	// PriorityClassName is the priority class of session Job pods. Unset,
+	// they run at the cluster's default priority: a session does not take
+	// the agent's class, so it cannot preempt other workloads to fit.
+	PriorityClassName *string `json:"priorityClassName,omitempty"`
+	// MaxActiveSessionsPerNamespace bounds how many sessions from one
+	// namespace run Jobs at the same time. A session over the bound waits,
+	// like one waiting for a node slot. 0 or unset sets no bound.
+	MaxActiveSessionsPerNamespace *int32 `json:"maxActiveSessionsPerNamespace,omitempty"`
 }
 
 // SessionRuntimeSpecApplyConfiguration constructs a declarative configuration of the SessionRuntimeSpec type for use with
@@ -86,5 +94,21 @@ func (b *SessionRuntimeSpecApplyConfiguration) WithMaxDuration(value metav1.Dura
 // If called multiple times, the SidecarUploader field is set to the value of the last call.
 func (b *SessionRuntimeSpecApplyConfiguration) WithSidecarUploader(value bool) *SessionRuntimeSpecApplyConfiguration {
 	b.SidecarUploader = &value
+	return b
+}
+
+// WithPriorityClassName sets the PriorityClassName field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PriorityClassName field is set to the value of the last call.
+func (b *SessionRuntimeSpecApplyConfiguration) WithPriorityClassName(value string) *SessionRuntimeSpecApplyConfiguration {
+	b.PriorityClassName = &value
+	return b
+}
+
+// WithMaxActiveSessionsPerNamespace sets the MaxActiveSessionsPerNamespace field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the MaxActiveSessionsPerNamespace field is set to the value of the last call.
+func (b *SessionRuntimeSpecApplyConfiguration) WithMaxActiveSessionsPerNamespace(value int32) *SessionRuntimeSpecApplyConfiguration {
+	b.MaxActiveSessionsPerNamespace = &value
 	return b
 }

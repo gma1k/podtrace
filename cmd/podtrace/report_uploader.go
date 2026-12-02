@@ -22,9 +22,13 @@ const envObjectStoreCredentialsDir = "PODTRACE_OBJECTSTORE_CREDENTIALS_DIR"
 
 const reportLocationFile = "/var/run/podtrace/report-location.txt"
 
-const terminationLogPath = "/dev/termination-log"
+var terminationLogPath = "/dev/termination-log"
 
 var keyHintStateFile = "/var/run/podtrace/upload-key-hint.txt"
+
+// deliveredStateFile records, in the shared volume, that this pod's report was
+// delivered, holding the location it went to.
+var deliveredStateFile = "/var/run/podtrace/report-delivered.txt"
 
 func newReportUploaderCmd() *cobra.Command {
 	var (
@@ -72,9 +76,16 @@ type reportUploaderOptions struct {
 	MaxWaitTimeout time.Duration
 }
 
+// runReportUploader delivers the report once, then stays up until the pod
+// shuts it down.
 func runReportUploader(ctx context.Context, opts reportUploaderOptions) error {
 	if opts.WatchInterval <= 0 {
 		opts.WatchInterval = 500 * time.Millisecond
+	}
+	if location, ok := readDeliveredLocation(); ok {
+		writeUploaderTerminationMessage(location)
+		<-ctx.Done()
+		return nil
 	}
 
 	waitCtx := ctx
@@ -97,7 +108,13 @@ func runReportUploader(ctx context.Context, opts reportUploaderOptions) error {
 	// apply a bounded grace period instead.
 	uploadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadGracePeriod)
 	defer cancel()
-	return uploadIfPresent(uploadCtx, opts)
+	location, delivered, err := uploadIfPresent(uploadCtx, opts)
+	if err != nil || !delivered {
+		return err
+	}
+	persistDeliveredLocation(location)
+	<-ctx.Done()
+	return nil
 }
 
 // uploadGracePeriod bounds the post-shutdown upload so a hung sink cannot
@@ -119,29 +136,35 @@ func waitForFile(ctx context.Context, path string, interval time.Duration) error
 	}
 }
 
-func uploadIfPresent(ctx context.Context, opts reportUploaderOptions) error {
+// uploadIfPresent delivers the report when it exists, returning where it went
+// (empty for a ConfigMap or Secret) and whether it was delivered.
+func uploadIfPresent(ctx context.Context, opts reportUploaderOptions) (string, bool, error) {
 	raw, err := hostfs.ReadFile(opts.ReportFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return "", false, nil
 		}
-		return fmt.Errorf("read report file: %w", err)
+		return "", false, fmt.Errorf("read report file: %w", err)
 	}
 
 	if isObjectStoreURI(opts.ReportToSpec) {
-		return uploadToObjectStore(ctx, opts, raw)
+		location, err := uploadToObjectStore(ctx, opts, raw)
+		return location, err == nil, err
 	}
-	return uploadReport(ctx, opts.ReportToSpec, string(raw))
+	if err := uploadReport(ctx, opts.ReportToSpec, string(raw)); err != nil {
+		return "", false, err
+	}
+	return "", true, nil
 }
 
 func isObjectStoreURI(spec string) bool {
 	return strings.Contains(spec, "://")
 }
 
-func uploadToObjectStore(ctx context.Context, opts reportUploaderOptions, report []byte) error {
+func uploadToObjectStore(ctx context.Context, opts reportUploaderOptions, report []byte) (string, error) {
 	creds, err := loadObjectStoreCredentials()
 	if err != nil {
-		return fmt.Errorf("object-store credentials: %w", err)
+		return "", fmt.Errorf("object-store credentials: %w", err)
 	}
 	sink, err := objectstore.New(ctx, objectstore.Config{
 		URI:         opts.ReportToSpec,
@@ -149,7 +172,7 @@ func uploadToObjectStore(ctx context.Context, opts reportUploaderOptions, report
 		Policy:      objectstore.PolicyFromEnv(),
 	})
 	if err != nil {
-		return fmt.Errorf("object-store sink: %w", err)
+		return "", fmt.Errorf("object-store sink: %w", err)
 	}
 	defer func() {
 		// Close() failures during shutdown are best-effort: the upload
@@ -164,7 +187,7 @@ func uploadToObjectStore(ctx context.Context, opts reportUploaderOptions, report
 	keyHint := buildObjectKeyHint()
 	resolved, err := sink.Upload(ctx, keyHint, "text/plain", bytes.NewReader(report))
 	if err != nil {
-		return fmt.Errorf("upload report: %w", err)
+		return "", fmt.Errorf("upload report: %w", err)
 	}
 
 	if opts.SummaryFile != "" && objectstore.IsPrefixURI(opts.ReportToSpec) {
@@ -183,10 +206,37 @@ func uploadToObjectStore(ctx context.Context, opts reportUploaderOptions, report
 	if err := writeResolvedLocation(resolved); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: write resolved location: %v\n", err)
 	}
-	if err := hostfs.WriteFile(terminationLogPath, []byte(resolved), 0o600); err != nil {
+	writeUploaderTerminationMessage(resolved)
+	return resolved, nil
+}
+
+// writeUploaderTerminationMessage puts the delivered location where the operator
+// reads it from the container's terminated state.
+func writeUploaderTerminationMessage(location string) {
+	if location == "" {
+		return
+	}
+	if err := hostfs.WriteFile(terminationLogPath, []byte(location), 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: write termination message: %v\n", err)
 	}
-	return nil
+}
+
+// readDeliveredLocation reports whether an earlier run of this container
+// delivered the report, and where to.
+func readDeliveredLocation() (string, bool) {
+	raw, err := hostfs.ReadFile(deliveredStateFile)
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(raw)), true
+}
+
+// persistDeliveredLocation records the delivery. A failure is logged only:
+// this run still stays up, and only a later restart would deliver again.
+func persistDeliveredLocation(location string) {
+	if err := hostfs.WriteFile(deliveredStateFile, []byte(location), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: record delivered report: %v\n", err)
+	}
 }
 
 func loadObjectStoreCredentials() (map[string][]byte, error) {

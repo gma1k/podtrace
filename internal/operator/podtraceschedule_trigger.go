@@ -37,27 +37,59 @@ func alertEventPredicate() predicate.Predicate {
 	})
 }
 
-// mapEventToTriggerSchedules enqueues every trigger-mode schedule when a
-// podtrace alert Event fires.
+// mapEventToTriggerSchedules enqueues the trigger-mode schedules an alert
+// Event could fire: those in the Event's own namespace, and those whose
+// trigger.namespaceSelector selects that namespace and is granted it.
 func (r *PodTraceScheduleReconciler) mapEventToTriggerSchedules(ctx context.Context, obj client.Object) []reconcile.Request {
 	ev, ok := obj.(*corev1.Event)
-	if !ok || ev.Reason != alerting.EventReasonAlert {
+	if !ok {
+		return nil
+	}
+	if _, ok := parseAlertEvent(ev); !ok {
 		return nil
 	}
 	var schedules podtracev1alpha1.PodTraceScheduleList
 	if err := r.List(ctx, &schedules); err != nil {
 		return nil
 	}
+	var eventNamespace *corev1.Namespace
 	var reqs []reconcile.Request
 	for i := range schedules.Items {
-		if schedules.Items[i].Spec.Trigger == nil {
+		sch := &schedules.Items[i]
+		if sch.Spec.Trigger == nil {
 			continue
 		}
-		reqs = append(reqs, reconcile.Request{
-			NamespacedName: client.ObjectKeyFromObject(&schedules.Items[i]),
-		})
+		if sch.Namespace != ev.Namespace {
+			if sch.Spec.Trigger.NamespaceSelector == nil {
+				continue
+			}
+			if eventNamespace == nil {
+				var ns corev1.Namespace
+				if err := r.Get(ctx, client.ObjectKey{Name: ev.Namespace}, &ns); err != nil {
+					continue
+				}
+				eventNamespace = &ns
+			}
+			if !triggerSelectsNamespace(sch, eventNamespace) {
+				continue
+			}
+		}
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sch)})
 	}
 	return reqs
+}
+
+// triggerSelectsNamespace reports whether the schedule's trigger selects ns
+// and ns grants the schedule's namespace, as ResolveNamespaceSelector would.
+func triggerSelectsNamespace(sch *podtracev1alpha1.PodTraceSchedule, ns *corev1.Namespace) bool {
+	selector, err := metav1.LabelSelectorAsSelector(sch.Spec.Trigger.NamespaceSelector)
+	if err != nil {
+		return false
+	}
+	if ns.DeletionTimestamp != nil || !selector.Matches(labels.Set(ns.Labels)) {
+		return false
+	}
+	return podtracev1alpha1.NamespaceAllowsTracingFrom(ns, sch.Namespace)
 }
 
 // Trigger-mode defaults. Vars (not consts) so envtests can shorten them.

@@ -29,7 +29,7 @@ func TestUploadToObjectStore_RefusesTenantEndpointWithoutStaticCredentials(t *te
 	t.Setenv(objectstore.EnvAllowAmbientCredentials, "true")
 	t.Setenv(objectstore.EnvEndpointAllowlist, "")
 
-	err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+	_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 		ReportToSpec: "azblob://acct/reports/",
 	}, []byte("report body"))
 	if err == nil || !strings.Contains(err.Error(), "attacker.example") {
@@ -41,7 +41,7 @@ func TestUploadToObjectStore_AmbientCredentialsDeniedWithoutOperatorPolicy(t *te
 	t.Setenv(envObjectStoreCredentialsDir, "")
 	t.Setenv(objectstore.EnvAllowAmbientCredentials, "")
 
-	err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+	_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 		ReportToSpec: "s3://other-tenant-bucket/key",
 	}, []byte("report body"))
 	if !errors.Is(err, objectstore.ErrAmbientCredentialsDenied) {
@@ -67,7 +67,7 @@ func TestUploadToObjectStore_StaticKeysWithCustomEndpointStillUpload(t *testing.
 	keyHintStateFile = filepath.Join(t.TempDir(), "hint")
 	t.Cleanup(func() { keyHintStateFile = orig })
 
-	err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+	_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 		ReportToSpec: "s3://bucket/reports/fixed.txt",
 	}, []byte("report body"))
 	if err != nil {

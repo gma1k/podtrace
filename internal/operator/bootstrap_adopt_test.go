@@ -26,6 +26,7 @@ func legacyBootstrapped(image string) *podtracev1alpha1.TracerConfig {
 	delete(tc.Annotations, bootstrapFieldsAnnotation)
 	tc.Spec.Tolerations = nil
 	tc.Spec.Agent.Metrics = nil
+	tc.Spec.MaxConcurrentSessionsPerNode = 0
 	tc.ManagedFields = []metav1.ManagedFieldsEntry{managedBy(bootstrapFieldManager, oldOperatorFields)}
 	return tc
 }
@@ -128,7 +129,7 @@ func TestAFreshBootstrapIsNotPatchedOnTheNextStart(t *testing.T) {
 
 func TestAFreshBootstrapRecordsWhatItSet(t *testing.T) {
 	tc := NewBootstrapTracerConfig("default", "img", "podtrace-system")
-	want := "agent.metrics.excludeNamespaces,agent.resources,image,session.resources,tolerations"
+	want := "agent.metrics.excludeNamespaces,agent.resources,image,maxConcurrentSessionsPerNode,session.resources,tolerations"
 	if got := tc.Annotations[bootstrapFieldsAnnotation]; got != want {
 		t.Errorf("%s = %q, want %q", bootstrapFieldsAnnotation, got, want)
 	}

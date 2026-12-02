@@ -231,32 +231,8 @@ func TestFilterEligibleEvents_PodLookupFailurePropagates(t *testing.T) {
 	}
 }
 
-func TestMapEventToTriggerSchedules_EnqueuesOnlyTriggerModeSchedules(t *testing.T) {
-	r := triggerReconciler(t,
-		triggerSchedule("flight-recorder", "obs"),
-		cronSchedule("nightly", "obs"),
-		triggerSchedule("other-ns-recorder", "team-a"),
-	)
-
-	reqs := r.mapEventToTriggerSchedules(context.Background(), podtraceAlertEvent("prod", "checkout-1"))
-	if len(reqs) != 2 {
-		t.Fatalf("want the 2 trigger-mode schedules, got %d: %v", len(reqs), reqs)
-		return
-	}
-	names := map[string]bool{}
-	for _, req := range reqs {
-		names[req.Namespace+"/"+req.Name] = true
-	}
-	if !names["obs/flight-recorder"] || !names["team-a/other-ns-recorder"] {
-		t.Errorf("unexpected enqueued set: %v", names)
-	}
-	if names["obs/nightly"] {
-		t.Error("a cron-mode schedule must not be woken by an alert Event")
-	}
-}
-
 func TestMapEventToTriggerSchedules_IgnoresNonAlertInput(t *testing.T) {
-	r := triggerReconciler(t, triggerSchedule("flight-recorder", "obs"))
+	r := triggerReconciler(t, triggerSchedule("flight-recorder", "prod"))
 
 	scheduled := podtraceAlertEvent("prod", "checkout-1")
 	scheduled.Reason = "Scheduled"
@@ -278,7 +254,7 @@ func TestMapEventToTriggerSchedules_ScheduleListFailureEnqueuesNothing(t *testin
 	scheme := newOperatorScheme(t)
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(triggerSchedule("flight-recorder", "obs")).
+		WithObjects(triggerSchedule("flight-recorder", "prod")).
 		WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 				if _, ok := list.(*podtracev1alpha1.PodTraceScheduleList); ok {

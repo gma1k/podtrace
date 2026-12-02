@@ -80,6 +80,17 @@ var bootstrapFields = []bootstrapField{
 		copy: func(dst, src *podtracev1alpha1.TracerConfig) { dst.Spec.Session.Resources = src.Spec.Session.Resources },
 	},
 	{
+		name:    "maxConcurrentSessionsPerNode",
+		path:    []string{"spec", "maxConcurrentSessionsPerNode"},
+		present: func(tc *podtracev1alpha1.TracerConfig) bool { return tc.Spec.MaxConcurrentSessionsPerNode != 0 },
+		equal: func(a, b *podtracev1alpha1.TracerConfig) bool {
+			return a.Spec.MaxConcurrentSessionsPerNode == b.Spec.MaxConcurrentSessionsPerNode
+		},
+		copy: func(dst, src *podtracev1alpha1.TracerConfig) {
+			dst.Spec.MaxConcurrentSessionsPerNode = src.Spec.MaxConcurrentSessionsPerNode
+		},
+	},
+	{
 		name:    "agent.metrics.excludeNamespaces",
 		path:    []string{"spec", "agent", "metrics", "excludeNamespaces"},
 		present: func(tc *podtracev1alpha1.TracerConfig) bool { return excludeNamespacesOf(tc) != nil },

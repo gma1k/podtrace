@@ -113,6 +113,9 @@ func TestSess_NodeAtCapacityRequeues(t *testing.T) {
 	if !hasDegradedReason(got.Status.Conditions, "NodeCapacity") {
 		t.Fatalf("expected NodeCapacity degraded condition, got %+v", got.Status.Conditions)
 	}
+	if got.Status.State != podtracev1alpha1.SessionStatePending {
+		t.Fatalf("a session waiting for a node slot shows state %q, want Pending", got.Status.State)
+	}
 }
 
 func TestSess_EnsureJobsCreateError(t *testing.T) {

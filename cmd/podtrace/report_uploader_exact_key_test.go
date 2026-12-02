@@ -48,7 +48,7 @@ func uploadReportAndSummary(t *testing.T, reportTo string) []recordedPut {
 		t.Fatal(err)
 	}
 
-	err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+	_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 		ReportToSpec: reportTo,
 		SummaryFile:  summaryFile,
 	}, []byte("report body"))
@@ -100,7 +100,7 @@ func TestUploadToObjectStoreWarnsWhenTheSummaryCannotBeRead(t *testing.T) {
 	t.Cleanup(func() { keyHintStateFile = orig })
 
 	stderr := captureStderr(t, func() {
-		err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+		_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 			ReportToSpec: "s3://bucket/reports/",
 			SummaryFile:  filepath.Join(t.TempDir(), "missing-summary.json"),
 		}, []byte("report body"))

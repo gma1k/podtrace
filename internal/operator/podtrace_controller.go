@@ -99,6 +99,15 @@ func (r *PodTraceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if pt.Spec.Paused {
 		r.setCondition(&pt, ConditionPaused, metav1.ConditionTrue, "Paused", "spec.paused=true")
 		r.setCondition(&pt, ConditionReady, metav1.ConditionFalse, "Paused", "tracing is paused")
+		stale, err := r.pausedBundleOutlivesGrant(ctx, &pt)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(stale) > 0 {
+			r.setCondition(&pt, ConditionDegraded, metav1.ConditionTrue, "CrossNamespaceGrantRevoked",
+				fmt.Sprintf("withdrew the bundle while paused because it still targets %v, which no longer grant this PodTrace", stale))
+			return r.withdrawBundle(ctx, &pt, "CrossNamespaceGrantRevoked")
+		}
 		return ctrl.Result{}, r.Status().Update(ctx, &pt)
 	}
 	r.setCondition(&pt, ConditionPaused, metav1.ConditionFalse, "NotPaused", "")
@@ -385,6 +394,23 @@ func (r *PodTraceReconciler) withdrawBundle(ctx context.Context, pt *podtracev1a
 	r.setCondition(pt, ConditionReconciled, metav1.ConditionFalse, reason, "exporter bundle withdrawn")
 	_ = r.Status().Update(ctx, pt)
 	return ctrl.Result{}, nil
+}
+
+// pausedBundleOutlivesGrant keeps a grant withdrawal effective while the
+// PodTrace is paused.
+func (r *PodTraceReconciler) pausedBundleOutlivesGrant(ctx context.Context, pt *podtracev1alpha1.PodTrace) ([]string, error) {
+	var targetNamespaces []string
+	if _, err := metav1.LabelSelectorAsSelector(pt.Spec.NamespaceSelector); err == nil {
+		targetNamespaces, _, err = ResolveNamespaceSelector(ctx, r.Client, pt.Spec.NamespaceSelector, pt.Namespace)
+		if err != nil {
+			return nil, err
+		}
+	}
+	bundleNamespaces, err := r.bundleNamespaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.bundleOutlivesGrant(ctx, pt, targetNamespaces, bundleNamespaces)
 }
 
 // bundleOutlivesGrant returns the foreign namespaces that a bundle already

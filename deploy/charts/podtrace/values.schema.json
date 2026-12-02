@@ -569,10 +569,17 @@
         "backoffLimit": {
           "type": "integer"
         },
+        "maxActiveSessionsPerNamespace": {
+          "type": "integer",
+          "minimum": 0
+        },
         "maxConcurrentSessionsPerNode": {
           "type": "integer"
         },
         "maxDuration": {
+          "type": "string"
+        },
+        "priorityClassName": {
           "type": "string"
         },
         "resources": {

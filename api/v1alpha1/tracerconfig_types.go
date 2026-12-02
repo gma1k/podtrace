@@ -473,6 +473,20 @@ type SessionRuntimeSpec struct {
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
 
 	SidecarUploader bool `json:"sidecarUploader,omitempty"`
+
+	// PriorityClassName is the priority class of session Job pods. Unset,
+	// they run at the cluster's default priority: a session does not take
+	// the agent's class, so it cannot preempt other workloads to fit.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+
+	// MaxActiveSessionsPerNamespace bounds how many sessions from one
+	// namespace run Jobs at the same time. A session over the bound waits,
+	// like one waiting for a node slot. 0 or unset sets no bound.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxActiveSessionsPerNamespace int32 `json:"maxActiveSessionsPerNamespace,omitempty"`
 }
 
 // MaxTracerConfigNameLength bounds a TracerConfig's metadata.name.

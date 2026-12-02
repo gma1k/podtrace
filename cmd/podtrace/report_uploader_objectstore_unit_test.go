@@ -16,7 +16,7 @@ func TestUploadToObjectStore_CredentialsDirIsFile(t *testing.T) {
 	}
 	t.Setenv(envObjectStoreCredentialsDir, f)
 
-	err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+	_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 		ReportToSpec: "s3://bucket/key",
 	}, []byte("report body"))
 	if err == nil || !strings.Contains(err.Error(), "object-store credentials") {
@@ -28,7 +28,7 @@ func TestUploadToObjectStore_UnsupportedScheme(t *testing.T) {
 
 	t.Setenv(envObjectStoreCredentialsDir, "")
 
-	err := uploadToObjectStore(context.Background(), reportUploaderOptions{
+	_, err := uploadToObjectStore(context.Background(), reportUploaderOptions{
 		ReportToSpec: "foo://bucket/key",
 	}, []byte("report body"))
 	if err == nil {

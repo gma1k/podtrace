@@ -84,7 +84,7 @@ func keysOf(m map[string][]byte) []string {
 
 func TestUploadIfPresent_MissingReportFileIsNoOp(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "report.txt")
-	err := uploadIfPresent(context.Background(), reportUploaderOptions{
+	_, _, err := uploadIfPresent(context.Background(), reportUploaderOptions{
 		ReportFile:   missing,
 		ReportToSpec: "configmap/ns/name",
 	})
@@ -102,7 +102,7 @@ func TestUploadIfPresent_PresentFileWritesSidecarHandoff(t *testing.T) {
 
 	t.Setenv("KUBECONFIG", "")
 
-	err := uploadIfPresent(context.Background(), reportUploaderOptions{
+	_, _, err := uploadIfPresent(context.Background(), reportUploaderOptions{
 		ReportFile:   reportPath,
 		ReportToSpec: "configmap/ns/name",
 	})

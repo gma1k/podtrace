@@ -89,6 +89,10 @@ func (b *BootstrapDefaultTracerConfig) Start(ctx context.Context) error {
 	return nil
 }
 
+// defaultMaxConcurrentSessionsPerNode is the chart's session slot count per
+// node.
+const defaultMaxConcurrentSessionsPerNode int32 = 2
+
 // NewBootstrapTracerConfig is the TracerConfig the operator creates when the
 // cluster has none, which is what OLM and raw-manifest installs run on.
 func NewBootstrapTracerConfig(name, image, systemNamespace string) *podtracev1alpha1.TracerConfig {
@@ -100,8 +104,9 @@ func NewBootstrapTracerConfig(name, image, systemNamespace string) *podtracev1al
 			},
 		},
 		Spec: podtracev1alpha1.TracerConfigSpec{
-			Image:       image,
-			Tolerations: defaultAgentTolerations(),
+			Image:                        image,
+			Tolerations:                  defaultAgentTolerations(),
+			MaxConcurrentSessionsPerNode: defaultMaxConcurrentSessionsPerNode,
 			Agent: podtracev1alpha1.AgentSpec{
 				Resources: defaultAgentResources(),
 			},

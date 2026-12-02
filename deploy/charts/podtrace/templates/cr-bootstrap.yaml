@@ -198,6 +198,12 @@ data:
         {{- with .Values.session.maxDuration }}
         maxDuration: {{ . | quote }}
         {{- end }}
+        {{- with .Values.session.priorityClassName }}
+        priorityClassName: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.session.maxActiveSessionsPerNamespace }}
+        maxActiveSessionsPerNamespace: {{ . }}
+        {{- end }}
       {{- if .Values.tracerConfig.redaction.enabled }}
       redaction:
         enabled: true

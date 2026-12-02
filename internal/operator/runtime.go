@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -176,7 +177,7 @@ func managerOptions(opts Options, scheme *runtime.Scheme, correlations http.Hand
 	managerOpts.Cache.ByObject = map[client.Object]cache.ByObject{
 		&corev1.Node{}:   {Transform: stripNodeStatus},
 		&corev1.Secret{}: {Transform: stripSecretData},
-		&corev1.Event{}:  {Field: alertEventFieldSelector()},
+		&corev1.Event{}:  {Field: alertEventFieldSelector(), Transform: stripAlertEvent},
 
 		&discoveryv1.EndpointSlice{}: {Transform: trimEndpointSlice},
 	}
@@ -203,6 +204,8 @@ func alertEventFieldSelector() fields.Selector {
 	return fields.OneTermEqualSelector("reason", alerting.EventReasonAlert)
 }
 
+// stripSecretData keeps what the operator reads of a cached Secret: its
+// identity, labels and type.
 func stripSecretData(obj any) (any, error) {
 	secret, ok := obj.(*corev1.Secret)
 	if !ok {
@@ -210,8 +213,66 @@ func stripSecretData(obj any) (any, error) {
 	}
 	secret.Data = nil
 	secret.StringData = nil
+	secret.Annotations = nil
 	secret.ManagedFields = nil
 	return secret, nil
+}
+
+const maxAlertAnnotationBytes = 128
+
+// alertEventAnnotations are the annotations parseAlertEvent reads.
+var alertEventAnnotations = []string{
+	alerting.AnnotationAlertSource,
+	alerting.AnnotationAlertSeverity,
+	alerting.AnnotationIssueID,
+}
+
+// stripAlertEvent keeps only what parseAlertEvent and the trigger mapping
+// read of a cached Event, with the message already cut to the length a
+// session takes.
+func stripAlertEvent(obj any) (any, error) {
+	ev, ok := obj.(*corev1.Event)
+	if !ok {
+		return obj, nil
+	}
+	var annotations map[string]string
+	for _, key := range alertEventAnnotations {
+		value, ok := ev.Annotations[key]
+		if !ok || len(value) > maxAlertAnnotationBytes {
+			continue
+		}
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[key] = value
+	}
+	return &corev1.Event{
+		TypeMeta: ev.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              ev.Name,
+			Namespace:         ev.Namespace,
+			UID:               ev.UID,
+			ResourceVersion:   ev.ResourceVersion,
+			CreationTimestamp: ev.CreationTimestamp,
+			DeletionTimestamp: ev.DeletionTimestamp,
+			Annotations:       annotations,
+		},
+		InvolvedObject: corev1.ObjectReference{
+			Kind:      ev.InvolvedObject.Kind,
+			Namespace: ev.InvolvedObject.Namespace,
+			Name:      ev.InvolvedObject.Name,
+			UID:       ev.InvolvedObject.UID,
+		},
+		Reason:              ev.Reason,
+		Message:             truncateReason(ev.Message),
+		Source:              corev1.EventSource{Component: ev.Source.Component},
+		ReportingController: ev.ReportingController,
+		FirstTimestamp:      ev.FirstTimestamp,
+		LastTimestamp:       ev.LastTimestamp,
+		EventTime:           ev.EventTime,
+		Count:               ev.Count,
+		Type:                ev.Type,
+	}, nil
 }
 
 // stripNodeStatus drops the bulk of a cached Node.
