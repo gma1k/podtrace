@@ -9,6 +9,34 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.7](https://github.com/gma1k/podtrace/compare/v0.15.6...v0.15.7) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* duration fields must be valid non-negative Go durations
+
+### Features
+
+* measure sqlite lock waits as metrics, report and inspection rule ([#606](https://github.com/gma1k/podtrace/issues/606)) ([6954ad3](https://github.com/gma1k/podtrace/commit/6954ad37416afb707fd47a47a5563847de4ef218))
+* pair pipelined http/1 requests with their own responses ([#607](https://github.com/gma1k/podtrace/issues/607)) ([b5e4c32](https://github.com/gma1k/podtrace/commit/b5e4c32ba3751cfa24c664682ff39e29b2b8aa0c))
+
+
+### Bug Fixes
+
+* bound http/2 header values and make redaction linear ([#609](https://github.com/gma1k/podtrace/issues/609)) ([dd26e07](https://github.com/gma1k/podtrace/commit/dd26e07c25a9ace0c9ba945c5b7789638debd668))
+* bound process names, gate events first and bind dns answers ([#608](https://github.com/gma1k/podtrace/issues/608)) ([3bdc6e0](https://github.com/gma1k/podtrace/commit/3bdc6e00e9e8e2fe5889c68963d1abf92e3d262f))
+* contain operator sessions and bound what the operator caches ([#610](https://github.com/gma1k/podtrace/issues/610)) ([5889e1c](https://github.com/gma1k/podtrace/commit/5889e1c039d7dbec4e3e51becc29eb34cbe8824a))
+* harden bpf l7 parsing, pool exhaustion and agent drop accounting ([#603](https://github.com/gma1k/podtrace/issues/603)) ([80293f9](https://github.com/gma1k/podtrace/commit/80293f9a190e19d7fb8c0f4c72c19d47c07c9549))
+* validate durations and harden spawn pods and operator cache sync ([#611](https://github.com/gma1k/podtrace/issues/611)) ([895a7bb](https://github.com/gma1k/podtrace/commit/895a7bbe78f9772982ddc6578b1fb55394d60074))
+
+
+### Maintenance
+
+* **deps:** update module github.com/aws/aws-sdk-go-v2/service/s3 to v1.117.0 ([#605](https://github.com/gma1k/podtrace/issues/605)) ([fc8ee4c](https://github.com/gma1k/podtrace/commit/fc8ee4cf38c89a66056c0767c703e86007a1c0db))
+* release 0.15.7 ([#612](https://github.com/gma1k/podtrace/issues/612)) ([16f9ebc](https://github.com/gma1k/podtrace/commit/16f9ebc6da203ee560df0371e48619878212f014))
+* **renovate:** hold k8s.io/client-go below v1 so Renovate stops proposing the legacy v11.0.0+incompatible tag ([#614](https://github.com/gma1k/podtrace/issues/614)) ([9a31393](https://github.com/gma1k/podtrace/commit/9a3139318b7c17f56c5977c79916dffd27dc9f11))
+
 ## [0.15.6](https://github.com/gma1k/podtrace/compare/v0.15.5...v0.15.6) (2026-11-28)
 
 
