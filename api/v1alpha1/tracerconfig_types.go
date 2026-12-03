@@ -84,6 +84,7 @@ type AgentSpec struct {
 	// +optional
 	EventBufferSize int32 `json:"eventBufferSize,omitempty"`
 
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	StatusReportInterval *metav1.Duration `json:"statusReportInterval,omitempty"`
 
@@ -222,6 +223,7 @@ type AgentInspectionsSpec struct {
 	// Interval is how often rules are evaluated. It doubles as the rate
 	// window, so it has to be long enough for a counter delta to mean
 	// something and short enough for an issue to be noticed.
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	Interval *metav1.Duration `json:"interval,omitempty"`
 
@@ -243,6 +245,7 @@ type AgentInspectionsSpec struct {
 	// must hold before its issue activates. Leave unset to keep the built-in
 	// per-rule defaults, which suit their signals; set it shorter for a test
 	// run or longer for a workload whose bursts are expected.
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	HoldTime *metav1.Duration `json:"holdTime,omitempty"`
 
@@ -272,16 +275,19 @@ type AgentInspectionThresholdsSpec struct {
 
 	// MeanLatency is the mean request duration above which
 	// l7.latency_degraded fires.
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	MeanLatency *metav1.Duration `json:"meanLatency,omitempty"`
 
 	// AcquireMean is the mean time callers spend queued for a free database
 	// connection above which db.connection_acquire_slow fires. Go database/sql only.
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	AcquireMean *metav1.Duration `json:"acquireMean,omitempty"`
 
 	// CPUBlockedMean is the mean time a workload spends off-CPU waiting to
 	// be scheduled above which cpu.contention fires.
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	CPUBlockedMean *metav1.Duration `json:"cpuBlockedMean,omitempty"`
 
@@ -329,6 +335,7 @@ type AgentInspectionThresholdsSpec struct {
 	// LockWaitMean is the mean time database calls wait for a lock another
 	// connection holds above which db.lock_contention warns. A call that
 	// fails on a lock makes it critical regardless. SQLite only.
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	LockWaitMean *metav1.Duration `json:"lockWaitMean,omitempty"`
 }
@@ -462,6 +469,7 @@ type SessionRuntimeSpec struct {
 	// +optional
 	TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
 
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	ActiveDeadlineOffset *metav1.Duration `json:"activeDeadlineOffset,omitempty"`
 
@@ -469,6 +477,7 @@ type SessionRuntimeSpec struct {
 	// +optional
 	BackoffLimit *int32 `json:"backoffLimit,omitempty"`
 
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
 

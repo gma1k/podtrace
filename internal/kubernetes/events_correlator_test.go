@@ -104,6 +104,7 @@ func TestEventsCorrelator_AddEvent(t *testing.T) {
 			Name: "test-event",
 		},
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "test-pod",
 		},
 		Type:           "Warning",
@@ -132,6 +133,7 @@ func TestEventsCorrelator_AddEvent_WrongPodName(t *testing.T) {
 
 	event := &corev1.Event{
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "other-pod",
 		},
 		Type:           "Warning",
@@ -155,6 +157,7 @@ func TestEventsCorrelator_AddEvent_MaxEvents(t *testing.T) {
 	for i := 0; i < 150; i++ {
 		event := &corev1.Event{
 			InvolvedObject: corev1.ObjectReference{
+				Kind: "Pod",
 				Name: "test-pod",
 			},
 			Type:           "Warning",
@@ -177,6 +180,7 @@ func TestEventsCorrelator_GetEvents(t *testing.T) {
 
 	event := &corev1.Event{
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "test-pod",
 		},
 		Type:           "Warning",
@@ -220,6 +224,7 @@ func TestEventsCorrelator_CorrelateWithAppEvents(t *testing.T) {
 	now := time.Now()
 	event1 := &corev1.Event{
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "test-pod",
 		},
 		Type:           "Warning",
@@ -230,6 +235,7 @@ func TestEventsCorrelator_CorrelateWithAppEvents(t *testing.T) {
 	}
 	event2 := &corev1.Event{
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "test-pod",
 		},
 		Type:           "Warning",
@@ -240,6 +246,7 @@ func TestEventsCorrelator_CorrelateWithAppEvents(t *testing.T) {
 	}
 	event3 := &corev1.Event{
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "test-pod",
 		},
 		Type:           "Warning",
@@ -265,6 +272,7 @@ func TestEventsCorrelator_CorrelateWithAppEvents_NoMatches(t *testing.T) {
 	now := time.Now()
 	event := &corev1.Event{
 		InvolvedObject: corev1.ObjectReference{
+			Kind: "Pod",
 			Name: "test-pod",
 		},
 		Type:           "Warning",
@@ -300,7 +308,7 @@ func TestEventsCorrelator_AddEvent_EventTimeFallback(t *testing.T) {
 	when := time.Now()
 
 	event := &corev1.Event{
-		InvolvedObject: corev1.ObjectReference{Name: "test-pod"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "test-pod"},
 		Type:           "Warning",
 		Reason:         "BackOff",
 		Message:        "restarting",
@@ -330,7 +338,7 @@ func TestEventsCorrelator_AddEvent_SeriesCount(t *testing.T) {
 	correlator := NewEventsCorrelator(nil, "test-pod", "default")
 
 	event := &corev1.Event{
-		InvolvedObject: corev1.ObjectReference{Name: "test-pod"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "test-pod"},
 		Type:           "Warning",
 		Reason:         "BackOff",
 		EventTime:      metav1.NewMicroTime(time.Now()),

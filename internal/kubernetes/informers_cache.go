@@ -367,6 +367,8 @@ func (ic *InformerCache) GetServiceByEndpoint(ip string, port int) *ServiceInfo 
 	if ic == nil || ip == "" {
 		return nil
 	}
+	var best *ServiceInfo
+	bestHeadless := false
 	for _, inf := range ic.endpointSliceInformers() {
 		var objs []interface{}
 		var err error
@@ -375,17 +377,48 @@ func (ic *InformerCache) GetServiceByEndpoint(ip string, port int) *ServiceInfo 
 		} else {
 			objs, err = inf.GetIndexer().ByIndex(ipOnlyIndex, ip)
 		}
-		if err != nil || len(objs) == 0 {
+		if err != nil {
 			continue
 		}
-		if es, ok := objs[0].(*discoveryv1.EndpointSlice); ok && es != nil {
-			return serviceForEndpointSlice(es, port)
+		for _, obj := range objs {
+			es, _ := obj.(*discoveryv1.EndpointSlice)
+			info := serviceForEndpointSlice(es, port)
+			if info == nil {
+				continue
+			}
+			headless := isHeadlessService(es.Labels)
+			if best == nil || preferService(*info, headless, *best, bestHeadless) {
+				best, bestHeadless = info, headless
+			}
 		}
 	}
-	return nil
+	return best
+}
+
+// isHeadlessService reports the label the EndpointSlice and Endpoints
+// controllers set on the objects of a Service without a cluster IP.
+func isHeadlessService(labels map[string]string) bool {
+	_, ok := labels[corev1.IsHeadlessService]
+	return ok
+}
+
+// preferService picks one Service when several back the same address. The
+// index iterates a map, so taking the first hit would flip target_service
+// between lookups.
+func preferService(candidate ServiceInfo, candidateHeadless bool, current ServiceInfo, currentHeadless bool) bool {
+	if candidateHeadless != currentHeadless {
+		return !candidateHeadless
+	}
+	if candidate.Namespace != current.Namespace {
+		return candidate.Namespace < current.Namespace
+	}
+	return candidate.Name < current.Name
 }
 
 func serviceForEndpointSlice(es *discoveryv1.EndpointSlice, port int) *ServiceInfo {
+	if es == nil {
+		return nil
+	}
 	svcName := ""
 	if es.Labels != nil {
 		svcName = es.Labels[serviceNameKey]

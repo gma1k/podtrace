@@ -18,7 +18,7 @@ import (
 func podEvent(uid, rv, reason string) *corev1.Event {
 	return &corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{UID: types.UID(uid), ResourceVersion: rv, Name: uid, Namespace: "ns"},
-		InvolvedObject: corev1.ObjectReference{Name: "p"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "p"},
 		Reason:         reason,
 		FirstTimestamp: metav1.NewTime(time.Unix(1000, 0)),
 	}

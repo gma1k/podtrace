@@ -70,7 +70,7 @@ type OTLPMetrics struct {
 	// Interval between pushes. Defaults to 60s, clamped to 10s-10m. Must be
 	// a non-negative Go duration; an unparseable value is refused because it
 	// would break the typed LIST every client-go informer performs.
-	// +kubebuilder:validation:XValidation:rule="self.matches('^(0|([0-9]+([.][0-9]+)?(ns|us|ms|s|m|h))+)$')",message="spec.otlp.metrics.interval must be a non-negative Go duration such as 30s, 1m or 90s"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +optional
 	Interval *metav1.Duration `json:"interval,omitempty"`
 }

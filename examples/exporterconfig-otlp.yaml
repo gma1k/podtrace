@@ -1,6 +1,6 @@
 # OTLP HTTP exporter sending traces to an in-cluster OpenTelemetry Collector.
-# Header values pull from a Secret in the same namespace (cross-namespace
-# Secret refs are rejected by the validating webhook).
+# Header values pull from a Secret in the same namespace: a Secret reference
+# has no namespace field, so it always resolves next to the ExporterConfig.
 ---
 apiVersion: v1
 kind: Secret

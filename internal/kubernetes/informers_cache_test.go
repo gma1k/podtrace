@@ -308,7 +308,7 @@ func TestEventsCorrelator_WatchEvents_WithEvent(t *testing.T) {
 			Name:      "mypod.event1",
 			Namespace: "default",
 		},
-		InvolvedObject: corev1.ObjectReference{Name: "mypod"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "mypod"},
 		Reason:         "Started",
 		Message:        "Container started",
 		Type:           corev1.EventTypeNormal,

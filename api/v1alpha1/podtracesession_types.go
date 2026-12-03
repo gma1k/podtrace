@@ -50,6 +50,7 @@ type PodTraceSessionSpec struct {
 	// +optional
 	ContainerName string `json:"containerName,omitempty"`
 
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(self) >= duration('0s')",message="must be a non-negative Go duration such as 30s, 1m or 1h30m"
 	// +kubebuilder:validation:Required
 	Duration metav1.Duration `json:"duration"`
 

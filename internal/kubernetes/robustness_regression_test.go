@@ -240,7 +240,7 @@ func TestEventsCorrelator_RewatchAfterServerClose(t *testing.T) {
 	mu.Unlock()
 	second.Add(&corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Name: "ev1", Namespace: "default"},
-		InvolvedObject: corev1.ObjectReference{Name: "pod-x"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "pod-x"},
 		Reason:         "AfterRewatch",
 	})
 	deadline = time.After(5 * time.Second)

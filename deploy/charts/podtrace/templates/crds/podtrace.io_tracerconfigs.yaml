@@ -1127,12 +1127,22 @@ spec:
                               per-rule defaults, which suit their signals; set it shorter for a test
                               run or longer for a workload whose bursts are expected.
                             type: string
+                            x-kubernetes-validations:
+                            - message: must be a non-negative Go duration such as
+                                30s, 1m or 1h30m
+                              rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                                && duration(self) >= duration('0s')
                           interval:
                             description: |-
                               Interval is how often rules are evaluated. It doubles as the rate
                               window, so it has to be long enough for a counter delta to mean
                               something and short enough for an issue to be noticed.
                             type: string
+                            x-kubernetes-validations:
+                            - message: must be a non-negative Go duration such as
+                                30s, 1m or 1h30m
+                              rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                                && duration(self) >= duration('0s')
                           thresholds:
                             description: Thresholds tune when the built-in rules fire.
                             properties:
@@ -1141,11 +1151,21 @@ spec:
                                   AcquireMean is the mean time callers spend queued for a free database
                                   connection above which db.connection_acquire_slow fires. Go database/sql only.
                                 type: string
+                                x-kubernetes-validations:
+                                - message: must be a non-negative Go duration such
+                                    as 30s, 1m or 1h30m
+                                  rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                                    && duration(self) >= duration('0s')
                               cpuBlockedMean:
                                 description: |-
                                   CPUBlockedMean is the mean time a workload spends off-CPU waiting to
                                   be scheduled above which cpu.contention fires.
                                 type: string
+                                x-kubernetes-validations:
+                                - message: must be a non-negative Go duration such
+                                    as 30s, 1m or 1h30m
+                                  rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                                    && duration(self) >= duration('0s')
                               dnsFailurePercent:
                                 description: |-
                                   DNSFailurePercent is the share of a workload's DNS lookups that fail
@@ -1186,11 +1206,21 @@ spec:
                                   connection holds above which db.lock_contention warns. A call that
                                   fails on a lock makes it critical regardless. SQLite only.
                                 type: string
+                                x-kubernetes-validations:
+                                - message: must be a non-negative Go duration such
+                                    as 30s, 1m or 1h30m
+                                  rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                                    && duration(self) >= duration('0s')
                               meanLatency:
                                 description: |-
                                   MeanLatency is the mean request duration above which
                                   l7.latency_degraded fires.
                                 type: string
+                                x-kubernetes-validations:
+                                - message: must be a non-negative Go duration such
+                                    as 30s, 1m or 1h30m
+                                  rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                                    && duration(self) >= duration('0s')
                               minRequestsPerMinute:
                                 description: |-
                                   MinRequestsPerMinute is the traffic floor below which the error-rate
@@ -1332,6 +1362,11 @@ spec:
                     type: boolean
                   statusReportInterval:
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a non-negative Go duration such as 30s, 1m
+                        or 1h30m
+                      rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                        && duration(self) >= duration('0s')
                   uprobeMulti:
                     default: true
                     description: |-
@@ -1531,6 +1566,11 @@ spec:
                 properties:
                   activeDeadlineOffset:
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a non-negative Go duration such as 30s, 1m
+                        or 1h30m
+                      rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                        && duration(self) >= duration('0s')
                   backoffLimit:
                     format: int32
                     minimum: 0
@@ -1545,6 +1585,11 @@ spec:
                     type: integer
                   maxDuration:
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a non-negative Go duration such as 30s, 1m
+                        or 1h30m
+                      rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                        && duration(self) >= duration('0s')
                   priorityClassName:
                     description: |-
                       PriorityClassName is the priority class of session Job pods. Unset,

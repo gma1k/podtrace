@@ -13,7 +13,8 @@ import (
 
 func reapPod(name, host string, pid int) *corev1.Pod {
 	labels := map[string]string{
-		LabelManagedBy: ManagedByValue,
+		LabelManagedBy:    ManagedByValue,
+		LabelOwnerMachine: testMachineID,
 	}
 	if host != "" {
 		labels[LabelOwnerHost] = host

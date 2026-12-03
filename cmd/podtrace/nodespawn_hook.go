@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"strings"
 
@@ -51,33 +50,17 @@ var credentialFlagEnv = map[string]string{
 	"tracing-splunk-endpoint": "PODTRACE_SPLUNK_ENDPOINT",
 }
 
-// credentialFlags returns the changed credential-bearing flags as the
-// environment the spawn pod reads them from. Only values that do carry
-// credentials move; a plain endpoint stays visible in the args.
+// credentialFlags returns the changed exporter endpoint flags as the
+// environment the spawn pod reads them from.
 func credentialFlags(cmd *cobra.Command) map[string]string {
 	out := map[string]string{}
 	cmd.Flags().Visit(func(f *pflag.Flag) {
 		envName, ok := credentialFlagEnv[f.Name]
-		if ok && endpointHasCredentials(f.Value.String()) {
+		if ok && strings.TrimSpace(f.Value.String()) != "" {
 			out[envName] = f.Value.String()
 		}
 	})
 	return out
-}
-
-func endpointHasCredentials(endpoint string) bool {
-	raw := strings.TrimSpace(endpoint)
-	if raw == "" {
-		return false
-	}
-	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return strings.Contains(endpoint, "@")
-	}
-	return u.User != nil
 }
 
 // maybeSpawnOnNode runs the spawn flow when appropriate. ctx aborts it;

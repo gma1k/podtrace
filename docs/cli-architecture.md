@@ -132,17 +132,26 @@ If the go-ahead never arrives, the child warns and continues after 30s.
 
 ### What the spawn pod needs (zero, by default)
 
-**The spawn pod runs as the namespace's default ServiceAccount and needs no
-permissions.** The workstation pre-resolves each target pod's containerID and
-hands it to the spawn pod via a hidden `--preresolved-pod` flag; the child
-binary builds its `PodInfo` from that hand-off without making a single K8s API
-call. This is what makes `kubectl podtrace -n ns pod` work out-of-the-box on a
-fresh cluster.
+**The spawn pod needs no permissions and carries no cluster credentials.**
+The workstation pre-resolves each target pod's containerID and hands it to
+the spawn pod via a hidden `--preresolved-pod` flag; the child binary builds
+its `PodInfo` from that hand-off without a Kubernetes API call. This is what
+makes `kubectl podtrace -n ns pod` work out-of-the-box on a fresh cluster.
+Unless `--service-account` (or `PODTRACE_SPAWN_SA`) names one, the pod sets
+`automountServiceAccountToken: false`, so a node-privileged pod never holds
+the spawn namespace's default token.
 
-The optional [deploy/cli-rbac/role.yaml](../deploy/cli-rbac/role.yaml) ServiceAccount + ClusterRole exists
-only for enriched-events correlation (annotating traces with Kubernetes
-`Event` objects). Without it, you lose the events sidebar but tracing itself
-works perfectly.
+Exporter endpoints given with `--tracing-otlp-endpoint`,
+`--tracing-jaeger-endpoint` and `--tracing-splunk-endpoint` reach the spawn
+pod through its per-run Secret, never its args, so an API key in a query
+string or a token in a path is not visible to `kubectl get pod -o yaml` or
+the audit log.
+
+The optional [deploy/cli-rbac/role.yaml](../deploy/cli-rbac/role.yaml) ServiceAccount + ClusterRole gives
+the spawn pod an identity, with `--service-account=podtrace-cli`, that may
+read pods for peer enrichment. `--report-to` uploads from inside the pod, so
+it needs a ServiceAccount that may write the named ConfigMap or Secret.
+Kubernetes `Event` correlation runs on the workstation with your kubeconfig.
 
 ## PodSecurity
 
@@ -170,10 +179,14 @@ The CLI uses an existing `podtrace-cli` namespace only when it carries
 controls it, so on a cluster with self-service namespaces (Capsule, HNC,
 Rancher projects) a tenant could claim the name first and receive the
 node-privileged spawn pod and its credentials. A namespace a tenancy
-controller marks as a tenant's is refused even with the label. If you may
-not read the namespace, or want to use one that lacks the label, name it
+controller marks as a tenant's is refused even with the label, and so is
+one where a RoleBinding grants anything to a user, a group or another
+namespace's ServiceAccount, as project-request flows do for the requester.
+Bindings to the namespace's own ServiceAccounts are accepted. If you may
+not read the namespace or list its RoleBindings, or want to use one that
+fails these checks, name it
 explicitly with `--spawn-namespace=podtrace-cli` (or
-`PODTRACE_SPAWN_NAMESPACE`), which skips the check.
+`PODTRACE_SPAWN_NAMESPACE`), which skips the checks.
 
 `--spawn-namespace=<ns>` picks another namespace. Pointing it at the
 target namespace still works, but the CLI warns, because whoever can exec
@@ -188,9 +201,12 @@ If the CLI crashes or its connection drops before the in-process
 `activeDeadlineSeconds` ceiling (default 1h) kicks in. To clean up
 sooner, the next CLI invocation runs a reaper that lists pods
 labelled `app.kubernetes.io/managed-by=podtrace-cli`,
-`podtrace.io/owner-host=<hostname>`, older than 2h, and deletes
-them. The owner-host filter ensures collaborators sharing a cluster
-don't reap each other's pods.
+`podtrace.io/owner-host=<hostname>`. It deletes a pod older than 2h, and
+a younger one only when its `podtrace.io/owner-machine` label names this
+workstation and the CLI process that spawned it has exited. The machine
+label is a random ID the CLI keeps in `podtrace/machine-id` under your
+user config directory, so collaborators whose laptops share a hostname
+don't reap each other's live pods.
 
 Manual reaper:
 

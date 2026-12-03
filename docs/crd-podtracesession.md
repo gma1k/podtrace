@@ -50,7 +50,7 @@ spec:
 | `podRefs` | `[{namespace, name}]` | one of selector/podRefs | Explicit pod list. An entry whose name is not a DNS-1123 subdomain, or whose namespace is not a DNS-1123 label, is rejected by the admission webhook; with the webhook off it is skipped and listed on the `Reconciled` condition (reason `InvalidPodRefs` when nothing else matched). |
 | `namespaceSelector` | LabelSelector | optional | Widens `selector` across namespaces. |
 | `containerName` | string | optional | Restrict to one container per pod. |
-| `duration` | Go duration string | required | Wall-clock run time, e.g. `"30s"`, `"5m"`. Webhook rejects `0s` and bounded by `TracerConfig.spec.session.maxDuration`. |
+| `duration` | Go duration string | required | Wall-clock run time, e.g. `"30s"`, `"5m"`, `"1h30m"`. The API server refuses a value Go cannot parse (`5`, `1d`, `forever`) or a negative one; the operator refuses `0s`, and the value is bounded by `TracerConfig.spec.session.maxDuration`. Every duration field in the podtrace CRDs follows the same format. |
 | `filters` | `[dns,net,fs,cpu,proc,crypto,usdt]` | optional | Event categories to record. Same mapping as PodTrace, see [Filter categories](crd-podtrace.md#filter-categories). |
 | `exporterRef.name` | string | required | Names an `ExporterConfig` in the same namespace. |
 | `tracerConfigRef.name` | string | optional | Pins every Job to one `TracerConfig`, overriding the per-node fleet lookup. Cluster-scoped, so no namespace. See [TracerConfig resolution](#tracerconfig-resolution). |

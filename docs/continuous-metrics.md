@@ -190,7 +190,7 @@ Every workload family carries the same four base labels:
 | Label | Source | Why this one |
 |---|---|---|
 | `namespace` | pod namespace | |
-| `workload` | controller owner name, with `ReplicaSet` resolved to its `Deployment` | Survives a rollout; a pod name does not |
+| `workload` | controller owner name, with `ReplicaSet` resolved to its `Deployment` and a CronJob's `Job` to its `CronJob` | Survives a rollout and every scheduled run; a pod name does not |
 | `workload_kind` | `Deployment`, `StatefulSet`, `DaemonSet`, `Job`, `Pod`, … | Functionally determined by `workload`, so it costs no extra series |
 | `container` | container name | |
 
