@@ -5,10 +5,10 @@
 # the spawn pod's child binary needs **zero** Kubernetes API access for
 # tracing itself.
 #
-# Apply this ONLY if you want:
-#   - Kubernetes events to annotate traces (the "events correlator" feature)
-#   - --dynamic-spawn mode watching selector changes from inside the spawn pod
-#     (not yet implemented — currently the workstation does the poll)
+# Apply this ONLY if you want the spawn pod to have an identity:
+#   - pod names on traced connections (peer enrichment)
+#   - the restart check that keeps tracing one named container
+# Without a named ServiceAccount the spawn pod mounts no token at all.
 #
 # Apply per cluster:
 #   kubectl apply -f deploy/cli-rbac/role.yaml

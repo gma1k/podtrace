@@ -46,7 +46,7 @@ func startWorkstationEventCorrelation(ctx context.Context, clientset kubernetes.
 	correlators := make([]*pkgkube.EventsCorrelator, 0, len(uniq))
 	refs := make([]nodespawn.PodRef, 0, len(uniq))
 	for _, p := range uniq {
-		ec := pkgkube.NewEventsCorrelator(clientset, p.Name, p.Namespace)
+		ec := pkgkube.NewEventsCorrelator(clientset, p.Name, p.Namespace).ForPodUID(p.UID)
 		if err := ec.Start(ctx); err != nil {
 			if pkgkube.IsPermissionError(err) {
 				logger.Info("Kubernetes event correlation skipped: your kubeconfig cannot watch events in namespace " + p.Namespace + ". Tracing is unaffected.")

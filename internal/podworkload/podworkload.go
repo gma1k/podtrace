@@ -24,7 +24,45 @@ func Of(pod *corev1.Pod) (kind, name string) {
 		}
 		return "ReplicaSet", owner.Name
 	}
+	if owner.Kind == "Job" {
+		if cronJob, ok := CronJobFromJob(owner.Name); ok {
+			return "CronJob", cronJob
+		}
+		return "Job", owner.Name
+	}
 	return owner.Kind, owner.Name
+}
+
+const cronJobNameMaxLength = 52
+
+// CronJobFromJob strips the scheduled-time suffix the CronJob controller
+// appends to the Jobs it creates (<cronjob>-<minutes since the epoch>, or
+// seconds on the legacy controller), so every run of one CronJob is the
+// same workload rather than a new one per run.
+func CronJobFromJob(jobName string) (string, bool) {
+	idx := strings.LastIndex(jobName, "-")
+	if idx < 1 || idx > cronJobNameMaxLength {
+		return "", false
+	}
+	if !isScheduledTimeSuffix(jobName[idx+1:]) {
+		return "", false
+	}
+	return jobName[:idx], true
+}
+
+// isScheduledTimeSuffix matches a scheduled time in minutes (8 or 9 digits
+// until the year 3871) or legacy seconds (10 digits), without a leading
+// zero, which a formatted integer never has.
+func isScheduledTimeSuffix(s string) bool {
+	if len(s) < 8 || len(s) > 10 || s[0] == '0' {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ControllerOwnerRef returns the OwnerReference flagged as the

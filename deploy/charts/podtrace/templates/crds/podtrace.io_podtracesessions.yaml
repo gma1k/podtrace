@@ -72,6 +72,10 @@ spec:
                 type: string
               duration:
                 type: string
+                x-kubernetes-validations:
+                - message: must be a non-negative Go duration such as 30s, 1m or 1h30m
+                  rule: self.matches('^[+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                    && duration(self) >= duration('0s')
               exporterRef:
                 description: ExporterRef names the ExporterConfig this session ships
                   spans to.

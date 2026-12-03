@@ -3,9 +3,11 @@ package nodespawn
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -30,7 +32,7 @@ func EnsureSpawnNamespace(ctx context.Context, clientset kubernetes.Interface, n
 	existing, err := clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	switch {
 	case err == nil:
-		return verifySpawnNamespace(existing)
+		return verifyExistingSpawnNamespace(ctx, clientset, existing)
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("nodespawn: may not read spawn namespace %q, so it cannot be checked "+
 			"for an owner other than podtrace; pass --spawn-namespace=%s (or set "+
@@ -55,7 +57,7 @@ func EnsureSpawnNamespace(ctx context.Context, clientset kubernetes.Interface, n
 		if getErr != nil {
 			return fmt.Errorf("nodespawn: spawn namespace %q was created concurrently and cannot be read: %w", namespace, getErr)
 		}
-		return verifySpawnNamespace(raced)
+		return verifyExistingSpawnNamespace(ctx, clientset, raced)
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("nodespawn: spawn namespace %q does not exist and you may not create it. "+
 			"Ask a cluster admin to run:\n"+
@@ -87,6 +89,60 @@ func verifySpawnNamespace(ns *corev1.Namespace) error {
 			ns.Name, LabelManagedBy, ManagedByValue, ns.Name, LabelManagedBy, ManagedByValue, ns.Name)
 	}
 	return nil
+}
+
+// verifyExistingSpawnNamespace adds the RoleBinding check to
+// verifySpawnNamespace for a namespace podtrace did not just create itself.
+func verifyExistingSpawnNamespace(ctx context.Context, clientset kubernetes.Interface, ns *corev1.Namespace) error {
+	if err := verifySpawnNamespace(ns); err != nil {
+		return err
+	}
+	return verifyNoForeignBindings(ctx, clientset, ns.Name)
+}
+
+// verifyNoForeignBindings refuses a spawn namespace in which a RoleBinding
+// grants anything to a user, a group or another namespace's ServiceAccount.
+func verifyNoForeignBindings(ctx context.Context, clientset kubernetes.Interface, namespace string) error {
+	bindings, err := clientset.RbacV1().RoleBindings(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("nodespawn: may not list the RoleBindings in spawn namespace %q, so it cannot be "+
+			"checked for access granted to someone other than podtrace; pass --spawn-namespace=%s (or set "+
+			"PODTRACE_SPAWN_NAMESPACE) if a cluster admin controls it: %w", namespace, namespace, err)
+	}
+	var foreign []string
+	for _, binding := range bindings.Items {
+		for _, subject := range binding.Subjects {
+			if !isNamespaceOwnServiceAccount(subject, namespace) {
+				foreign = append(foreign, fmt.Sprintf("RoleBinding %s grants %s to %s %s",
+					binding.Name, binding.RoleRef.Name, subject.Kind, subjectName(subject)))
+			}
+		}
+	}
+	if len(foreign) == 0 {
+		return nil
+	}
+	sort.Strings(foreign)
+	return fmt.Errorf("nodespawn: spawn namespace %q grants access to someone other than podtrace (%s); "+
+		"whoever holds it could exec into the node-privileged spawn pod and read its credentials. Remove "+
+		"those bindings, or pass --spawn-namespace=%s to use the namespace as it is",
+		namespace, strings.Join(foreign, "; "), namespace)
+}
+
+func isNamespaceOwnServiceAccount(subject rbacv1.Subject, namespace string) bool {
+	switch subject.Kind {
+	case rbacv1.ServiceAccountKind:
+		return subject.Namespace == namespace || subject.Namespace == ""
+	case rbacv1.GroupKind:
+		return subject.Name == "system:serviceaccounts:"+namespace
+	}
+	return false
+}
+
+func subjectName(subject rbacv1.Subject) string {
+	if subject.Kind == rbacv1.ServiceAccountKind && subject.Namespace != "" {
+		return subject.Namespace + "/" + subject.Name
+	}
+	return subject.Name
 }
 
 func tenantOwnership(ns *corev1.Namespace) string {

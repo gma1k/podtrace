@@ -26,13 +26,14 @@ func spawnFlagsCommand(t *testing.T, set map[string]string) *cobra.Command {
 func TestCredentialsInEndpointsReachTheSpawnPodOnlyThroughItsSecret(t *testing.T) {
 	cmd := spawnFlagsCommand(t, map[string]string{
 		"tracing-otlp-endpoint":   "https://user:s3cr3t@otel.example:4318",
-		"tracing-jaeger-endpoint": "jaeger.example:4318",
-		"tracing-splunk-endpoint": "admin:hunter2@splunk.example:8088",
+		"tracing-jaeger-endpoint": "https://ingest.example/v1/traces?api-key=k3y",
+		"tracing-splunk-endpoint": "https://splunk.example:8088/services/collector/t0ken",
 	})
 	secretEnv := credentialFlags(cmd)
 	want := map[string]string{
 		"PODTRACE_OTLP_ENDPOINT":   "https://user:s3cr3t@otel.example:4318",
-		"PODTRACE_SPLUNK_ENDPOINT": "admin:hunter2@splunk.example:8088",
+		"PODTRACE_JAEGER_ENDPOINT": "https://ingest.example/v1/traces?api-key=k3y",
+		"PODTRACE_SPLUNK_ENDPOINT": "https://splunk.example:8088/services/collector/t0ken",
 	}
 	if len(secretEnv) != len(want) {
 		t.Fatalf("secret env = %v, want %v", secretEnv, want)
@@ -46,13 +47,29 @@ func TestCredentialsInEndpointsReachTheSpawnPodOnlyThroughItsSecret(t *testing.T
 	args := strings.Join(newChildArgsBuilder(cmd, false, secretEnv)("node-1", []nodespawn.PodRef{
 		{Namespace: "ns", Name: "p", ContainerID: "abc", ContainerName: "app"},
 	}), " ")
-	for _, secret := range []string{"s3cr3t", "hunter2"} {
+	for _, secret := range []string{"s3cr3t", "k3y", "t0ken", "endpoint="} {
 		if strings.Contains(args, secret) {
-			t.Errorf("a credential reached the spawn pod's args: %s", args)
+			t.Errorf("%q reached the spawn pod's args: %s", secret, args)
 		}
 	}
-	if !strings.Contains(args, "--tracing-jaeger-endpoint=jaeger.example:4318") {
-		t.Errorf("an endpoint without credentials must stay in the args: %s", args)
+}
+
+func TestAPlainEndpointAlsoTravelsThroughTheSecret(t *testing.T) {
+	cmd := spawnFlagsCommand(t, map[string]string{"tracing-otlp-endpoint": "otel.example:4318"})
+	secretEnv := credentialFlags(cmd)
+	if secretEnv["PODTRACE_OTLP_ENDPOINT"] != "otel.example:4318" || len(secretEnv) != 1 {
+		t.Fatalf("secret env = %v", secretEnv)
+	}
+	args := strings.Join(newChildArgsBuilder(cmd, false, secretEnv)("node-1", nil), " ")
+	if strings.Contains(args, "tracing-otlp-endpoint") {
+		t.Errorf("the endpoint reached the args: %s", args)
+	}
+}
+
+func TestAnEmptyEndpointMovesNothing(t *testing.T) {
+	cmd := spawnFlagsCommand(t, map[string]string{"tracing-otlp-endpoint": "  "})
+	if secretEnv := credentialFlags(cmd); len(secretEnv) != 0 {
+		t.Fatalf("secret env = %v, want empty", secretEnv)
 	}
 }
 

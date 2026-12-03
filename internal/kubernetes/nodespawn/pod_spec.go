@@ -17,16 +17,17 @@ import (
 // Labels stamped on every spawned pod. Used by the reaper to find pods left
 // behind by a crashed CLI.
 const (
-	LabelManagedBy   = "app.kubernetes.io/managed-by"
-	LabelComponent   = "app.kubernetes.io/component"
-	LabelNode        = "podtrace.io/node"
-	LabelOwnerHost   = "podtrace.io/owner-host"
-	LabelOwnerPID    = "podtrace.io/owner-pid"
-	LabelOwnerBootID = "podtrace.io/owner-boot-id"
-	LabelOwnerPIDNS  = "podtrace.io/owner-pid-ns"
-	LabelCreatedAt   = "podtrace.io/created-at"
-	ManagedByValue   = "podtrace-cli"
-	ComponentValue   = "cli-spawn"
+	LabelManagedBy    = "app.kubernetes.io/managed-by"
+	LabelComponent    = "app.kubernetes.io/component"
+	LabelNode         = "podtrace.io/node"
+	LabelOwnerHost    = "podtrace.io/owner-host"
+	LabelOwnerPID     = "podtrace.io/owner-pid"
+	LabelOwnerBootID  = "podtrace.io/owner-boot-id"
+	LabelOwnerPIDNS   = "podtrace.io/owner-pid-ns"
+	LabelOwnerMachine = "podtrace.io/owner-machine"
+	LabelCreatedAt    = "podtrace.io/created-at"
+	ManagedByValue    = "podtrace-cli"
+	ComponentValue    = "cli-spawn"
 
 	EnvNodeLocalSentinel = "PODTRACE_NODE_LOCAL"
 
@@ -241,6 +242,9 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 	if pidNS := MachinePIDNamespace(); pidNS != "" {
 		labels[LabelOwnerPIDNS] = sanitizeLabelValue(pidNS)
 	}
+	if machineID := MachineID(); machineID != "" {
+		labels[LabelOwnerMachine] = sanitizeLabelValue(machineID)
+	}
 
 	spec := corev1.PodSpec{
 		RestartPolicy:      corev1.RestartPolicyNever,
@@ -254,6 +258,10 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 	}
 	if opts.ActiveDeadlineSeconds > 0 {
 		spec.ActiveDeadlineSeconds = &opts.ActiveDeadlineSeconds
+	}
+	if opts.ServiceAccountName == "" {
+		automount := false
+		spec.AutomountServiceAccountToken = &automount
 	}
 
 	return &corev1.Pod{

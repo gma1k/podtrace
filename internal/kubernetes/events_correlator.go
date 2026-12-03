@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -34,6 +35,7 @@ type EventsCorrelator struct {
 	clientset kubernetes.Interface
 	podName   string
 	namespace string
+	podUID    types.UID
 	events    []*K8sEvent
 	mu        sync.RWMutex
 
@@ -54,6 +56,14 @@ func NewEventsCorrelator(clientset kubernetes.Interface, podName, namespace stri
 		seen:      map[types.UID]string{},
 		stopCh:    make(chan struct{}),
 	}
+}
+
+// ForPodUID narrows the correlator to one incarnation of the pod, so the
+// Events of an earlier pod with the same name, such as a StatefulSet
+// ordinal before it was recreated, stay out of the report.
+func (ec *EventsCorrelator) ForPodUID(uid types.UID) *EventsCorrelator {
+	ec.podUID = uid
+	return ec
 }
 
 func IsPermissionError(err error) bool {
@@ -77,9 +87,34 @@ func (ec *EventsCorrelator) Start(ctx context.Context) error {
 
 func (ec *EventsCorrelator) watch(ctx context.Context, resourceVersion string) (watch.Interface, error) {
 	return ec.clientset.CoreV1().Events(ec.namespace).Watch(ctx, metav1.ListOptions{
-		FieldSelector:   "involvedObject.name=" + ec.podName,
+		FieldSelector:   ec.fieldSelector(),
 		ResourceVersion: resourceVersion,
 	})
+}
+
+// fieldSelector matches Events about this pod only: by name alone, a
+// Service, PVC or Job with the pod's name would be correlated too.
+func (ec *EventsCorrelator) fieldSelector() string {
+	selectors := []fields.Selector{
+		fields.OneTermEqualSelector("involvedObject.kind", "Pod"),
+		fields.OneTermEqualSelector("involvedObject.name", ec.podName),
+	}
+	if ec.podUID != "" {
+		selectors = append(selectors, fields.OneTermEqualSelector("involvedObject.uid", string(ec.podUID)))
+	}
+	return fields.AndSelectors(selectors...).String()
+}
+
+// isAboutThisPod repeats the field selector's test, for API servers and
+// fakes that do not apply it.
+func (ec *EventsCorrelator) isAboutThisPod(ref corev1.ObjectReference) bool {
+	if ref.Name != ec.podName || ref.Kind != "Pod" {
+		return false
+	}
+	if ref.Namespace != "" && ec.namespace != "" && ref.Namespace != ec.namespace {
+		return false
+	}
+	return ec.podUID == "" || ref.UID == "" || ref.UID == ec.podUID
 }
 
 func (ec *EventsCorrelator) setWatcher(w watch.Interface) {
@@ -178,7 +213,7 @@ func (ec *EventsCorrelator) rewatch(ctx context.Context) bool {
 }
 
 func (ec *EventsCorrelator) addEvent(event *corev1.Event) {
-	if event.InvolvedObject.Name != ec.podName {
+	if !ec.isAboutThisPod(event.InvolvedObject) {
 		return
 	}
 
@@ -186,7 +221,7 @@ func (ec *EventsCorrelator) addEvent(event *corev1.Event) {
 	defer ec.mu.Unlock()
 
 	if event.UID != "" {
-		if ec.seen[event.UID] == event.ResourceVersion {
+		if rv, ok := ec.seen[event.UID]; ok && rv == event.ResourceVersion {
 			return
 		}
 		if len(ec.seen) >= maxSeenEvents {

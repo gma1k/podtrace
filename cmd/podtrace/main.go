@@ -436,9 +436,9 @@ func runPodtrace(cmd *cobra.Command, args []string) error {
 	defer signal.Stop(sigChan)
 	go watchSignals(sigChan, cancel, hardCancel, handlerDone, os.Stderr)
 
-	resolver, err := resolverFactory()
+	resolver, err := podResolverForRun()
 	if err != nil {
-		return fmt.Errorf("failed to create pod resolver: %w", err)
+		return err
 	}
 
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, config.DefaultPodResolveTimeout)

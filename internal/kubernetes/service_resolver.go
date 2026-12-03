@@ -139,6 +139,7 @@ func (sr *ServiceResolver) fetchServiceByEndpoint(ctx context.Context, ip string
 
 func (sr *ServiceResolver) listEndpoints(ctx context.Context) (map[string]ServiceInfo, error) {
 	out := map[string]ServiceInfo{}
+	headless := map[string]bool{}
 	opts := metav1.ListOptions{Limit: endpointsPageSize}
 	for {
 		page, err := sr.clientset.CoreV1().Endpoints(metav1.NamespaceAll).List(ctx, opts)
@@ -146,14 +147,17 @@ func (sr *ServiceResolver) listEndpoints(ctx context.Context) (map[string]Servic
 			return nil, err
 		}
 		for _, endpoint := range page.Items {
+			endpointHeadless := isHeadlessService(endpoint.Labels)
 			for _, subset := range endpoint.Subsets {
 				for _, addr := range subset.Addresses {
 					for _, epPort := range subset.Ports {
 						key := endpointKey(addr.IP, int(epPort.Port))
-						if _, seen := out[key]; seen {
+						info := ServiceInfo{Name: endpoint.Name, Namespace: endpoint.Namespace, Port: int(epPort.Port)}
+						if current, seen := out[key]; seen && !preferService(info, endpointHeadless, current, headless[key]) {
 							continue
 						}
-						out[key] = ServiceInfo{Name: endpoint.Name, Namespace: endpoint.Namespace, Port: int(epPort.Port)}
+						out[key] = info
+						headless[key] = endpointHeadless
 					}
 				}
 			}

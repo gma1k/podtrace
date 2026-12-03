@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	pkgkube "github.com/gma1k/podtrace/internal/kubernetes"
@@ -26,6 +27,7 @@ type ContainerRef struct {
 type PodRef struct {
 	Namespace     string
 	Name          string
+	UID           types.UID
 	PodIP         string
 	ContainerID   string
 	ContainerName string
@@ -91,7 +93,7 @@ func ResolveTargetNodes(ctx context.Context, clientset kubernetes.Interface, sel
 	seen := map[string]struct{}{}
 
 	add := func(pod *corev1.Pod) {
-		ref := PodRef{Namespace: pod.Namespace, Name: pod.Name, PodIP: pod.Status.PodIP}
+		ref := PodRef{Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID, PodIP: pod.Status.PodIP}
 		if _, dup := seen[ref.String()]; dup {
 			return
 		}

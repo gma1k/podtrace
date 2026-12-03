@@ -95,11 +95,16 @@ func reapStaleWithLiveness(
 
 	localBootID := MachineBootID()
 	localPIDNS := MachinePIDNamespace()
+	localMachineID := MachineID()
 	reaped := 0
 	for i := range list.Items {
 		p := &list.Items[i]
 
 		expired := podOlderThan(p.Labels[LabelCreatedAt], reapAgeBound(p.Spec.ActiveDeadlineSeconds))
+
+		if !expired && !spawnedByThisMachine(p.Labels, localMachineID, localBootID) {
+			continue
+		}
 
 		if !expired && localBootID != "" {
 			if podBootID := p.Labels[LabelOwnerBootID]; podBootID != "" && podBootID != sanitizeLabelValue(localBootID) {
@@ -140,6 +145,17 @@ func reapStaleWithLiveness(
 		}
 	}
 	return reaped, nil
+}
+
+// spawnedByThisMachine reports whether a pod's owner labels prove this
+// workstation spawned it, which is what makes a local kill(pid, 0) verdict
+// about its owner mean anything.
+func spawnedByThisMachine(labels map[string]string, machineID, bootID string) bool {
+	if podMachine := labels[LabelOwnerMachine]; podMachine != "" {
+		return machineID != "" && podMachine == sanitizeLabelValue(machineID)
+	}
+	podBoot := labels[LabelOwnerBootID]
+	return podBoot != "" && bootID != "" && podBoot == sanitizeLabelValue(bootID)
 }
 
 // reapAgeBound returns the age past which a spawn pod is reaped

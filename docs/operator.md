@@ -108,7 +108,22 @@ specifics, and webhook TLS setup.
 Operator and agent both expose Prometheus metrics:
 
 - **Operator** — `/metrics` on port 8080 in the operator pod. Standard
-  controller-runtime metrics (workqueue depth, reconcile latency, error rate).
+  controller-runtime metrics (workqueue depth, reconcile latency, error rate),
+  plus `podtrace_operator_caches_synced` and
+  `podtrace_operator_undecodable_objects{kind}`.
+
+  A controller waits for its watches to sync for as long as it takes, so the
+  operator never exits or crash-loops over an object it cannot read. A stored
+  podtrace.io object the operator cannot decode (written before its CRD
+  validated the field) holds the controllers back until it is fixed, because
+  they start only once the operator's shared cache has synced; the webhook,
+  the health probes and the metrics keep serving meanwhile. Two minutes after
+  start, and every two minutes while that lasts, the operator logs each such
+  object by kind, namespace and name, and `podtrace_operator_caches_synced`
+  reads `0`; alert on `== 0` for 10m. Fix the object with `kubectl edit` or
+  delete it, and the waiting controllers start on their own, without a
+  restart. A watch that cannot sync for another reason, such as missing RBAC
+  or a missing CRD, is reported the same way and also recovers once fixed.
 - **Agent** — `/metrics` on port 9090 in each agent pod. Per-CR event
   counters, dropped-event counters, active-cgroup gauge, reconcile counter,
   and `podtrace_agent_backend_degraded{reason=...}` — set to `1` if the

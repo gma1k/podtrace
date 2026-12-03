@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -147,6 +148,8 @@ func Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("register session-child reaper: %w", err)
 	}
 
+	startCacheSyncWatchdog(ctx, mgr)
+
 	return mgr.Start(ctx)
 }
 
@@ -164,6 +167,7 @@ func managerOptions(opts Options, scheme *runtime.Scheme, correlations http.Hand
 		LeaderElection:          opts.LeaderElection,
 		LeaderElectionID:        leaderElectionID(opts),
 		LeaderElectionNamespace: opts.LeaderElectionNamespace,
+		Controller:              config.Controller{CacheSyncTimeout: cacheSyncWait},
 	}
 	if opts.GracefulShutdownTimeout > 0 {
 		managerOpts.GracefulShutdownTimeout = &opts.GracefulShutdownTimeout

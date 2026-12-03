@@ -157,22 +157,6 @@ func TestMigrateStorageRefusesAnUnusableKubeconfig(t *testing.T) {
 	}
 }
 
-func TestEndpointCredentialDetectionEdgeCases(t *testing.T) {
-	cases := map[string]bool{
-		"":                          false,
-		"   ":                       false,
-		"http://[::1":               false,
-		"http://u:p@[::1":           true,
-		"otel.example:4318":         false,
-		"https://otel.example:4318": false,
-	}
-	for endpoint, want := range cases {
-		if got := endpointHasCredentials(endpoint); got != want {
-			t.Errorf("endpointHasCredentials(%q) = %v, want %v", endpoint, got, want)
-		}
-	}
-}
-
 type sharedClusterResolver struct{ cs *fake.Clientset }
 
 func (r sharedClusterResolver) ResolvePod(context.Context, string, string, string) (*pkgkube.PodInfo, error) {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gma1k/podtrace/internal/ebpf"
 	"github.com/gma1k/podtrace/internal/kubernetes"
+	"github.com/gma1k/podtrace/internal/kubernetes/nodespawn"
 	"github.com/gma1k/podtrace/internal/status"
 )
 
@@ -19,6 +20,7 @@ func TestMain(m *testing.M) {
 	tracerFactory = func() (ebpf.TracerInterface, error) {
 		return nil, fmt.Errorf("test: tracerFactory not stubbed")
 	}
+	nodespawn.MachineID = func() string { return "0123456789abcdef0123456789abcdef" }
 	realStatusClusterFactory = statusClusterFactory
 	statusClusterFactory = func(statusOptions) (status.Cluster, error) {
 		return nil, fmt.Errorf("test: statusClusterFactory not stubbed (refusing to contact a live cluster)")
