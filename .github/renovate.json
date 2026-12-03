@@ -255,6 +255,13 @@
       "allowedVersions": "<7"
     },
     {
+      "description": "Ignore client-go's pre-2019 v1-v11 tags. Renovate reads v11.0.0+incompatible as newer than v0.x, but it is the old scheme; real releases follow k8s as v0.N.x.",
+      "matchDepNames": [
+        "k8s.io/client-go"
+      ],
+      "allowedVersions": "<1.0.0"
+    },
+    {
       "description": "Group GitHub Actions updates, and hold each new release for 7 days. SHA pins stop a retagged release from running here; the cooldown stops Renovate from proposing a freshly published malicious one (the tj-actions/changed-files compromise lasted three days)",
       "matchManagers": [
         "github-actions"
