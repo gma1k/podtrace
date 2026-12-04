@@ -444,6 +444,16 @@ type EgressProxySpec struct {
 	// +kubebuilder:validation:MaxLength=4096
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9.,:/*_\[\] -]*$`
 	NoProxy string `json:"noProxy,omitempty"`
+
+	// ResolveTargetsAtProxy lets a proxied request through when its target's
+	// name does not resolve inside the cluster, for clusters where only the
+	// proxy resolves external names. The egress guard checks a proxied
+	// target by resolving it locally; a name it cannot resolve is refused by
+	// default, because the address the proxy would reach cannot be checked.
+	// With this on, the proxy's own ACL must refuse link-local, cloud
+	// metadata and, where tenants must not reach them, private addresses.
+	// +optional
+	ResolveTargetsAtProxy bool `json:"resolveTargetsAtProxy,omitempty"`
 }
 
 // RedactionRule is a single user-supplied redaction pattern.

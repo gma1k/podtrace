@@ -119,6 +119,16 @@ process per node. The agent merges:
 Result: overlapping CRs share kernel resources, do not double-trace, and
 each independently reports `totalEvents` on its own `nodeStatus`.
 
+Each CR's exporter queues spans between capture and delivery. The agent
+shares one budget of 32768 queued spans across every exporter on the node:
+each may hold up to 2048 (the OpenTelemetry SDK's queue), and once more than
+16 exporters share the node, each holds an equal part, never less than 64. A
+collector that stops answering fills only its own CR's part. Spans that do
+not fit are counted in `podtrace_agent_spans_batched_total` and never in
+`spans_delivered_total`, as with an SDK queue overflow. On a shared cluster,
+a `count/podtraces.podtrace.io` ResourceQuota bounds how many PodTraces each
+namespace can create.
+
 ## Creating a PodTrace with the CLI (`podtrace watch`)
 
 `podtrace watch` is a convenience front-end that authors a `PodTrace` for you

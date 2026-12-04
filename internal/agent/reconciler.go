@@ -66,6 +66,8 @@ type AgentReconciler struct {
 	exporterCacheMu sync.Mutex
 	exporterCache   map[CRKey]cachedExporter
 	pendingClose    []tracer.Exporter
+
+	cgroupScan *podCgroupScan
 }
 
 const exporterCloseTimeout = 15 * time.Second
@@ -86,15 +88,16 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.ExporterBuilder == nil {
 		metrics := r.Metrics
 		pushers := newMetricPusherPool(r.WorkloadMetrics, r.NodeName)
+		queues := newSpanQueueBudget(nodeSpanQueueBudget)
 		r.ExporterBuilder = func(b *BundlePayload, key CRKey) (tracer.Exporter, error) {
-			return BuildExporter(b, key, withMetrics(metrics), withMetricPushers(pushers), withDeliveryHealth(r.Delivery))
+			return BuildExporter(b, key, withMetrics(metrics), withMetricPushers(pushers), withDeliveryHealth(r.Delivery), withSpanQueueBudget(queues))
 		}
 	}
 	if r.CgroupResolver == nil {
-		r.CgroupResolver = resolveCgroupIDs
+		r.CgroupResolver = r.resolveScannedCgroupIDs
 	}
 	if r.PodAttributor == nil {
-		r.PodAttributor = scanPodCgroups
+		r.PodAttributor = r.scannedPodCgroups
 	}
 	r.exporterCache = map[CRKey]cachedExporter{}
 
@@ -139,6 +142,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if r.Metrics != nil {
 		r.Metrics.ReconcileTotal.Inc()
 	}
+	r.cgroupScan = newPodCgroupScan()
+	defer func() { r.cgroupScan = nil }()
 
 	var ptList podtracev1alpha1.PodTraceList
 	if err := r.List(ctx, &ptList); err != nil {
@@ -408,13 +413,34 @@ func (r *AgentReconciler) reapStaleExporters(active map[CRKey]struct{}) {
 	}
 }
 
+// currentCgroupScan is the reconcile's scan, or a fresh one outside a
+// reconcile.
+func (r *AgentReconciler) currentCgroupScan() *podCgroupScan {
+	if r.cgroupScan != nil {
+		return r.cgroupScan
+	}
+	return newPodCgroupScan()
+}
+
+// resolveScannedCgroupIDs is the default CgroupResolver: resolveCgroupIDs
+// over the reconcile's scan, so a pod selected by many PodTraces is scanned
+// once.
+func (r *AgentReconciler) resolveScannedCgroupIDs(pods []*corev1.Pod, containerName string) (map[uint64]struct{}, error) {
+	return r.currentCgroupScan().resolve(pods, containerName)
+}
+
+// scannedPodCgroups is the default PodAttributor, over the same scan.
+func (r *AgentReconciler) scannedPodCgroups(pods []*corev1.Pod) []PodCgroupEntry {
+	return r.currentCgroupScan().entries(pods)
+}
+
 // resolveCgroupIDs maps each matched pod's cgroup path to its inode
-// number — the value the kernel stamps on every event. A non-empty
-// containerName keeps only that container's cgroup: the pod-level cgroup is
-// left out too, since the router admits an event whose cgroup's parent is in
-// the set and every container is a child of the pod cgroup.
+// number — the value the kernel stamps on every event.
 func resolveCgroupIDs(pods []*corev1.Pod, containerName string) (map[uint64]struct{}, error) {
-	entries := scanPodCgroups(pods)
+	return cgroupIDsOf(scanPodCgroups(pods), pods, containerName)
+}
+
+func cgroupIDsOf(entries []PodCgroupEntry, pods []*corev1.Pod, containerName string) (map[uint64]struct{}, error) {
 	out := make(map[uint64]struct{}, len(entries))
 	for _, e := range entries {
 		if containerName != "" && e.ContainerName != containerName {
@@ -434,47 +460,85 @@ func resolveCgroupIDs(pods []*corev1.Pod, containerName string) (map[uint64]stru
 // scanPodCgroups walks the kubepods hierarchy once and emits one
 // PodCgroupEntry per (cgroup inode, pod, container) tuple.
 func scanPodCgroups(pods []*corev1.Pod) []PodCgroupEntry {
-	root := discoverKubepodsRoot()
-	if root == "" {
+	return newPodCgroupScan().entries(pods)
+}
+
+// podCgroupScan remembers what one reconcile found under each pod's cgroup.
+// Reading a container's cgroup.procs costs a /proc read per process, and
+// every PodTrace that selects a pod would otherwise read it again: many
+// PodTraces on one busy pod slowed every other tenant's rule rebuild.
+type podCgroupScan struct {
+	root      string
+	rootFound bool
+	byPod     map[*corev1.Pod][]PodCgroupEntry
+}
+
+func newPodCgroupScan() *podCgroupScan {
+	return &podCgroupScan{byPod: map[*corev1.Pod][]PodCgroupEntry{}}
+}
+
+// entries returns the cgroups of pods, scanning each pod at most once.
+func (c *podCgroupScan) entries(pods []*corev1.Pod) []PodCgroupEntry {
+	if !c.rootFound {
+		c.root, c.rootFound = discoverKubepodsRoot(), true
+	}
+	if c.root == "" {
 		return nil
 	}
 	out := make([]PodCgroupEntry, 0, len(pods))
 	for _, p := range pods {
-		path := cgroupPathForPod(p, root)
-		if path == "" {
+		found, ok := c.byPod[p]
+		if !ok {
+			found = scanOnePodCgroups(p, c.root)
+			c.byPod[p] = found
+		}
+		out = append(out, found...)
+	}
+	return out
+}
+
+// resolve is CgroupResolver over the scan.
+func (c *podCgroupScan) resolve(pods []*corev1.Pod, containerName string) (map[uint64]struct{}, error) {
+	return cgroupIDsOf(c.entries(pods), pods, containerName)
+}
+
+// scanOnePodCgroups emits the pod cgroup and each of its container cgroups.
+func scanOnePodCgroups(p *corev1.Pod, root string) []PodCgroupEntry {
+	path := cgroupPathForPod(p, root)
+	if path == "" {
+		return nil
+	}
+	var out []PodCgroupEntry
+	if id, err := cgroupIDFromPath(path); err == nil {
+		out = append(out, PodCgroupEntry{
+			CgroupID:   id,
+			CgroupPath: path,
+			Pod:        p,
+		})
+	}
+	dirEntries, err := os.ReadDir(path)
+	if err != nil {
+		return out
+	}
+	statuses := containerStatusIndex(p)
+	for _, e := range dirEntries {
+		if !e.IsDir() {
 			continue
 		}
-		if id, err := cgroupIDFromPath(path); err == nil {
-			out = append(out, PodCgroupEntry{
-				CgroupID:   id,
-				CgroupPath: path,
-				Pod:        p,
-			})
-		}
-		dirEntries, err := os.ReadDir(path)
+		child := filepath.Join(path, e.Name())
+		id, err := cgroupIDFromPath(child)
 		if err != nil {
 			continue
 		}
-		statuses := containerStatusIndex(p)
-		for _, e := range dirEntries {
-			if !e.IsDir() {
-				continue
-			}
-			child := filepath.Join(path, e.Name())
-			id, err := cgroupIDFromPath(child)
-			if err != nil {
-				continue
-			}
-			containerName, containerID := identifyContainerCgroup(e.Name(), statuses)
-			out = append(out, PodCgroupEntry{
-				CgroupID:      id,
-				CgroupPath:    child,
-				Pod:           p,
-				ContainerName: containerName,
-				ContainerID:   containerID,
-				ContainerPID:  mainPIDFromCgroupProcs(child),
-			})
-		}
+		containerName, containerID := identifyContainerCgroup(e.Name(), statuses)
+		out = append(out, PodCgroupEntry{
+			CgroupID:      id,
+			CgroupPath:    child,
+			Pod:           p,
+			ContainerName: containerName,
+			ContainerID:   containerID,
+			ContainerPID:  mainPIDFromCgroupProcs(child),
+		})
 	}
 	return out
 }

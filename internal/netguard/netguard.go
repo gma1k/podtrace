@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,8 +32,8 @@ func IsBlockedIP(ip net.IP) bool {
 	if !config.ExporterBlockPrivateRanges() {
 		return false
 	}
-	if v4 := blocklist.EmbeddedIPv4(ip); v4 != nil {
-		ip = v4
+	if v4s := blocklist.EmbeddedIPv4s(ip); len(v4s) > 0 {
+		return slices.ContainsFunc(v4s, net.IP.IsPrivate)
 	}
 	return ip.IsPrivate()
 }
@@ -121,6 +122,7 @@ func proxyDialAddress(raw string) string {
 // dialGuarded dials with the SSRF guard, relaxing only the private-range
 // check for the configured egress proxy.
 func dialGuarded(ctx context.Context, network, addr string) (net.Conn, error) {
+	nat64.await(ctx)
 	control := controlBlockSSRF
 	if isEgressProxyAddress(addr) {
 		control = controlBlockAlways
@@ -158,7 +160,7 @@ func EgressProxy(req *http.Request) (*url.URL, error) {
 // dial guard. Behind a proxy the dialer only ever sees the proxy's
 // address, so the target host is checked here instead: a literal IP
 // directly, a name by resolving it locally and refusing if any address is
-// blocked.
+// blocked or the name cannot be resolved (see unverifiedTarget).
 //
 // A direct request whose target is the proxy's own address is checked the
 // same way: the dialer relaxes the private-range check for that address so
@@ -184,6 +186,7 @@ func guardedProxy(req *http.Request) (*url.URL, error) {
 }
 
 func checkTarget(ctx context.Context, host, what string) error {
+	nat64.await(ctx)
 	if ip := net.ParseIP(host); ip != nil {
 		if IsBlockedIP(ip) {
 			return fmt.Errorf("netguard: refusing %s to blocked address %q: %w", what, host, ErrBlocked)
@@ -192,7 +195,7 @@ func checkTarget(ctx context.Context, host, what string) error {
 	}
 	addrs, err := lookupIPAddr(ctx, host)
 	if err != nil {
-		return nil
+		return unverifiedTarget(what, host, err)
 	}
 	for _, a := range addrs {
 		if IsBlockedIP(a.IP) {
@@ -200,6 +203,22 @@ func checkTarget(ctx context.Context, host, what string) error {
 		}
 	}
 	return nil
+}
+
+// unverifiedTarget decides a target whose name did not resolve here. The
+// proxy resolves it on its own, so the address it would reach cannot be
+// checked: the request is refused unless the operator declared that the
+// proxy resolves names this cluster cannot (spec.egress.proxy
+// .resolveTargetsAtProxy), which leaves the proxy's own ACL as the control.
+func unverifiedTarget(what, host string, err error) error {
+	if config.EgressProxyResolvesTargets() {
+		return nil
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return fmt.Errorf("netguard: %q does not resolve here (spec.egress.proxy.resolveTargetsAtProxy lets the proxy resolve it); refusing the %s, whose address cannot be checked: %w", host, what, ErrBlocked)
+	}
+	return fmt.Errorf("netguard: refusing %s to %q: looking up the name to check it failed: %w", what, host, err)
 }
 
 // HardenedTransport returns a clone of http.DefaultTransport whose dialer

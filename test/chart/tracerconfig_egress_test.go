@@ -20,13 +20,15 @@ func TestEgressValuesReachTheTracerConfig(t *testing.T) {
 		"tracerConfig.egress.proxy.httpProxy=http://proxy.corp:3128",
 		"tracerConfig.egress.proxy.httpsProxy=http://proxy.corp:3129",
 		`tracerConfig.egress.proxy.noProxy=.svc\,10.0.0.0/8`,
+		"tracerConfig.egress.proxy.resolveTargetsAtProxy=true",
 	)
 	want := &podtracev1alpha1.EgressSpec{
 		BlockPrivateRanges: true,
 		Proxy: &podtracev1alpha1.EgressProxySpec{
-			HTTPProxy:  "http://proxy.corp:3128",
-			HTTPSProxy: "http://proxy.corp:3129",
-			NoProxy:    ".svc,10.0.0.0/8",
+			HTTPProxy:             "http://proxy.corp:3128",
+			HTTPSProxy:            "http://proxy.corp:3129",
+			NoProxy:               ".svc,10.0.0.0/8",
+			ResolveTargetsAtProxy: true,
 		},
 	}
 	if !reflect.DeepEqual(tc.Spec.Egress, want) {

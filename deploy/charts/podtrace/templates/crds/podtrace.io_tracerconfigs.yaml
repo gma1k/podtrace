@@ -1482,6 +1482,16 @@ spec:
                         maxLength: 4096
                         pattern: ^[A-Za-z0-9.,:/*_\[\] -]*$
                         type: string
+                      resolveTargetsAtProxy:
+                        description: |-
+                          ResolveTargetsAtProxy lets a proxied request through when its target's
+                          name does not resolve inside the cluster, for clusters where only the
+                          proxy resolves external names. The egress guard checks a proxied
+                          target by resolving it locally; a name it cannot resolve is refused by
+                          default, because the address the proxy would reach cannot be checked.
+                          With this on, the proxy's own ACL must refuse link-local, cloud
+                          metadata and, where tenants must not reach them, private addresses.
+                        type: boolean
                     type: object
                     x-kubernetes-validations:
                     - message: set httpProxy, httpsProxy or both

@@ -15,6 +15,8 @@ const (
 	otelErrorInterval = time.Minute
 
 	otelErrorKeys = 256
+
+	maxOTelErrorBytes = 512
 )
 
 // otelErrorHandler logs the errors the OpenTelemetry SDK reports outside a
@@ -25,7 +27,10 @@ const (
 // redacted the way delivery failures are, and each message is logged at
 // most once per interval. Info, not Warn: Warn raises alerts, and the
 // failing delivery is already reported on the PodTrace status and by the
-// exporter's own warning.
+// exporter's own warning. The text is cut to maxOTelErrorBytes before it is
+// remembered or logged: an OTLP partial-success message is whatever the
+// endpoint answered, up to the response size limit, and each distinct one
+// would otherwise be held as a key and written out whole.
 type otelErrorHandler struct {
 	mu   sync.Mutex
 	last map[string]time.Time
@@ -41,7 +46,7 @@ func (h *otelErrorHandler) Handle(err error) {
 	if err == nil {
 		return
 	}
-	text := sanitize.WithholdResponseBody(alerting.RedactURLsInText(err.Error()))
+	text := sanitize.ExportErrorText(err.Error(), alerting.RedactURLsInText, maxOTelErrorBytes)
 	now := h.now()
 
 	h.mu.Lock()

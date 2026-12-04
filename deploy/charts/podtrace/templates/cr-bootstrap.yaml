@@ -236,6 +236,9 @@ data:
           {{- with $proxy.noProxy }}
           noProxy: {{ . | quote }}
           {{- end }}
+          {{- if $proxy.resolveTargetsAtProxy }}
+          resolveTargetsAtProxy: true
+          {{- end }}
         {{- end }}
       {{- end }}
   {{- end }}

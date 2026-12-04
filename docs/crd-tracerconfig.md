@@ -164,7 +164,10 @@ spec:
   podtrace's exporter, alerting and report-sink clients use the proxy, never
   Kubernetes API traffic, so `noProxy` does not need to list the API server.
   The proxy may sit on a private address even with `blockPrivateRanges` on;
-  the targets reached through it are still checked.
+  the targets reached through it are still checked, by resolving their names
+  in the cluster. A name the cluster cannot resolve is refused; set
+  `proxy.resolveTargetsAtProxy: true` when only the proxy resolves external
+  names, and have the proxy's ACL refuse metadata and private addresses.
   The URLs are rendered into pod specs, so admission refuses one carrying
   credentials. See [configuration.md](configuration.md#egress-guard).
 

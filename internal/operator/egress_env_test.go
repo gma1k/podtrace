@@ -19,17 +19,19 @@ func egressTracerConfig(egress *podtracev1alpha1.EgressSpec) *podtracev1alpha1.T
 var fullEgress = &podtracev1alpha1.EgressSpec{
 	BlockPrivateRanges: true,
 	Proxy: &podtracev1alpha1.EgressProxySpec{
-		HTTPProxy:  "http://proxy.corp:3128",
-		HTTPSProxy: "http://proxy.corp:3128",
-		NoProxy:    ".svc,.cluster.local,10.0.0.0/8",
+		HTTPProxy:             "http://proxy.corp:3128",
+		HTTPSProxy:            "http://proxy.corp:3128",
+		NoProxy:               ".svc,.cluster.local,10.0.0.0/8",
+		ResolveTargetsAtProxy: true,
 	},
 }
 
 var fullEgressEnv = map[string]string{
-	"PODTRACE_EXPORTER_BLOCK_PRIVATE": "true",
-	"PODTRACE_EGRESS_HTTP_PROXY":      "http://proxy.corp:3128",
-	"PODTRACE_EGRESS_HTTPS_PROXY":     "http://proxy.corp:3128",
-	"PODTRACE_EGRESS_NO_PROXY":        ".svc,.cluster.local,10.0.0.0/8",
+	"PODTRACE_EXPORTER_BLOCK_PRIVATE":        "true",
+	"PODTRACE_EGRESS_HTTP_PROXY":             "http://proxy.corp:3128",
+	"PODTRACE_EGRESS_HTTPS_PROXY":            "http://proxy.corp:3128",
+	"PODTRACE_EGRESS_NO_PROXY":               ".svc,.cluster.local,10.0.0.0/8",
+	"PODTRACE_EGRESS_PROXY_RESOLVES_TARGETS": "true",
 }
 
 func assertEgressEnv(t *testing.T, where string, env []corev1.EnvVar) {

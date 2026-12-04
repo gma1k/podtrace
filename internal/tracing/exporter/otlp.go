@@ -3,7 +3,6 @@ package exporter
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -47,15 +46,9 @@ func normalizeOTLPHTTPEndpoint(endpoint string) (endpointURL string, useInsecure
 	if raw == "" {
 		raw = config.DefaultOTLPEndpoint
 	}
-	u, err := url.Parse(raw)
+	u, err := parseEndpointURL(raw)
 	if err != nil {
 		return "", false, fmt.Errorf("parse OTLP endpoint: %w", err)
-	}
-	if u.Scheme == "" || u.Host == "" {
-		u, err = url.Parse("http://" + raw)
-		if err != nil {
-			return "", false, fmt.Errorf("parse OTLP endpoint: %w", err)
-		}
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return "", false, fmt.Errorf("otlp endpoint scheme must be http or https")

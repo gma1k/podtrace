@@ -29,6 +29,9 @@ func egressEnv(tc *podtracev1alpha1.TracerConfig) []corev1.EnvVar {
 				env = append(env, corev1.EnvVar{Name: kv.name, Value: kv.value})
 			}
 		}
+		if p.ResolveTargetsAtProxy {
+			env = append(env, corev1.EnvVar{Name: config.EnvEgressProxyResolvesTargets, Value: "true"})
+		}
 	}
 	return env
 }

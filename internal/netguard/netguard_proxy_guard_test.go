@@ -76,15 +76,15 @@ func TestHardenedClient_ProxyStillUsedForAllowedTargets(t *testing.T) {
 	proxy, hits := newRecordingProxy(t)
 	withProxy(t, proxy.URL, map[string]string{"collector.example.test": "10.0.0.5"})
 
-	for _, target := range []string{"http://collector.example.test/v1/traces", "http://unresolvable.example.test/v1/traces", "http://203.0.113.10/v1/traces"} {
+	for _, target := range []string{"http://collector.example.test/v1/traces", "http://203.0.113.10/v1/traces"} {
 		resp, err := HardenedClient(5 * time.Second).Get(target)
 		if err != nil {
 			t.Fatalf("GET %s through proxy: %v", target, err)
 		}
 		_ = resp.Body.Close()
 	}
-	if hits.Load() != 3 {
-		t.Fatalf("proxy hits = %d, want 3", hits.Load())
+	if hits.Load() != 2 {
+		t.Fatalf("proxy hits = %d, want 2", hits.Load())
 	}
 }
 

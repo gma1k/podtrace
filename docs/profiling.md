@@ -249,6 +249,10 @@ inspect port, 9092:
 }
 ```
 
+Frame names longer than 4 KiB are cut and end in `...`, so even a full-depth
+stack stays well inside the 1 MiB line that merging folded output accepts.
+The JSON is written one workload at a time.
+
 The agent renders one profile at a time: a render copies the node's profile
 windows and symbolises every stack in them, so parallel renders would pile up
 memory and slow the sampler. A request that arrives while another is being
