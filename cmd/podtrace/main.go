@@ -38,6 +38,7 @@ import (
 	"github.com/gma1k/podtrace/internal/kubernetes/nodespawn"
 	"github.com/gma1k/podtrace/internal/logger"
 	"github.com/gma1k/podtrace/internal/metricsexporter"
+	"github.com/gma1k/podtrace/internal/netguard"
 	"github.com/gma1k/podtrace/internal/profiling"
 	"github.com/gma1k/podtrace/internal/system"
 	"github.com/gma1k/podtrace/internal/tracing"
@@ -196,7 +197,7 @@ func main() {
 		if logLevel != "" {
 			logger.SetLevel(logLevel)
 		}
-		logger.InstallOTelErrorHandler()
+		installEgressHooks()
 		awaitSpawnAttach(os.Stdin)
 	}
 
@@ -205,6 +206,14 @@ func main() {
 	if err != nil {
 		exitFunc(exitCode(err))
 	}
+}
+
+// installEgressHooks prepares what every command's outbound connections rely
+// on: OpenTelemetry SDK errors go through the redacting logger, and the
+// egress guard learns this network's NAT64 prefixes.
+func installEgressHooks() {
+	logger.InstallOTelErrorHandler()
+	netguard.StartNAT64Discovery(context.Background(), logger.NAT64PrefixesChanged)
 }
 
 // exitCode maps a command error to the process exit status: a spawn pod's

@@ -54,5 +54,11 @@ func TestSetupWithManager_DefaultExporterBuilderInvokable(t *testing.T) {
 		t.Fatal("defaulted ExporterBuilder returned a nil exporter")
 		return
 	}
+	if sdk, ok := exp.(*sdkEventExporter); !ok || sdk.queue == nil {
+		t.Errorf("defaulted ExporterBuilder built %T without a share of the node span budget", exp)
+	}
+	if r.CgroupResolver == nil || r.PodAttributor == nil {
+		t.Error("CgroupResolver and PodAttributor were not defaulted")
+	}
 	_ = exp.Close(context.Background())
 }

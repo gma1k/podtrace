@@ -706,6 +706,8 @@ const (
 	EnvEgressHTTPProxy  = "PODTRACE_EGRESS_HTTP_PROXY"
 	EnvEgressHTTPSProxy = "PODTRACE_EGRESS_HTTPS_PROXY"
 	EnvEgressNoProxy    = "PODTRACE_EGRESS_NO_PROXY"
+
+	EnvEgressProxyResolvesTargets = "PODTRACE_EGRESS_PROXY_RESOLVES_TARGETS"
 )
 
 // EgressProxy is the proxy configuration for exporter egress. Set reports
@@ -727,6 +729,15 @@ func EgressProxySettings() EgressProxy {
 		HTTPSProxy: strings.TrimSpace(os.Getenv(EnvEgressHTTPSProxy)),
 		NoProxy:    strings.TrimSpace(os.Getenv(EnvEgressNoProxy)),
 	}
+}
+
+// EgressProxyResolvesTargets reports whether a proxied exporter, alerting or
+// report-sink request may go through when its target's name does not resolve
+// locally. Off by default: the egress guard cannot check where such a name
+// leads, so only the proxy's own ACL would stand between it and metadata or
+// private addresses.
+func EgressProxyResolvesTargets() bool {
+	return getBoolEnvOrDefault(EnvEgressProxyResolvesTargets, false)
 }
 
 func MetricsEnablePprof() bool {

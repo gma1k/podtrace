@@ -41,6 +41,9 @@ type sdkEventExporter struct {
 	metrics    *Metrics
 	extractor  *extractor.HTTPExtractor
 	observed   *deliveryObservingExporter
+	queue      *spanQueueShare
+
+	sampleAll bool
 
 	shutdownBudget time.Duration
 
@@ -55,6 +58,7 @@ type sdkOptions struct {
 	metrics  *Metrics
 	pushers  *metricPusherPool
 	delivery *deliveryHealth
+	queues   *spanQueueBudget
 }
 
 func withMetrics(m *Metrics) sdkOption {
@@ -67,6 +71,12 @@ func withMetricPushers(p *metricPusherPool) sdkOption {
 
 func withDeliveryHealth(h *deliveryHealth) sdkOption {
 	return func(o *sdkOptions) { o.delivery = h }
+}
+
+// withSpanQueueBudget bounds the spans the exporter holds by its share of the
+// node-wide budget.
+func withSpanQueueBudget(b *spanQueueBudget) sdkOption {
+	return func(o *sdkOptions) { o.queues = b }
 }
 
 // newSDKEventExporter wires an SDK SpanExporter (the wire-format
@@ -84,7 +94,9 @@ func newSDKEventExporter(name string, cr CRKey, b *BundlePayload, spanExporter s
 	defer cancel()
 
 	sampler := sdktrace.AlwaysSample()
+	sampleAll := true
 	if b.Sample != nil && *b.Sample < 1 {
+		sampleAll = false
 		sampler = newKeyedRatioSampler(*b.Sample, b.SamplingKey)
 	}
 
@@ -103,22 +115,25 @@ func newSDKEventExporter(name string, cr CRKey, b *BundlePayload, spanExporter s
 		return nil, fmt.Errorf("build resource: %w", err)
 	}
 
+	queue := cfg.queues.join()
 	observed := &deliveryObservingExporter{
 		inner:    spanExporter,
 		cr:       cr,
 		name:     name,
 		metrics:  cfg.metrics,
 		delivery: cfg.delivery,
+		queue:    queue,
 		now:      time.Now,
 	}
 	cfg.delivery.register(cr, observed)
 
 	bsp := sdktrace.NewBatchSpanProcessor(observed,
+		sdktrace.WithMaxQueueSize(maxSpanQueuePerExporter),
 		sdktrace.WithMaxExportBatchSize(128),
 		sdktrace.WithBatchTimeout(2*time.Second),
 		sdktrace.WithExportTimeout(config.TracingExporterTimeout),
 	)
-	processor := &countingSpanProcessor{inner: bsp, cr: cr, metrics: cfg.metrics}
+	processor := &countingSpanProcessor{inner: bsp, cr: cr, metrics: cfg.metrics, queue: queue}
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithSpanProcessor(processor),
 		sdktrace.WithSampler(sampler),
@@ -138,6 +153,8 @@ func newSDKEventExporter(name string, cr CRKey, b *BundlePayload, spanExporter s
 		metrics:        cfg.metrics,
 		extractor:      extractor.NewHTTPExtractor(),
 		observed:       observed,
+		queue:          queue,
+		sampleAll:      sampleAll,
 		shutdownBudget: exporterShutdownBudget,
 		releaseMetrics: noopRelease,
 	}
@@ -188,8 +205,15 @@ func (e *sdkEventExporter) Export(ctx context.Context, batch []*events.Event) er
 	if len(batch) == 0 {
 		return nil
 	}
+	refused := 0
+	defer func() { e.metrics.ObserveSpanBatched(e.cr, refused) }()
 	for _, ev := range batch {
 		if ev == nil {
+			continue
+		}
+		if e.sampleAll && e.queue.full() {
+			refused++
+			e.appendThresholdAttributes(nil, ev)
 			continue
 		}
 		tr := e.providers.tracerFor(ev.K8s)
@@ -405,6 +429,7 @@ func (e *sdkEventExporter) Close(ctx context.Context) error {
 	if e.tp == nil {
 		return metricErr
 	}
+	defer e.queue.leave()
 	budget := e.shutdownBudget
 	if budget <= 0 {
 		budget = exporterShutdownBudget
@@ -444,6 +469,7 @@ type deliveryObservingExporter struct {
 	name     string
 	metrics  *Metrics
 	delivery *deliveryHealth
+	queue    *spanQueueShare
 	now      func() time.Time
 
 	mu        sync.Mutex
@@ -470,6 +496,7 @@ func (e *deliveryObservingExporter) abort() {
 }
 
 func (e *deliveryObservingExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	defer e.queue.release(len(spans))
 	if e.aborted.Load() {
 		e.metrics.ObserveExportDelivery(e.cr, len(spans), errExporterAborted)
 		return errExporterAborted
@@ -564,14 +591,20 @@ type countingSpanProcessor struct {
 	inner   sdktrace.SpanProcessor
 	cr      CRKey
 	metrics *Metrics
+	queue   *spanQueueShare
 }
 
 func (p *countingSpanProcessor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	p.inner.OnStart(parent, s)
 }
 
+// OnEnd hands a sampled span on only while the exporter's share of the
+// node-wide queue budget has room.
 func (p *countingSpanProcessor) OnEnd(s sdktrace.ReadOnlySpan) {
 	p.metrics.ObserveSpanBatched(p.cr, 1)
+	if s.SpanContext().IsSampled() && !p.queue.acquire() {
+		return
+	}
 	p.inner.OnEnd(s)
 }
 

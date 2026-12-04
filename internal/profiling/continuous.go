@@ -12,6 +12,7 @@ import (
 	"github.com/gma1k/podtrace/internal/ebpf/oncpu"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/safeconv"
+	"github.com/gma1k/podtrace/internal/sanitize"
 )
 
 // Continuous profiling here is not the pprof fetch Handler performs. Handler
@@ -33,6 +34,8 @@ const (
 	maxStacksPerWorkload = 4096
 
 	maxFrameLookups = 16384
+
+	maxFrameNameBytes = 4 << 10
 )
 
 // ProfileSource names where a profile's stacks came from.
@@ -431,6 +434,7 @@ func (f *frameNames) name(pid uint32, addr uint64) string {
 	if n == "" {
 		n = fmt.Sprintf("0x%x", addr)
 	}
+	n = sanitize.Truncate(n, maxFrameNameBytes)
 	f.memo[key] = n
 	return n
 }

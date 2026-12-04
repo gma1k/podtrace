@@ -174,22 +174,32 @@ func validateEndpointScheme(field, endpoint string) error {
 	if raw == "" {
 		return nil
 	}
-	u, err := url.Parse(raw)
+	u, err := parseEndpointURL(raw)
 	if err != nil {
 		return fmt.Errorf("%s: parse %q: %w", field, raw, err)
 	}
-	if u.Scheme == "" || u.Host == "" {
-		u, err = url.Parse("http://" + raw)
-		if err != nil {
-			return fmt.Errorf("%s: parse %q: %w", field, raw, err)
-		}
-	} else if u.Scheme != "http" && u.Scheme != "https" {
+	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("%s: endpoint scheme must be http or https, got %q", field, u.Scheme)
 	}
 	if blockedEndpointHost(u.Hostname()) {
 		return fmt.Errorf("%s: endpoint host %q is a blocked address (link-local/metadata)", field, u.Hostname())
 	}
 	return nil
+}
+
+// parseEndpointURL parses an endpoint, reading one without a scheme and host
+// as http://. A bare IP literal such as "10.0.0.1:4318" or "[fd00::1]:4318"
+// does not parse as a URL at all, so when no scheme was written that error
+// also falls back to http://; a malformed URL with a scheme stays an error.
+func parseEndpointURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil && strings.Contains(raw, "://") {
+		return nil, err
+	}
+	if err == nil && u.Scheme != "" && u.Host != "" {
+		return u, nil
+	}
+	return url.Parse("http://" + raw)
 }
 
 // blockedEndpointHost reports whether host is an address an exporter must

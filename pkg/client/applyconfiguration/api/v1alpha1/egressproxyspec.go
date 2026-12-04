@@ -32,6 +32,14 @@ type EgressProxySpecApplyConfiguration struct {
 	// NoProxy is a comma-separated list of hosts, domains, IP addresses and
 	// CIDRs reached directly.
 	NoProxy *string `json:"noProxy,omitempty"`
+	// ResolveTargetsAtProxy lets a proxied request through when its target's
+	// name does not resolve inside the cluster, for clusters where only the
+	// proxy resolves external names. The egress guard checks a proxied
+	// target by resolving it locally; a name it cannot resolve is refused by
+	// default, because the address the proxy would reach cannot be checked.
+	// With this on, the proxy's own ACL must refuse link-local, cloud
+	// metadata and, where tenants must not reach them, private addresses.
+	ResolveTargetsAtProxy *bool `json:"resolveTargetsAtProxy,omitempty"`
 }
 
 // EgressProxySpecApplyConfiguration constructs a declarative configuration of the EgressProxySpec type for use with
@@ -61,5 +69,13 @@ func (b *EgressProxySpecApplyConfiguration) WithHTTPSProxy(value string) *Egress
 // If called multiple times, the NoProxy field is set to the value of the last call.
 func (b *EgressProxySpecApplyConfiguration) WithNoProxy(value string) *EgressProxySpecApplyConfiguration {
 	b.NoProxy = &value
+	return b
+}
+
+// WithResolveTargetsAtProxy sets the ResolveTargetsAtProxy field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ResolveTargetsAtProxy field is set to the value of the last call.
+func (b *EgressProxySpecApplyConfiguration) WithResolveTargetsAtProxy(value bool) *EgressProxySpecApplyConfiguration {
+	b.ResolveTargetsAtProxy = &value
 	return b
 }

@@ -306,10 +306,21 @@ Trace, event and metric exporters and the object-store report uploader
 connect through a guard that refuses link-local and cloud-metadata addresses
 (169.254.0.0/16, fe80::/10, `fd00:ec2::254`, `fd20:ce::254`,
 `fd00:c1::a9fe:a9fe`, `100.100.100.200`,
-`168.63.129.16`, and those addresses reached through NAT64 `64:ff9b::/96` or
-IPv4-mapped forms), the unspecified address and multicast, and refuses
-redirects. Private and loopback
-addresses stay reachable so in-cluster collectors work.
+`168.63.129.16`, and those addresses reached through NAT64 or IPv4-mapped
+forms), the unspecified address and multicast, and refuses redirects.
+Private and loopback addresses stay reachable so in-cluster collectors work.
+
+An IPv4 address embedded in an IPv6 one is judged as the IPv4 address a NAT64
+gateway reaches:
+
+- under the well-known prefix `64:ff9b::/96` and IPv4-compatible `::/96`,
+  from the low 32 bits;
+- under a network-specific prefix, at the place its RFC 6052 format puts it.
+  Every podtrace process looks the prefix up at start and every hour after
+  the way RFC 7050 describes (the AAAA records DNS64 returns for
+  `ipv4only.arpa`) and logs the prefixes it finds;
+- under the local-use range `64:ff9b:1::/48` when no prefix in it was
+  discovered, in every format a /48 or longer prefix allows.
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -317,6 +328,7 @@ addresses stay reachable so in-cluster collectors work.
 | `PODTRACE_EGRESS_HTTP_PROXY` | unset | Proxy for `http://` exporter, alerting and report-sink endpoints |
 | `PODTRACE_EGRESS_HTTPS_PROXY` | unset | Proxy for `https://` exporter, alerting and report-sink endpoints |
 | `PODTRACE_EGRESS_NO_PROXY` | unset | Hosts, domains, IPs and CIDRs those endpoints reach directly |
+| `PODTRACE_EGRESS_PROXY_RESOLVES_TARGETS` | `false` | Lets a proxied request through when its target's name does not resolve locally |
 
 On a cluster these are set from TracerConfig `spec.egress` (Helm:
 `tracerConfig.egress`) for both the agents and session Jobs. The
@@ -340,9 +352,16 @@ and the target behind the proxy is still checked against the private ranges.
 Behind a proxy the
 guard cannot see the address the proxy dials, so it checks the target host
 before handing the request over: a literal IP directly, a name by resolving it
-locally and refusing if any address is blocked. That check is resolver-based:
-a name whose answer changes between podtrace's lookup and the proxy's is not
-caught, and a name the local resolver cannot resolve is left to the proxy.
+locally and refusing if any address is blocked. A name that does not resolve
+locally is refused, since where the proxy would take it cannot be checked; a
+lookup that fails (a timeout, a server failure) refuses that attempt only.
+Where only the proxy resolves external names, set
+`PODTRACE_EGRESS_PROXY_RESOLVES_TARGETS` (TracerConfig
+`spec.egress.proxy.resolveTargetsAtProxy`); such names then go through, and
+the proxy's own ACL must refuse link-local, metadata and, where tenants must
+not reach them, private addresses. The check is resolver-based either way:
+a name whose answer changes between podtrace's lookup and the proxy's is
+not caught, which the proxy's ACL covers too.
 
 ### Object-store report uploads (operator)
 

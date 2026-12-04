@@ -333,6 +333,11 @@ tracerConfig:
       # Comma-separated hosts, domains, IPs and CIDRs reached directly, e.g.
       # ".svc,.cluster.local,10.0.0.0/8".
       noProxy: ""
+      # A proxied endpoint whose name does not resolve inside the cluster is
+      # refused, since the address the proxy would reach cannot be checked.
+      # Turn on when only the proxy resolves external names; the proxy's own
+      # ACL must then refuse metadata and private addresses.
+      resolveTargetsAtProxy: false
 
 examples:
   exporterconfig:

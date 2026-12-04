@@ -2,6 +2,7 @@ package logger
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -118,5 +119,27 @@ func TestInstalledHandlerReceivesTheSDKErrors(t *testing.T) {
 	}
 	if text := entries[0].ContextMap()["error"]; strings.Contains(text.(string), "INTERNAL-SECRET") {
 		t.Errorf("the installed handler leaks the body: %v", text)
+	}
+}
+
+func TestOTelPartialSuccessMessagesAreCutBeforeTheyAreRemembered(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	h, got := recordingHandler(&at)
+	huge := strings.Repeat("p", 4<<20)
+	for i := 0; i < otelErrorKeys+8; i++ {
+		h.Handle(fmt.Errorf("OTLP partial success: %d-%s (1 metric data points rejected)", i, huge))
+	}
+	limit := maxOTelErrorBytes + len("...")
+	for _, rec := range *got {
+		if len(rec.error) > limit {
+			t.Fatalf("logged %d bytes of a partial-success message, want at most %d", len(rec.error), limit)
+		}
+	}
+	held := 0
+	for k := range h.last {
+		held += len(k)
+	}
+	if held > otelErrorKeys*limit {
+		t.Fatalf("the handler holds %d bytes of error text, want at most %d", held, otelErrorKeys*limit)
 	}
 }

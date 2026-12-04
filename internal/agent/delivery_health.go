@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"strings"
 	"sync"
 	"time"
 
@@ -9,7 +8,7 @@ import (
 	"github.com/gma1k/podtrace/internal/sanitize"
 )
 
-const maxDeliveryErrorBytes = 300
+const maxDeliveryErrorBytes = 512
 
 // deliveryState is one PodTrace exporter's current delivery failure.
 type deliveryState struct {
@@ -48,18 +47,9 @@ func (h *deliveryHealth) register(cr CRKey, owner any) {
 
 // deliveryErrorText is the form of an export error that may leave the
 // agent: PodTrace status (readable by the tenant that owns the CR), the
-// warning log and the alerts built from it. URLs are redacted, the size is
-// bounded, and the body of the remote response is withheld. The endpoint is
-// tenant-chosen, so echoing what it answered would turn the privileged
-// agent into a reader of any in-cluster HTTP service the tenant names. The
-// status line stays, since it is what tells a misconfigured endpoint from a
-// rejected credential.
+// warning log and the alerts built from it.
 func deliveryErrorText(err error) string {
-	text := sanitize.WithholdResponseBody(alerting.RedactURLsInText(err.Error()))
-	if len(text) > maxDeliveryErrorBytes {
-		text = strings.ToValidUTF8(text[:maxDeliveryErrorBytes], "") + "..."
-	}
-	return text
+	return sanitize.ExportErrorText(err.Error(), alerting.RedactURLsInText, maxDeliveryErrorBytes)
 }
 
 // fail records a failed batch of the current exporter.

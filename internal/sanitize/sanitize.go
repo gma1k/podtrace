@@ -160,3 +160,35 @@ func WithholdResponseBody(text string) string {
 	}
 	return out
 }
+
+// Truncate cuts text to at most maxBytes on a rune boundary and marks the cut
+// with "...". Remote error text (an OTLP partial-success message, a response
+// status line) is chosen by the endpoint and can be megabytes long.
+func Truncate(text string, maxBytes int) string {
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	if len(text) <= maxBytes {
+		return text
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
+}
+
+// exportErrorScanBytes bounds how much of a remote error is scanned before it
+// is redacted and cut to its final size.
+const exportErrorScanBytes = 16 << 10
+
+// ExportErrorText is the form of an exporter error that may be logged, put
+// on a status or raised as an alert: at most maxBytes of valid UTF-8, URLs
+// passed through redact, the remote response body withheld.
+func ExportErrorText(text string, redact func(string) string, maxBytes int) string {
+	text = Truncate(text, exportErrorScanBytes)
+	if redact != nil {
+		text = redact(text)
+	}
+	return strings.ToValidUTF8(Truncate(WithholdResponseBody(text), maxBytes), "")
+}

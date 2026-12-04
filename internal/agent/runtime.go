@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -778,6 +780,26 @@ func (g *profileGate) limit(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// writeProfileJSON writes the /profile JSON document one workload at a time,
+// so the encoding of every workload's profile is never held in memory at
+// once.
+func writeProfileJSON(w io.Writer, source profiling.ProfileSource, profiles []profiling.WorkloadProfile, dropped, unjoined uint64) error {
+	bw := bufio.NewWriter(w)
+	_, _ = fmt.Fprintf(bw, `{"source":%q,"profiles":[`, source)
+	for i := range profiles {
+		if i > 0 {
+			_ = bw.WriteByte(',')
+		}
+		b, err := json.Marshal(&profiles[i])
+		if err != nil {
+			return err
+		}
+		_, _ = bw.Write(b)
+	}
+	_, _ = fmt.Fprintf(bw, `],"droppedSamples":%d,"unjoinedRequestSamples":%d}`+"\n", dropped, unjoined)
+	return bw.Flush()
+}
+
 func renderProfile(profiler *profiling.ContinuousProfiler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), config.ProfileSnapshotTimeout)
@@ -807,17 +829,7 @@ func renderProfile(profiler *profiling.ContinuousProfiler) http.HandlerFunc {
 				}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(struct {
-				Source   profiling.ProfileSource     `json:"source"`
-				Profiles []profiling.WorkloadProfile `json:"profiles"`
-				Dropped  uint64                      `json:"droppedSamples"`
-				Unjoined uint64                      `json:"unjoinedRequestSamples"`
-			}{
-				Source:   profiler.Source(),
-				Profiles: profiles,
-				Dropped:  profiler.Dropped(),
-				Unjoined: profiler.Unjoined(),
-			})
+			_ = writeProfileJSON(w, profiler.Source(), profiles, profiler.Dropped(), profiler.Unjoined())
 		case "folded":
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			_ = profiling.WriteFolded(w, profiler.Stacks(ctx, sel))
