@@ -36,6 +36,25 @@ value. A missing Secret or key never stops the agents: they keep tracing
 without the webhook, and the TracerConfig's `Reconciled` condition names the
 problem until the Secret appears.
 
+The severity floor and the rate limits below are set on the same block:
+
+```bash
+helm upgrade podtrace deploy/charts/podtrace -n podtrace-system --reuse-values \
+  --set agent.alerting.minSeverity=critical \
+  --set agent.alerting.rateLimitPerMinute=20 \
+  --set agent.alerting.nodeRateLimitPerMinute=120
+```
+
+| TracerConfig field | Agent variable | Default |
+|--------------------|----------------|---------|
+| `spec.agent.alerting.minSeverity` | `PODTRACE_ALERT_MIN_SEVERITY` | `warning` |
+| `spec.agent.alerting.rateLimitPerMinute` | `PODTRACE_ALERT_RATE_LIMIT` | `10` |
+| `spec.agent.alerting.nodeRateLimitPerMinute` | `PODTRACE_ALERT_NODE_RATE_LIMIT` | `60` |
+
+The operator renders them onto the agent DaemonSet, so they take effect on the
+next agent rollout. An unset field keeps the agent default. The API server
+refuses a floor that is not a severity and a budget outside 1 to 10000.
+
 ## Quick Start
 
 Alerting is disabled by default. Pick a channel below, set the variables, and run Podtrace — alerts fire automatically when issues are detected.
@@ -67,7 +86,7 @@ Multiple channels can be active at the same time — set all relevant variables 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PODTRACE_ALERTING_ENABLED` | `false` | Enable/disable alerting system |
-| `PODTRACE_ALERT_MIN_SEVERITY` | `warning` | Minimum severity to alert (fatal, critical, error, warning) |
+| `PODTRACE_ALERT_MIN_SEVERITY` | `warning` | Minimum severity sent to the webhook, Slack and Splunk receivers (fatal, critical, error, warning). Trigger Events are written at every severity |
 
 ### Webhook Configuration
 
@@ -99,7 +118,7 @@ Multiple channels can be active at the same time — set all relevant variables 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PODTRACE_ALERT_DEDUP_WINDOW` | `5m` | Time window for alert deduplication |
-| `PODTRACE_ALERT_RATE_LIMIT` | `10` | Maximum alerts per minute, per namespace |
+| `PODTRACE_ALERT_RATE_LIMIT` | `10` | Maximum alerts per minute, per namespace, for the external receivers and, as a separate budget, for trigger Events |
 | `PODTRACE_ALERT_NODE_RATE_LIMIT` | `60` | Maximum alerts per minute one node sends to the webhook, Slack and Splunk receivers combined |
 | `PODTRACE_ALERT_HTTP_TIMEOUT` | `10s` | HTTP request timeout |
 | `PODTRACE_ALERT_MAX_RETRIES` | `3` | Maximum retry attempts for failed sends |
@@ -118,6 +137,12 @@ From most to least severe: fatal, critical, error, warning. A floor admits its
 own level and everything above it, so the default `warning` sends all four.
 
 Filter alerts by severity using `PODTRACE_ALERT_MIN_SEVERITY`:
+
+The floor applies to the webhook, Slack and Splunk receivers. The Kubernetes
+Event that a `PodTraceSchedule` triggers on is written at every severity, and
+each schedule's own `trigger.sources[].minSeverity` decides which of those
+Events start a session. Raising the floor to cut receiver noise therefore never
+stops a schedule that asks for warnings.
 
 ```bash
 # Only alert on critical and fatal issues
@@ -241,21 +266,38 @@ export PODTRACE_ALERT_DEDUP_WINDOW=5m
 
 ## Rate Limiting
 
-Rate limiting prevents overwhelming notification systems. It works at two
-levels:
+Rate limiting prevents overwhelming notification systems and the Kubernetes
+API server. Alerts travel two lanes, each with its own deduplication and
+budgets, so a limit on one lane never drops an alert from the other:
 
-- **Per namespace** (`PODTRACE_ALERT_RATE_LIMIT`, default 10 a minute). Every
-  namespace has its own budget, so an alert storm in one namespace never
-  silences another's. Agent alerts with no namespace share one budget. An alert
-  over this budget is dropped for every sender.
-- **Per node, external receivers only** (`PODTRACE_ALERT_NODE_RATE_LIMIT`,
-  default 60 a minute). Caps what one node sends to the webhook, Slack and
-  Splunk receivers together. The Kubernetes Event that starts a flight-recorder
-  session is exempt, so one namespace can never stop another's sessions.
+- **External receivers, per namespace** (`rateLimitPerMinute`, default 10 a
+  minute). Every namespace has its own budget, so an alert storm in one
+  namespace never silences another's. Agent alerts with no namespace share one
+  budget.
+- **External receivers, per node** (`nodeRateLimitPerMinute`, default 60 a
+  minute). Caps what one node sends to the webhook, Slack and Splunk receivers
+  together. An alert this ceiling drops gives its namespace's budget back, so
+  one namespace's storm filling the ceiling never spends another's budget.
+- **Trigger Events, per namespace** (`rateLimitPerMinute`, a separate budget of
+  the same size). Caps the Kubernetes Events one namespace's alerts write. The
+  node ceiling does not apply, so one namespace can never stop another's
+  sessions.
+
+An issue activation from [Continuous Inspections](continuous-inspections.md)
+skips both per-namespace budgets. It is raised once per activation, after the
+rule's hold time, and never repeated, so a namespace's storm of recurring
+resource alerts would otherwise spend the budget first and leave the issue
+unseen in Slack and its schedule unfired until it clears and fires again.
+Issue activations are still deduplicated, and still count against the node
+ceiling for the external receivers. Recurring alerts may fill only nine tenths
+of that ceiling (all of it below 10), so the last tenth, 6 a minute at the
+default, stays free for issue activations: a recurring alert is tried again on
+its next occurrence, an issue activation never is.
 
 Every dropped occurrence is counted in
 `podtrace_agent_alerts_rate_limited_total{reason}`, where `reason` is
-`namespace_rate_limit` or `node_rate_limit`. A dropped alert is not
+`namespace_rate_limit` or `node_rate_limit` for the external receivers, or
+`event_namespace_rate_limit` for trigger Events. A dropped alert is not
 suppressed: it is tried again the next time it occurs. During a sustained
 storm the counter therefore climbs with every occurrence, so read its rate,
 not its value, as the size of the storm.

@@ -34,14 +34,34 @@ func (rl *RateLimiter) Allow() bool {
 }
 
 func (rl *RateLimiter) allowAt(now time.Time) bool {
+	return rl.allowKeepingAt(now, 0)
+}
+
+// AllowKeeping admits only while more than keep admissions of the window are
+// still free, so the last keep stay available to callers of Allow.
+func (rl *RateLimiter) AllowKeeping(keep int) bool {
+	return rl.allowKeepingAt(time.Now(), keep)
+}
+
+func (rl *RateLimiter) allowKeepingAt(now time.Time, keep int) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	rl.expire(now)
-	if len(rl.counts) >= rl.limit {
+	if len(rl.counts) >= rl.limit-keep {
 		return false
 	}
 	rl.counts = append(rl.counts, now)
 	return true
+}
+
+// refund gives back the most recent admission, for an alert a later limit
+// dropped before anything was sent.
+func (rl *RateLimiter) refund() {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if n := len(rl.counts); n > 0 {
+		rl.counts = rl.counts[:n-1]
+	}
 }
 
 // expire drops the timestamps that have left the sliding window. The caller
@@ -109,6 +129,17 @@ func (n *NamespaceRateLimiter) allowAt(namespace string, now time.Time) bool {
 	}
 	n.mu.Unlock()
 	return limiter.allowAt(now)
+}
+
+// Refund gives back the admission an alert from namespace just spent, when a
+// later limit dropped that alert before anything was sent.
+func (n *NamespaceRateLimiter) Refund(namespace string) {
+	n.mu.Lock()
+	limiter := n.limiters[namespace]
+	n.mu.Unlock()
+	if limiter != nil {
+		limiter.refund()
+	}
 }
 
 // Cleanup forgets namespaces whose window holds no admissions, so namespace

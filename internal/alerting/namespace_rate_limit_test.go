@@ -83,12 +83,16 @@ func limitedManager(t *testing.T, perNamespace, node int, senders ...Sender) (*M
 	t.Setenv("PODTRACE_ALERT_MIN_SEVERITY", "warning")
 	drops := &dropCounter{}
 	m := &Manager{
-		enabled:         true,
-		senders:         senders,
-		deduplicator:    NewAlertDeduplicator(10 * time.Minute),
-		rateLimiter:     NewNamespaceRateLimiter(perNamespace),
-		nodeRateLimiter: NewRateLimiter(node),
-		stopCh:          make(chan struct{}),
+		enabled:           true,
+		deduplicator:      NewAlertDeduplicator(10 * time.Minute),
+		rateLimiter:       NewNamespaceRateLimiter(perNamespace),
+		nodeRateLimiter:   NewRateLimiter(node),
+		eventDeduplicator: NewAlertDeduplicator(10 * time.Minute),
+		eventRateLimiter:  NewNamespaceRateLimiter(perNamespace),
+		stopCh:            make(chan struct{}),
+	}
+	for _, sender := range senders {
+		m.AddSender(sender)
 	}
 	m.SetDropObserver(drops.observe)
 	return m, drops
@@ -189,5 +193,8 @@ func TestEnsureEnabledAddsTheNodeCeiling(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 	if m.rateLimiter == nil || m.nodeRateLimiter == nil {
 		t.Fatalf("limiters not initialised: namespace=%v node=%v", m.rateLimiter, m.nodeRateLimiter)
+	}
+	if m.eventDeduplicator == nil || m.eventRateLimiter == nil {
+		t.Fatalf("trigger lane not initialised: deduplicator=%v limiter=%v", m.eventDeduplicator, m.eventRateLimiter)
 	}
 }

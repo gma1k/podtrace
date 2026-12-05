@@ -141,6 +141,15 @@ data:
           webhookURL: {{ . | quote }}
           {{- end }}
           allowInsecureWebhook: {{ .Values.agent.alerting.allowInsecureWebhook }}
+          {{- with .Values.agent.alerting.minSeverity }}
+          minSeverity: {{ . | quote }}
+          {{- end }}
+          {{- with .Values.agent.alerting.rateLimitPerMinute }}
+          rateLimitPerMinute: {{ . | int }}
+          {{- end }}
+          {{- with .Values.agent.alerting.nodeRateLimitPerMinute }}
+          nodeRateLimitPerMinute: {{ . | int }}
+          {{- end }}
         {{- end }}
         {{- /* Both switches are always written: the CRD defaults them to
         on, so leaving a block out would turn it on, not off. */}}

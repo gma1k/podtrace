@@ -272,7 +272,7 @@ func TestEventsCorrelator_WatchEvents_ContextCancel(t *testing.T) {
 
 	// Cancel context → watchEvents goroutine should exit.
 	cancel()
-	time.Sleep(50 * time.Millisecond)
+	ec.watching.Wait()
 }
 
 func TestEventsCorrelator_WatchEvents_StopCh(t *testing.T) {
@@ -287,7 +287,7 @@ func TestEventsCorrelator_WatchEvents_StopCh(t *testing.T) {
 
 	// Close stopCh to stop the goroutine.
 	close(ec.stopCh)
-	time.Sleep(50 * time.Millisecond)
+	ec.watching.Wait()
 }
 
 func TestEventsCorrelator_WatchEvents_WithEvent(t *testing.T) {
@@ -324,6 +324,7 @@ func TestEventsCorrelator_WatchEvents_WithEvent(t *testing.T) {
 	if numEvents == 0 {
 		t.Log("no events received (timing-sensitive test)")
 	}
+	ec.Stop()
 }
 
 func TestEventsCorrelator_WatchEvents_WatcherClosed(t *testing.T) {
@@ -340,6 +341,7 @@ func TestEventsCorrelator_WatchEvents_WatcherClosed(t *testing.T) {
 
 	watcher.Stop()
 	time.Sleep(50 * time.Millisecond)
+	ec.Stop()
 }
 
 // ─── InformerCache stop with custom sync timeout env ──────────────────────────

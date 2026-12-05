@@ -45,6 +45,8 @@ type EventsCorrelator struct {
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
+	cancel   context.CancelFunc
+	watching sync.WaitGroup
 }
 
 func NewEventsCorrelator(clientset kubernetes.Interface, podName, namespace string) *EventsCorrelator {
@@ -81,7 +83,11 @@ func (ec *EventsCorrelator) Start(ctx context.Context) error {
 	}
 	ec.setWatcher(watcher)
 
-	go ec.watchEvents(ctx)
+	watchCtx, cancel := context.WithCancel(ctx)
+	ec.mu.Lock()
+	ec.cancel = cancel
+	ec.mu.Unlock()
+	ec.watching.Go(func() { ec.watchEvents(watchCtx) })
 	return nil
 }
 
@@ -269,15 +275,23 @@ func (ec *EventsCorrelator) GetEvents() []*K8sEvent {
 	return result
 }
 
-// Stop is idempotent: a second call is a no-op instead of a panic on the
-// already-closed channel.
+// Stop ends the watch and returns once the watch goroutine has exited, so
+// the events GetEvents returns afterwards are final. It is idempotent: a
+// second call is a no-op instead of a panic on the already-closed channel.
 func (ec *EventsCorrelator) Stop() {
 	ec.stopOnce.Do(func() {
 		close(ec.stopCh)
+		ec.mu.RLock()
+		cancel := ec.cancel
+		ec.mu.RUnlock()
+		if cancel != nil {
+			cancel()
+		}
 		if w := ec.currentWatcher(); w != nil {
 			w.Stop()
 		}
 	})
+	ec.watching.Wait()
 }
 
 func (ec *EventsCorrelator) CorrelateWithAppEvents(appEventTime time.Time, window time.Duration) []*K8sEvent {

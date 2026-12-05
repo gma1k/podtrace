@@ -20,8 +20,12 @@ package v1alpha1
 // AgentAlertingSpecApplyConfiguration represents a declarative configuration of the AgentAlertingSpec type for use
 // with apply.
 //
-// AgentAlertingSpec configures agent-side resource-limit alert delivery.
+// AgentAlertingSpec configures agent-side alert delivery: the webhook, Slack
+// and Splunk receivers, and the trigger Events that start flight-recorder
+// sessions.
 type AgentAlertingSpecApplyConfiguration struct {
+	// Enabled turns on agent alerting: the trigger Events PodTraceSchedules
+	// fire on, and the webhook when one is set.
 	Enabled *bool `json:"enabled,omitempty"`
 	// WebhookURL is the alert webhook in plain text. A Slack or PagerDuty
 	// URL is itself a credential, readable by anyone who can read this
@@ -33,8 +37,30 @@ type AgentAlertingSpecApplyConfiguration struct {
 	// the DaemonSet. A missing Secret or key does not stop the agents; they
 	// run without the webhook and the TracerConfig's Reconciled condition
 	// says why.
-	WebhookURLSecretRef  *SecretKeySelectorApplyConfiguration `json:"webhookURLSecretRef,omitempty"`
-	AllowInsecureWebhook *bool                                `json:"allowInsecureWebhook,omitempty"`
+	WebhookURLSecretRef *SecretKeySelectorApplyConfiguration `json:"webhookURLSecretRef,omitempty"`
+	// AllowInsecureWebhook permits a plain http:// webhook URL, which sends
+	// alert contents unencrypted. Leave it off unless the receiver is inside
+	// the cluster.
+	AllowInsecureWebhook *bool `json:"allowInsecureWebhook,omitempty"`
+	// MinSeverity is the lowest severity sent to the webhook, Slack and
+	// Splunk receivers. Trigger Events are written at every severity, and
+	// each PodTraceSchedule's own minSeverity decides which start a session,
+	// so raising this to cut receiver noise never stops a schedule. Unset
+	// sends every severity.
+	MinSeverity *string `json:"minSeverity,omitempty"`
+	// RateLimitPerMinute caps the alerts one namespace sends per minute from
+	// one node. The webhook, Slack and Splunk receivers and the trigger
+	// Events each get a budget of this size, so a storm on one never empties
+	// the other. Issue activations are exempt from both budgets: each is
+	// raised once and never repeated. Unset means 10.
+	RateLimitPerMinute *int32 `json:"rateLimitPerMinute,omitempty"`
+	// NodeRateLimitPerMinute caps the alerts one node sends per minute to the
+	// webhook, Slack and Splunk receivers together, issue activations
+	// included. Recurring alerts may use nine tenths of it; the last tenth is
+	// kept for issue activations, which are never retried. An alert this cap
+	// drops does not spend its namespace's budget. Trigger Events are not
+	// counted against it. Unset means 60.
+	NodeRateLimitPerMinute *int32 `json:"nodeRateLimitPerMinute,omitempty"`
 }
 
 // AgentAlertingSpecApplyConfiguration constructs a declarative configuration of the AgentAlertingSpec type for use with
@@ -72,5 +98,29 @@ func (b *AgentAlertingSpecApplyConfiguration) WithWebhookURLSecretRef(value *Sec
 // If called multiple times, the AllowInsecureWebhook field is set to the value of the last call.
 func (b *AgentAlertingSpecApplyConfiguration) WithAllowInsecureWebhook(value bool) *AgentAlertingSpecApplyConfiguration {
 	b.AllowInsecureWebhook = &value
+	return b
+}
+
+// WithMinSeverity sets the MinSeverity field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the MinSeverity field is set to the value of the last call.
+func (b *AgentAlertingSpecApplyConfiguration) WithMinSeverity(value string) *AgentAlertingSpecApplyConfiguration {
+	b.MinSeverity = &value
+	return b
+}
+
+// WithRateLimitPerMinute sets the RateLimitPerMinute field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the RateLimitPerMinute field is set to the value of the last call.
+func (b *AgentAlertingSpecApplyConfiguration) WithRateLimitPerMinute(value int32) *AgentAlertingSpecApplyConfiguration {
+	b.RateLimitPerMinute = &value
+	return b
+}
+
+// WithNodeRateLimitPerMinute sets the NodeRateLimitPerMinute field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the NodeRateLimitPerMinute field is set to the value of the last call.
+func (b *AgentAlertingSpecApplyConfiguration) WithNodeRateLimitPerMinute(value int32) *AgentAlertingSpecApplyConfiguration {
+	b.NodeRateLimitPerMinute = &value
 	return b
 }

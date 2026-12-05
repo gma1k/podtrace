@@ -148,6 +148,19 @@ agent:
     webhookURL: ""
     webhookURLSecretRef: {}
     allowInsecureWebhook: false
+    # Lowest severity sent to the webhook, Slack and Splunk receivers:
+    # warning, error, critical or fatal. Trigger Events are written at every
+    # severity, and each PodTraceSchedule's minSeverity picks what starts a
+    # session. Empty sends every severity.
+    minSeverity: ""
+    # Alerts one namespace sends per minute from one node, as one budget for
+    # the receivers and a separate one for trigger Events. Issue activations
+    # are exempt. 0 keeps the agent default of 10.
+    rateLimitPerMinute: 0
+    # Alerts one node sends per minute to the receivers together, issue
+    # activations included; the last tenth is kept for issue activations.
+    # 0 keeps the agent default of 60.
+    nodeRateLimitPerMinute: 0
 
   # The continuous APM plane: per-workload golden-signal metrics on the
   # agent's /metrics, and the inspections that raise issues from them. On by

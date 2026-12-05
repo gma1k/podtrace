@@ -154,6 +154,18 @@ spec:
   `Details`, one `name: value` line per name, values truncated at 64 bytes).
   Captured values pass through the redaction engine when `redaction` is
   enabled. See [http3.md](http3.md#header-allowlist-capture).
+- **`agent.alerting`** — agent-side alert delivery. `enabled` turns it on;
+  `webhookURLSecretRef` (preferred) or `webhookURL` names the receiver, and
+  `allowInsecureWebhook` permits a plain `http://` one. `minSeverity`
+  (`warning`, `error`, `critical` or `fatal`) is the lowest severity sent to
+  the receivers; trigger Events are written at every severity, and each
+  PodTraceSchedule's own `minSeverity` decides which start a session.
+  `rateLimitPerMinute` (default 10) is the per-namespace budget, kept
+  separately for the receivers and for trigger Events, and
+  `nodeRateLimitPerMinute` (default 60) caps what one node sends to the
+  receivers, with its last tenth kept for issue activations. Issue activations
+  skip both per-namespace budgets. See
+  [alerting.md](alerting.md#rate-limiting).
 - **`egress`** — outbound connections to exporter, alerting and
   report-sink endpoints, applied to the agent DaemonSet, session Jobs and
   their report uploader. `blockPrivateRanges: true` also refuses RFC 1918 /

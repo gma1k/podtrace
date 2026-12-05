@@ -175,7 +175,7 @@ func NewMetrics() *Metrics {
 		AlertsRateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "podtrace_agent",
 			Name:      "alerts_rate_limited_total",
-			Help:      "Alert occurrences dropped by rate limiting. A dropped alert is retried on its next occurrence, so a sustained storm counts every occurrence, not each distinct alert once. reason=namespace_rate_limit is a namespace over its own PODTRACE_ALERT_RATE_LIMIT budget (dropped everywhere); reason=node_rate_limit is the node over PODTRACE_ALERT_NODE_RATE_LIMIT (dropped for the webhook, Slack and Splunk receivers only, the trigger Event is still written).",
+			Help:      "Alert occurrences dropped by rate limiting. A dropped alert is retried on its next occurrence, so a sustained storm counts every occurrence, not each distinct alert once. reason=namespace_rate_limit is a namespace over its PODTRACE_ALERT_RATE_LIMIT budget for the webhook, Slack and Splunk receivers; reason=node_rate_limit is the node over PODTRACE_ALERT_NODE_RATE_LIMIT for those receivers; reason=event_namespace_rate_limit is a namespace over its separate PODTRACE_ALERT_RATE_LIMIT budget for trigger Events. Issue activations skip both per-namespace budgets.",
 		}, []string{"reason"}),
 		ActiveCgroups: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "podtrace_agent",

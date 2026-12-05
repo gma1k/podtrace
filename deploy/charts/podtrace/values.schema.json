@@ -19,6 +19,26 @@
             "enabled": {
               "type": "boolean"
             },
+            "minSeverity": {
+              "type": "string",
+              "enum": [
+                "",
+                "warning",
+                "error",
+                "critical",
+                "fatal"
+              ]
+            },
+            "rateLimitPerMinute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            },
+            "nodeRateLimitPerMinute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            },
             "webhookURL": {
               "type": "string"
             },
