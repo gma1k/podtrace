@@ -9,6 +9,14 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.8](https://github.com/gma1k/podtrace/compare/v0.15.7...v0.15.8) (2026-12-05)
+
+
+### Bug Fixes
+
+* bound agent span queues and harden exporter egress checks ([#615](https://github.com/gma1k/podtrace/issues/615)) ([d635d3b](https://github.com/gma1k/podtrace/commit/d635d3b52f6bcc5b49029a3d247e75d1ac101baa))
+* protect trigger events and issue alerts from alert rate limits ([#617](https://github.com/gma1k/podtrace/issues/617)) ([57a22ee](https://github.com/gma1k/podtrace/commit/57a22ee64c0dc7e0a0994cc8180bd7d5fc96829b))
+
 ## [0.15.7](https://github.com/gma1k/podtrace/compare/v0.15.6...v0.15.7) (2026-12-03)
 
 
