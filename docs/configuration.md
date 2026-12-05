@@ -173,14 +173,14 @@ See [distributed-tracing.md](distributed-tracing.md) and
 |---|---|---|
 | `PODTRACE_ALERTING_ENABLED` | `false` | Master switch |
 | `PODTRACE_ALERT_EVENTS_ENABLED` | `true` | Emit Kubernetes Events for alerts |
-| `PODTRACE_ALERT_MIN_SEVERITY` | `warning` | Minimum severity to dispatch |
+| `PODTRACE_ALERT_MIN_SEVERITY` | `warning` | Minimum severity sent to the webhook, Slack and Splunk receivers; trigger Events are written at every severity. TracerConfig `spec.agent.alerting.minSeverity` |
 | `PODTRACE_ALERT_WEBHOOK_URL` | unset | Generic webhook sink |
 | `PODTRACE_ALERT_SLACK_WEBHOOK_URL` | unset | Slack incoming webhook |
 | `PODTRACE_ALERT_SLACK_CHANNEL` | `#alerts` | |
 | `PODTRACE_ALERT_SPLUNK_ENABLED` | `false` | Gates the Splunk endpoint and token |
 | `PODTRACE_ALERT_DEDUP_WINDOW` | `5m` | Suppress repeats inside this window |
-| `PODTRACE_ALERT_RATE_LIMIT` | `10` | Alerts per minute, per namespace |
-| `PODTRACE_ALERT_NODE_RATE_LIMIT` | `60` | Alerts per minute a node sends to the webhook, Slack and Splunk receivers; trigger Events are exempt |
+| `PODTRACE_ALERT_RATE_LIMIT` | `10` | Alerts per minute, per namespace, for the external receivers and, as a separate budget, for trigger Events; issue activations are exempt from both. TracerConfig `spec.agent.alerting.rateLimitPerMinute` |
+| `PODTRACE_ALERT_NODE_RATE_LIMIT` | `60` | Alerts per minute a node sends to the webhook, Slack and Splunk receivers; trigger Events are exempt. TracerConfig `spec.agent.alerting.nodeRateLimitPerMinute` |
 | `PODTRACE_ALERT_HTTP_TIMEOUT` | `10s` | |
 | `PODTRACE_ALERT_MAX_RETRIES` | `3` | |
 | `PODTRACE_ALERT_MAX_PAYLOAD_SIZE` | `1048576` | 1 MiB |

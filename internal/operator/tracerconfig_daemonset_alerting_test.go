@@ -42,6 +42,70 @@ func TestBuildAgentDaemonSetSpec_AlertingEnabledWithoutOptionalFields(t *testing
 	if _, ok := envValue(env, "PODTRACE_ALERT_WEBHOOK_ALLOW_HTTP"); ok {
 		t.Error("PODTRACE_ALERT_WEBHOOK_ALLOW_HTTP must be absent when AllowInsecureWebhook is false")
 	}
+	for _, name := range []string{"PODTRACE_ALERT_MIN_SEVERITY", "PODTRACE_ALERT_RATE_LIMIT", "PODTRACE_ALERT_NODE_RATE_LIMIT"} {
+		if v, ok := envValue(env, name); ok {
+			t.Errorf("%s=%q must be absent when unset, so the agent keeps its own default", name, v)
+		}
+	}
+}
+
+func TestBuildAgentDaemonSetSpec_AlertingWiresFloorAndBudgets(t *testing.T) {
+	perNamespace, perNode := int32(20), int32(120)
+	spec := buildAgentDaemonSetSpec(tc(func(x *podtracev1alpha1.TracerConfig) {
+		x.Spec.Agent.Alerting = &podtracev1alpha1.AgentAlertingSpec{
+			Enabled:                true,
+			MinSeverity:            "critical",
+			RateLimitPerMinute:     &perNamespace,
+			NodeRateLimitPerMinute: &perNode,
+		}
+	}), "podtrace-system")
+
+	env := spec.Template.Spec.Containers[0].Env
+	for name, want := range map[string]string{
+		"PODTRACE_ALERT_MIN_SEVERITY":    "critical",
+		"PODTRACE_ALERT_RATE_LIMIT":      "20",
+		"PODTRACE_ALERT_NODE_RATE_LIMIT": "120",
+	} {
+		if v, ok := envValue(env, name); !ok || v != want {
+			t.Errorf("%s=%q ok=%v, want %q", name, v, ok, want)
+		}
+	}
+}
+
+func TestBuildAgentDaemonSetSpec_AlertingIgnoresANonPositiveBudget(t *testing.T) {
+	zero := int32(0)
+	spec := buildAgentDaemonSetSpec(tc(func(x *podtracev1alpha1.TracerConfig) {
+		x.Spec.Agent.Alerting = &podtracev1alpha1.AgentAlertingSpec{
+			Enabled:                true,
+			RateLimitPerMinute:     &zero,
+			NodeRateLimitPerMinute: &zero,
+		}
+	}), "podtrace-system")
+
+	env := spec.Template.Spec.Containers[0].Env
+	for _, name := range []string{"PODTRACE_ALERT_RATE_LIMIT", "PODTRACE_ALERT_NODE_RATE_LIMIT"} {
+		if v, ok := envValue(env, name); ok {
+			t.Errorf("%s=%q rendered from a zero budget, which would silence every alert", name, v)
+		}
+	}
+}
+
+func TestBuildAgentDaemonSetSpec_AlertingDisabledOmitsFloorAndBudgets(t *testing.T) {
+	perNamespace := int32(20)
+	spec := buildAgentDaemonSetSpec(tc(func(x *podtracev1alpha1.TracerConfig) {
+		x.Spec.Agent.Alerting = &podtracev1alpha1.AgentAlertingSpec{
+			Enabled:            false,
+			MinSeverity:        "critical",
+			RateLimitPerMinute: &perNamespace,
+		}
+	}), "podtrace-system")
+
+	env := spec.Template.Spec.Containers[0].Env
+	for _, name := range []string{"PODTRACE_ALERT_MIN_SEVERITY", "PODTRACE_ALERT_RATE_LIMIT"} {
+		if _, ok := envValue(env, name); ok {
+			t.Errorf("%s must be absent when alerting is disabled", name)
+		}
+	}
 }
 
 func TestBuildAgentDaemonSetSpec_AlertingDisabledOmitsEnv(t *testing.T) {

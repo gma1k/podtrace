@@ -390,6 +390,9 @@ func TestChart_AgentAndSessionKnobsPropagate(t *testing.T) {
 		"agent.alerting.enabled=true",
 		"agent.alerting.webhookURL=https://alerts.example/hook",
 		"agent.alerting.allowInsecureWebhook=true",
+		"agent.alerting.minSeverity=critical",
+		"agent.alerting.rateLimitPerMinute=20",
+		"agent.alerting.nodeRateLimitPerMinute=120",
 		"session.maxDuration=45m",
 	)
 	for _, marker := range []string{
@@ -402,6 +405,9 @@ func TestChart_AgentAndSessionKnobsPropagate(t *testing.T) {
 		"enabled: true",
 		`webhookURL: "https://alerts.example/hook"`,
 		"allowInsecureWebhook: true",
+		`minSeverity: "critical"`,
+		"rateLimitPerMinute: 20",
+		"nodeRateLimitPerMinute: 120",
 		`maxDuration: "45m"`,
 	} {
 		if !bytes.Contains(out, []byte(marker)) {
@@ -423,6 +429,14 @@ func TestChart_AgentTracingDefaultsOn(t *testing.T) {
 	}
 	if bytes.Contains(out, []byte(`webhookURL: "`)) {
 		t.Error("default render must not emit an alerting webhookURL")
+	}
+	alerting := renderedTracerConfig(t, "operator.enabled=true", "agent.alerting.enabled=true").Spec.Agent.Alerting
+	if alerting == nil {
+		t.Fatal("agent.alerting.enabled=true rendered no alerting block")
+	}
+	if alerting.MinSeverity != "" || alerting.RateLimitPerMinute != nil || alerting.NodeRateLimitPerMinute != nil {
+		t.Errorf("default alerting pins floor %q, namespace budget %v, node ceiling %v; the agent defaults must apply",
+			alerting.MinSeverity, alerting.RateLimitPerMinute, alerting.NodeRateLimitPerMinute)
 	}
 	if bytes.Contains(out, []byte(`logLevel: "`)) {
 		t.Error("default render must not pin a logLevel (agent uses the binary default)")

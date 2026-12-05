@@ -986,13 +986,58 @@ spec:
                 description: AgentSpec tunes the per-node tracer DaemonSet.
                 properties:
                   alerting:
-                    description: AgentAlertingSpec configures agent-side resource-limit
-                      alert delivery.
+                    description: |-
+                      AgentAlertingSpec configures agent-side alert delivery: the webhook, Slack
+                      and Splunk receivers, and the trigger Events that start flight-recorder
+                      sessions.
                     properties:
                       allowInsecureWebhook:
+                        description: |-
+                          AllowInsecureWebhook permits a plain http:// webhook URL, which sends
+                          alert contents unencrypted. Leave it off unless the receiver is inside
+                          the cluster.
                         type: boolean
                       enabled:
+                        description: |-
+                          Enabled turns on agent alerting: the trigger Events PodTraceSchedules
+                          fire on, and the webhook when one is set.
                         type: boolean
+                      minSeverity:
+                        description: |-
+                          MinSeverity is the lowest severity sent to the webhook, Slack and
+                          Splunk receivers. Trigger Events are written at every severity, and
+                          each PodTraceSchedule's own minSeverity decides which start a session,
+                          so raising this to cut receiver noise never stops a schedule. Unset
+                          sends every severity.
+                        enum:
+                        - warning
+                        - error
+                        - critical
+                        - fatal
+                        type: string
+                      nodeRateLimitPerMinute:
+                        description: |-
+                          NodeRateLimitPerMinute caps the alerts one node sends per minute to the
+                          webhook, Slack and Splunk receivers together, issue activations
+                          included. Recurring alerts may use nine tenths of it; the last tenth is
+                          kept for issue activations, which are never retried. An alert this cap
+                          drops does not spend its namespace's budget. Trigger Events are not
+                          counted against it. Unset means 60.
+                        format: int32
+                        maximum: 10000
+                        minimum: 1
+                        type: integer
+                      rateLimitPerMinute:
+                        description: |-
+                          RateLimitPerMinute caps the alerts one namespace sends per minute from
+                          one node. The webhook, Slack and Splunk receivers and the trigger
+                          Events each get a budget of this size, so a storm on one never empties
+                          the other. Issue activations are exempt from both budgets: each is
+                          raised once and never repeated. Unset means 10.
+                        format: int32
+                        maximum: 10000
+                        minimum: 1
+                        type: integer
                       webhookURL:
                         description: |-
                           WebhookURL is the alert webhook in plain text. A Slack or PagerDuty

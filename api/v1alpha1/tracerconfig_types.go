@@ -350,9 +350,13 @@ type AgentMetricsLabelsSpec struct {
 	Process bool `json:"process,omitempty"`
 }
 
-// AgentAlertingSpec configures agent-side resource-limit alert delivery.
+// AgentAlertingSpec configures agent-side alert delivery: the webhook, Slack
+// and Splunk receivers, and the trigger Events that start flight-recorder
+// sessions.
 // +kubebuilder:validation:XValidation:rule="!(has(self.webhookURL) && size(self.webhookURL) > 0 && has(self.webhookURLSecretRef))",message="set at most one of webhookURL or webhookURLSecretRef"
 type AgentAlertingSpec struct {
+	// Enabled turns on agent alerting: the trigger Events PodTraceSchedules
+	// fire on, and the webhook when one is set.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 
@@ -371,8 +375,41 @@ type AgentAlertingSpec struct {
 	// +optional
 	WebhookURLSecretRef *SecretKeySelector `json:"webhookURLSecretRef,omitempty"`
 
+	// AllowInsecureWebhook permits a plain http:// webhook URL, which sends
+	// alert contents unencrypted. Leave it off unless the receiver is inside
+	// the cluster.
 	// +optional
 	AllowInsecureWebhook bool `json:"allowInsecureWebhook,omitempty"`
+
+	// MinSeverity is the lowest severity sent to the webhook, Slack and
+	// Splunk receivers. Trigger Events are written at every severity, and
+	// each PodTraceSchedule's own minSeverity decides which start a session,
+	// so raising this to cut receiver noise never stops a schedule. Unset
+	// sends every severity.
+	// +kubebuilder:validation:Enum=warning;error;critical;fatal
+	// +optional
+	MinSeverity string `json:"minSeverity,omitempty"`
+
+	// RateLimitPerMinute caps the alerts one namespace sends per minute from
+	// one node. The webhook, Slack and Splunk receivers and the trigger
+	// Events each get a budget of this size, so a storm on one never empties
+	// the other. Issue activations are exempt from both budgets: each is
+	// raised once and never repeated. Unset means 10.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10000
+	// +optional
+	RateLimitPerMinute *int32 `json:"rateLimitPerMinute,omitempty"`
+
+	// NodeRateLimitPerMinute caps the alerts one node sends per minute to the
+	// webhook, Slack and Splunk receivers together, issue activations
+	// included. Recurring alerts may use nine tenths of it; the last tenth is
+	// kept for issue activations, which are never retried. An alert this cap
+	// drops does not spend its namespace's budget. Trigger Events are not
+	// counted against it. Unset means 60.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10000
+	// +optional
+	NodeRateLimitPerMinute *int32 `json:"nodeRateLimitPerMinute,omitempty"`
 }
 
 // RedactionSpec configures PII redaction applied to event Target and Details

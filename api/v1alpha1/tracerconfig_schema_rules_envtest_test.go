@@ -51,6 +51,22 @@ func TestEnvtest_TracerConfigSchemaRules(t *testing.T) {
 			spec: alerting(map[string]any{"enabled": true, "webhookURL": "",
 				"webhookURLSecretRef": map[string]any{"name": "hook", "key": "url"}}),
 		},
+		"alert floor and budgets": {
+			spec: alerting(map[string]any{"enabled": true, "minSeverity": "critical",
+				"rateLimitPerMinute": int64(20), "nodeRateLimitPerMinute": int64(120)}),
+		},
+		"alert floor that is not a severity": {
+			spec:      alerting(map[string]any{"enabled": true, "minSeverity": "info"}),
+			wantError: "spec.agent.alerting.minSeverity",
+		},
+		"zero namespace alert budget": {
+			spec:      alerting(map[string]any{"enabled": true, "rateLimitPerMinute": int64(0)}),
+			wantError: "spec.agent.alerting.rateLimitPerMinute",
+		},
+		"node alert ceiling above the maximum": {
+			spec:      alerting(map[string]any{"enabled": true, "nodeRateLimitPerMinute": int64(10001)}),
+			wantError: "spec.agent.alerting.nodeRateLimitPerMinute",
+		},
 		"fleet namespace": {
 			spec: map[string]any{"image": "ghcr.io/gma1k/podtrace:test", "systemNamespace": "fleet-b"},
 		},

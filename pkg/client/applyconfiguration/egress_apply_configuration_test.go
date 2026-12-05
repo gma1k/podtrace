@@ -52,3 +52,32 @@ func TestForKindKnowsTheEgressTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAlertingApplyConfigurationRoundTripsIntoTheAPIType(t *testing.T) {
+	spec := applyv1alpha1.TracerConfigSpec().
+		WithAgent(applyv1alpha1.AgentSpec().
+			WithAlerting(applyv1alpha1.AgentAlertingSpec().
+				WithEnabled(true).
+				WithMinSeverity("critical").
+				WithRateLimitPerMinute(20).
+				WithNodeRateLimitPerMinute(120)))
+
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got podtracev1alpha1.TracerConfigSpec
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	perNamespace, perNode := int32(20), int32(120)
+	want := &podtracev1alpha1.AgentAlertingSpec{
+		Enabled:                true,
+		MinSeverity:            "critical",
+		RateLimitPerMinute:     &perNamespace,
+		NodeRateLimitPerMinute: &perNode,
+	}
+	if !reflect.DeepEqual(got.Agent.Alerting, want) {
+		t.Fatalf("alerting = %+v, want %+v", got.Agent.Alerting, want)
+	}
+}
