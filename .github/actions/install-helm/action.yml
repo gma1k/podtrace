@@ -16,7 +16,7 @@ runs:
       run: |  # zizmor: ignore[github-env]
         set -euo pipefail
 
-        ver="v4.3.2"
+        ver="v4.3.3"
         case "$(uname -m)" in
           x86_64) arch="amd64"; want="d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983" ;;
           aarch64 | arm64) arch="arm64"; want="df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0" ;;
