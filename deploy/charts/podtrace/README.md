@@ -86,7 +86,7 @@ Cross-namespace targets must consent with the
 ## Prerequisites
 
 - **Kubernetes** 1.28 or newer.
-- **Linux nodes with kernel 5.8+** and BTF
+- **Linux nodes with kernel 5.15+** and BTF
   (`/sys/kernel/btf/vmlinux`), which most current distributions ship.
 - **Pod Security:** the agents and session Jobs need the `privileged` level.
   The chart labels `podtrace-system` accordingly; if you create the namespace

@@ -99,14 +99,49 @@ func (t *Tracer) stopOnCPUSampler() {
 	t.onCPUSampler = nil
 }
 
+// buildIDStacksAvailable reports whether the kernel creates a stack map that
+// records build IDs, by creating a one-entry one.
+var buildIDStacksAvailable = func() bool {
+	m, err := ebpf.NewMap(&ebpf.MapSpec{
+		Type:       ebpf.StackTrace,
+		KeySize:    4,
+		ValueSize:  oncpu.BuildIDStackValueSize,
+		MaxEntries: 1,
+		Flags:      oncpu.BuildIDStackFlags,
+	})
+	if err != nil {
+		return false
+	}
+	_ = m.Close()
+	return true
+}
+
+// recordOnCPUStacksWithBuildIDs makes the sampler's stack map record each
+// frame as the build ID of the file it was executing and the offset into it,
+// converted by the kernel at the moment of the sample.
+func recordOnCPUStacksWithBuildIDs(spec *ebpf.CollectionSpec) bool {
+	m, ok := spec.Maps[oncpu.StacksMapName]
+	if !ok || m.Type != ebpf.StackTrace {
+		return false
+	}
+	if !buildIDStacksAvailable() {
+		logger.Info("Kernel refused a build-ID stack map; on-CPU stacks keep raw addresses, " +
+			"so frames of processes that exit before a profile is read stay unnamed")
+		return false
+	}
+	m.Flags |= oncpu.BuildIDStackFlags
+	m.ValueSize = oncpu.BuildIDStackValueSize
+	logger.Info("On-CPU stacks record build IDs, so frames keep their names after their process exits")
+	return true
+}
+
 var taskPtRegsAvailable = func() bool {
 	return features.HaveProgramHelper(ebpf.PerfEvent, asm.FnTaskPtRegs) == nil
 }
 
 // pruneOnCPUTaskRegsIfUnsupported drops the task-regs sampler build on a
 // kernel without bpf_task_pt_regs, which would otherwise fail the whole
-// collection. The plain build then runs, and a Go sample taken inside the
-// kernel is not charged to its request.
+// collection.
 func pruneOnCPUTaskRegsIfUnsupported(spec *ebpf.CollectionSpec) {
 	if _, ok := spec.Programs[oncpu.TaskRegsProgramName]; !ok || taskPtRegsAvailable() {
 		return

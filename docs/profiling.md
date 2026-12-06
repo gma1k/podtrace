@@ -271,11 +271,25 @@ admits only the operator (and, on Cilium, the API server's pod proxy that
 
 ### What keeps it affordable
 
-**Addresses are counted raw and symbolised only when read.** Resolving one
-frame means opening the target's executable and reading its symbol table. The
-sampler only records addresses; names are looked up when `/profile` is read,
-each distinct address once per read, at most 16384 of them. Past that, frames
-are shown as hex addresses. For a Go 1.18+ binary the agent keeps only
+**Frames are recorded by file and symbolised only when read.** On kernels that
+allow it, the on-CPU sampler records each user frame as the build ID of the
+file it ran in plus its offset in that file, rather than as an address in one
+process. The same function therefore counts as one frame in every replica and
+every short-lived process, whatever address space layout each one got. While
+those processes run, the agent notes which file on disk each build ID belongs
+to, both for the sampled processes and for the other processes in their
+containers, and keeps a way to reopen it. Names are looked up when `/profile`
+is read, each distinct frame once per read, at most 16384 of them, and a name
+found once is remembered, so frames keep their names after their process has
+exited. A frame with no symbol at its address is shown as
+`file+0x<address in the file>`, for example `libc.so.6+0x8f687`, the same in
+every process. A frame whose file the agent never saw open, or that comes past
+the lookup budget, is shown as `[build-id <first bytes>]+0x<offset>`. Shared
+libraries are named from their exported symbols when they carry no full symbol
+table. Frames in Go binaries are recorded as addresses, because Go's linker
+does not put its build ID in a segment the kernel reads; they are named from
+the running process while it is alive, as before. A kernel that refuses build-ID stacks gets the agent's address stacks
+instead, and the agent logs which one it uses. For a Go 1.18+ binary the agent keeps only
 `.gopclntab`'s function table in memory, 8 bytes per function, and reads each
 name from the file when it is asked for. The index is shared by every read, so
 a scrape does not parse the binary again.
@@ -301,9 +315,28 @@ not still look hot.
 cannot be recorded are counted in
 `podtrace_agent_oncpu_samples_lost_total{reason}`. In the agent: at most 200
 workloads per node, 4096 distinct stacks per workload, and for requests, 8192
-latencies (reservoir-sampled past that) and 4096 sampled requests per
-workload. Anything refused is counted in `droppedSamples`, so a node profiling
-only part of what it sees says so rather than quietly under-reporting.
+latencies (reservoir-sampled past that), 4096 sampled requests per workload
+and 256 stacks per request. The stacks kept over both windows are bounded in
+bytes too: 192 MiB for the workloads' stacks and 64 MiB for the requests'.
+Past a bound a new stack is refused, while stacks already kept go on counting.
+Anything refused is counted in `droppedSamples`, so a node profiling only part
+of what it sees says so rather than quietly under-reporting.
+
+A flame graph (`format=folded` or `format=pprof`) is drawn from at most 65,536
+stacks per node, split fairly between the workloads in it: a workload that
+needs less than an even split keeps all of its stacks, and the rest share what
+it leaves. Past its share a workload keeps its busiest stacks. The samples of
+the stacks it leaves out are charged to one `[podtrace: rarest stacks omitted]`
+frame, so the graph's totals stay true and the frame sums across nodes when
+`status` merges them.
+
+The 200 workloads are shared fairly between namespaces. While there is room,
+any workload is taken. Once there is none, each namespace with a workload in
+the window is owed an even split. A workload of a namespace below its split
+takes the place of the least sampled workload of the namespace furthest above
+its own, and that workload's samples for the window are counted as dropped. A
+tenant running hundreds of workloads on one node therefore cannot keep other
+tenants' workloads out of the profile.
 
 ### Why it is not a Prometheus metric
 

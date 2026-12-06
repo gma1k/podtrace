@@ -91,7 +91,7 @@ func TestFetchRefusesHostOtherThanPodIP(t *testing.T) {
 
 	_, port := mustParseAddr(t, srv.Listener.Addr().String())
 	p := NewPodProfiler("10.255.255.1", []int{port})
-	_, _, err := p.fetchText(context.Background(), "http://127.0.0.1:"+strconv.Itoa(port)+"/debug/pprof/")
+	_, err := p.fetchText(context.Background(), "http://127.0.0.1:"+strconv.Itoa(port)+"/debug/pprof/")
 	if !errors.Is(err, errNotPodAddress) {
 		t.Fatalf("expected errNotPodAddress, got %v", err)
 	}
@@ -106,7 +106,7 @@ func TestFetchRefusesHostnameEvenIfItResolvesToPod(t *testing.T) {
 
 	_, port := mustParseAddr(t, srv.Listener.Addr().String())
 	p := NewPodProfiler("127.0.0.1", []int{port})
-	_, _, err := p.fetchText(context.Background(), "http://localhost:"+strconv.Itoa(port)+"/")
+	_, err := p.fetchText(context.Background(), "http://localhost:"+strconv.Itoa(port)+"/")
 	if !errors.Is(err, errNotPodAddress) {
 		t.Fatalf("expected errNotPodAddress, got %v", err)
 	}

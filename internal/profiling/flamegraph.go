@@ -44,7 +44,34 @@ type WorkloadStacks struct {
 	Stacks    []NamedStack
 }
 
-// Stacks symbolises the whole stacks a flame graph needs.
+// maxRenderedStacks bounds the stacks one flame graph is drawn from.
+const maxRenderedStacks = 1 << 16
+
+// OmittedStacksFrame stands for the stacks of a workload left out of a flame
+// graph to keep it within maxRenderedStacks.
+const OmittedStacksFrame = "[podtrace: rarest stacks omitted]"
+
+// renderShares splits maxRenderedStacks between workloads holding the given
+// numbers of stacks: one that needs less than an even split keeps all of its
+// stacks, and what it leaves is shared among the rest.
+func renderShares(sizes []int) []int {
+	order := make([]int, len(sizes))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool { return sizes[order[a]] < sizes[order[b]] })
+	shares := make([]int, len(sizes))
+	remaining := maxRenderedStacks
+	for rank, i := range order {
+		share := min(sizes[i], remaining/(len(sizes)-rank))
+		shares[i] = share
+		remaining -= share
+	}
+	return shares
+}
+
+// Stacks symbolises the whole stacks a flame graph needs, at most
+// maxRenderedStacks of them.
 func (p *ContinuousProfiler) Stacks(ctx context.Context, sel StackSelection) []WorkloadStacks {
 	if p == nil {
 		return nil
@@ -72,16 +99,34 @@ func (p *ContinuousProfiler) Stacks(ctx context.Context, sel StackSelection) []W
 	defer p.symbolizeMu.Unlock()
 	names := p.newFrameNames(ctx, seen)
 
-	out := make([]WorkloadStacks, 0, len(picked))
+	keys := make([]WorkloadKey, 0, len(picked))
+	sizes := make([]int, 0, len(picked))
 	for key, stacks := range picked {
-		ws := WorkloadStacks{Namespace: key.Namespace, Workload: key.Workload}
-		for _, s := range rankedStacks(stacks) {
-			addrs := s.addrs()
-			frames := make([]string, len(addrs))
-			for i, addr := range addrs {
-				frames[len(addrs)-1-i] = names.name(s, addr)
+		keys = append(keys, key)
+		sizes = append(sizes, len(stacks))
+	}
+	shares := renderShares(sizes)
+
+	out := make([]WorkloadStacks, 0, len(picked))
+	for i, key := range keys {
+		stacks := picked[key]
+		ranked := rankedStacks(stacks)
+		kept := ranked[:shares[i]]
+		ws := WorkloadStacks{Namespace: key.Namespace, Workload: key.Workload, Stacks: make([]NamedStack, 0, len(kept)+1)}
+		for _, s := range kept {
+			stackFrames := s.stackFrames()
+			frames := make([]string, len(stackFrames))
+			for i, frame := range stackFrames {
+				frames[len(stackFrames)-1-i] = names.name(s, frame)
 			}
 			ws.Stacks = append(ws.Stacks, NamedStack{Frames: frames, Count: stacks[s]})
+		}
+		omitted := 0
+		for _, s := range ranked[len(kept):] {
+			omitted += stacks[s]
+		}
+		if omitted > 0 {
+			ws.Stacks = append(ws.Stacks, NamedStack{Frames: []string{OmittedStacksFrame}, Count: omitted})
 		}
 		out = append(out, ws)
 	}
@@ -218,11 +263,11 @@ func WritePprof(w io.Writer, profiles []WorkloadStacks, onCPU bool) error {
 	}
 
 	for _, ws := range profiles {
-		label := ws.Namespace + "/" + ws.Workload
+		labels := map[string][]string{"workload": {ws.Namespace + "/" + ws.Workload}}
 		for _, s := range ws.Stacks {
 			sample := &profile.Sample{
 				Value: []int64{int64(s.Count)},
-				Label: map[string][]string{"workload": {label}},
+				Label: labels,
 			}
 			if onCPU {
 				sample.Value = append(sample.Value, int64(s.Count)*samplePeriodNS)

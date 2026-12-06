@@ -10,6 +10,7 @@ import (
 type fakeClock struct {
 	at       time.Time
 	offset   int64
+	bracket  int64
 	ok       bool
 	measured int
 }
@@ -19,9 +20,9 @@ func installFakeClock(t *testing.T, offset int64) *fakeClock {
 	f := &fakeClock{at: time.Unix(1_700_000_000, 0), offset: offset, ok: true}
 	prevNow, prevSample, prevAnchor := now, sampleOffset, current.Load()
 	now = func() time.Time { return f.at }
-	sampleOffset = func() (int64, bool) {
+	sampleOffset = func() (reading, bool) {
 		f.measured++
-		return f.offset, f.ok
+		return reading{offset: f.offset, bracketNS: f.bracket}, f.ok
 	}
 	current.Store(nil)
 	t.Cleanup(func() {
@@ -123,7 +124,7 @@ func TestMeasureOffsetMatchesTheRealClocks(t *testing.T) {
 		t.Fatal("measureOffset failed")
 	}
 	again, _ := measureOffset()
-	if d := absDiff(measured, again); d > stepThreshold {
+	if d := absDiff(measured.offset, again.offset); d > stepThreshold {
 		t.Errorf("two back-to-back measurements differ by %v", time.Duration(d))
 	}
 }

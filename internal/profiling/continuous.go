@@ -10,6 +10,7 @@ import (
 
 	"github.com/gma1k/podtrace/internal/clock"
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/diagnose/stacktrace"
 	"github.com/gma1k/podtrace/internal/ebpf/oncpu"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/safeconv"
@@ -30,6 +31,21 @@ const (
 
 	maxFrameNameBytes = 4 << 10
 )
+
+// Byte bounds on the stacks the profiler keeps, over both windows.
+const (
+	maxWorkloadStackBytes = 192 << 20
+
+	maxRequestStackBytes = 64 << 20
+
+	stackEntryOverhead = 96
+)
+
+// stackEntryCost is what keeping one stack in a count map costs: its frames
+// and the map slot that holds them.
+func stackEntryCost(s stackKey) uint64 {
+	return uint64(len(s.frames)) + stackEntryOverhead
+}
 
 // ProfileSource names where a profile's stacks came from.
 type ProfileSource string
@@ -58,36 +74,102 @@ type WorkloadProfile struct {
 	SlowRequests *RequestProfile `json:"slowRequests,omitempty"`
 }
 
-// stackKey is one whole user stack in one process, innermost frame first.
+// stackKey is one whole user stack, innermost frame first.
 type stackKey struct {
 	pid      uint32
 	cgroupID uint64
 	frames   string
 }
 
+// stackFrame is one frame of a stack: an offset into the file carrying
+// buildID, or with no build ID a raw instruction pointer.
+type stackFrame struct {
+	buildID stacktrace.BuildID
+	addr    uint64
+}
+
+func (f stackFrame) located() bool { return f.buildID != stacktrace.BuildID{} }
+
+// How a frame is encoded in a stackKey: a tag byte, then the address, after
+// the build ID for a located frame.
+const (
+	frameTagAddress = 0
+	frameTagLocated = 1
+
+	addressFrameBytes = 1 + 8
+	locatedFrameBytes = 1 + stacktrace.BuildIDSize + 8
+)
+
 func newStackKey(pid uint32, cgroupID uint64, addrs []uint64) (stackKey, bool) {
-	buf := make([]byte, 0, 8*len(addrs))
+	frames := make([]stackFrame, len(addrs))
+	for i, addr := range addrs {
+		frames[i] = stackFrame{addr: addr}
+	}
+	return newFramesKey(pid, cgroupID, frames)
+}
+
+// newSampledStackKey keys a stack the sampler drained, with build IDs when
+// its stack map records them.
+func newSampledStackKey(s oncpu.Sample) (stackKey, bool) {
+	if len(s.Frames) == 0 {
+		return newStackKey(s.PID, s.CgroupID, s.Stack)
+	}
+	frames := make([]stackFrame, len(s.Frames))
+	for i, f := range s.Frames {
+		frames[i] = stackFrame{addr: f.Address}
+		if f.HasBuildID {
+			frames[i].buildID = f.BuildID
+		}
+	}
+	return newFramesKey(s.PID, s.CgroupID, frames)
+}
+
+func newFramesKey(pid uint32, cgroupID uint64, frames []stackFrame) (stackKey, bool) {
+	buf := make([]byte, 0, locatedFrameBytes*min(len(frames), config.MaxStackDepth))
 	n := 0
-	for _, addr := range addrs {
+	located := true
+	for _, f := range frames {
 		if n >= config.MaxStackDepth {
 			break
 		}
-		if addr == 0 {
-			continue
+		if f.located() {
+			buf = append(buf, frameTagLocated)
+			buf = append(buf, f.buildID[:]...)
+		} else {
+			if f.addr == 0 {
+				continue
+			}
+			buf = append(buf, frameTagAddress)
+			located = false
 		}
-		buf = binary.LittleEndian.AppendUint64(buf, addr)
+		buf = binary.LittleEndian.AppendUint64(buf, f.addr)
 		n++
 	}
 	if n == 0 {
 		return stackKey{}, false
 	}
+	if located {
+		pid, cgroupID = 0, 0
+	}
 	return stackKey{pid: pid, cgroupID: cgroupID, frames: string(buf)}, true
 }
 
-func (k stackKey) addrs() []uint64 {
-	out := make([]uint64, len(k.frames)/8)
-	for i := range out {
-		out[i] = binary.LittleEndian.Uint64([]byte(k.frames[8*i : 8*i+8]))
+// stackFrames decodes the key's frames.
+func (k stackKey) stackFrames() []stackFrame {
+	var out []stackFrame
+	for rest := k.frames; len(rest) > 0; {
+		var f stackFrame
+		if rest[0] == frameTagLocated && len(rest) >= locatedFrameBytes {
+			copy(f.buildID[:], rest[1:1+stacktrace.BuildIDSize])
+			f.addr = binary.LittleEndian.Uint64([]byte(rest[1+stacktrace.BuildIDSize : locatedFrameBytes]))
+			rest = rest[locatedFrameBytes:]
+		} else if rest[0] == frameTagAddress && len(rest) >= addressFrameBytes {
+			f.addr = binary.LittleEndian.Uint64([]byte(rest[1:addressFrameBytes]))
+			rest = rest[addressFrameBytes:]
+		} else {
+			break
+		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -103,13 +185,19 @@ type profileWindow struct {
 	workloads map[WorkloadKey]*workloadStacks
 	requests  map[WorkloadKey]*requestWindow
 	seen      capturedAt
+
+	namespaces map[string]int
+
+	workloadStackBytes uint64
+	requestStackBytes  uint64
 }
 
 func newProfileWindow() *profileWindow {
 	return &profileWindow{
-		workloads: map[WorkloadKey]*workloadStacks{},
-		requests:  map[WorkloadKey]*requestWindow{},
-		seen:      capturedAt{},
+		workloads:  map[WorkloadKey]*workloadStacks{},
+		requests:   map[WorkloadKey]*requestWindow{},
+		seen:       capturedAt{},
+		namespaces: map[string]int{},
 	}
 }
 
@@ -131,6 +219,8 @@ type ContinuousProfiler struct {
 	window    time.Duration
 
 	newResolver func() FrameResolver
+	buildIDs    BuildIDNamer
+	learned     learnedPIDs
 	lookup      MetadataLookup
 	now         func() time.Time
 
@@ -138,6 +228,26 @@ type ContinuousProfiler struct {
 
 	dropped  uint64
 	unjoined uint64
+
+	pendingStackBytes uint64
+}
+
+// BuildIDNamer names frames the sampler captured as a build ID and an offset
+// into the file carrying it, learning which file that is from live processes.
+type BuildIDNamer interface {
+	Known(id stacktrace.BuildID) bool
+	Learn(pid uint32)
+	LearnCgroup(cgroupID uint64)
+	Name(id stacktrace.BuildID, offset uint64) string
+	Describe(id stacktrace.BuildID, offset uint64) string
+}
+
+// UseBuildIDs names the sampler's build-ID frames with names.
+func (p *ContinuousProfiler) UseBuildIDs(names BuildIDNamer) {
+	if p == nil {
+		return
+	}
+	p.buildIDs = names
 }
 
 // MetadataLookup resolves a cgroup id to the workload that owns it.
@@ -229,21 +339,86 @@ func (p *ContinuousProfiler) Export(_ context.Context, batch []*events.Event) er
 func (p *ContinuousProfiler) addStackLocked(key WorkloadKey, stack stackKey, n int, atNS uint64) bool {
 	ws, seen := p.cur.workloads[key]
 	if !seen {
-		if len(p.cur.workloads) >= maxProfiledWorkloads {
+		if !p.admitWorkloadLocked(key.Namespace) {
 			p.dropped += safeconv.IntToUint64(n)
 			return false
 		}
 		ws = &workloadStacks{stacks: map[stackKey]int{}}
 		p.cur.workloads[key] = ws
+		p.cur.namespaces[key.Namespace]++
 	}
 	ws.samples += n
-	if _, seen := ws.stacks[stack]; !seen && len(ws.stacks) >= maxStacksPerWorkload {
-		p.dropped += safeconv.IntToUint64(n)
-		return true
+	if _, seen := ws.stacks[stack]; !seen {
+		cost := stackEntryCost(stack)
+		if len(ws.stacks) >= maxStacksPerWorkload || p.workloadStackBytesLocked()+cost > maxWorkloadStackBytes {
+			p.dropped += safeconv.IntToUint64(n)
+			return true
+		}
+		p.cur.workloadStackBytes += cost
 	}
 	ws.stacks[stack] += n
-	p.cur.seen.note(stack.pid, stack.cgroupID, atNS)
+	if stack.pid != 0 {
+		p.cur.seen.note(stack.pid, stack.cgroupID, atNS)
+	}
 	return true
+}
+
+func (p *ContinuousProfiler) workloadStackBytesLocked() uint64 {
+	return p.prev.workloadStackBytes + p.cur.workloadStackBytes
+}
+
+// admitWorkloadLocked reports whether the current window can take one more
+// workload of namespace.
+func (p *ContinuousProfiler) admitWorkloadLocked(namespace string) bool {
+	w := p.cur
+	if len(w.workloads) < maxProfiledWorkloads {
+		return true
+	}
+	namespaces := len(w.namespaces)
+	if w.namespaces[namespace] == 0 {
+		namespaces++
+	}
+	share := max(maxProfiledWorkloads/namespaces, 1)
+	if w.namespaces[namespace] >= share {
+		return false
+	}
+	victim, most := "", share
+	for ns, n := range w.namespaces {
+		if n > most || (n == most && n > share && ns < victim) {
+			victim, most = ns, n
+		}
+	}
+	if most <= share {
+		return false
+	}
+	var evict WorkloadKey
+	var least *workloadStacks
+	for key, ws := range w.workloads {
+		if key.Namespace != victim {
+			continue
+		}
+		if least == nil || ws.samples < least.samples || (ws.samples == least.samples && key.Workload > evict.Workload) {
+			evict, least = key, ws
+		}
+	}
+	p.evictWorkloadLocked(evict, least)
+	return true
+}
+
+// evictWorkloadLocked gives up a workload's stacks and requests in the
+// current window, counting its samples as dropped.
+func (p *ContinuousProfiler) evictWorkloadLocked(key WorkloadKey, ws *workloadStacks) {
+	w := p.cur
+	for s := range ws.stacks {
+		w.workloadStackBytes -= stackEntryCost(s)
+	}
+	p.dropped += safeconv.IntToUint64(ws.samples)
+	delete(w.workloads, key)
+	w.namespaces[key.Namespace]--
+	if rw, ok := w.requests[key]; ok {
+		w.requestStackBytes -= rw.stackBytes
+		delete(w.requests, key)
+	}
 }
 
 // rotateLocked ages the window on, discarding what is now two windows old.
@@ -258,12 +433,13 @@ func (p *ContinuousProfiler) rotateLocked() {
 }
 
 // IngestOnCPU folds one drain of the on-CPU sampler into the current window.
-// The first call switches the profiler's source and discards the sched_switch
-// stacks gathered before the sampler started.
+
 func (p *ContinuousProfiler) IngestOnCPU(d oncpu.Drained) {
 	if p == nil {
 		return
 	}
+	p.learnBuildIDs(d.Samples)
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -281,7 +457,7 @@ func (p *ContinuousProfiler) IngestOnCPU(d oncpu.Drained) {
 		if !ok {
 			continue
 		}
-		stack, ok := newStackKey(s.PID, s.CgroupID, s.Stack)
+		stack, ok := newSampledStackKey(s)
 		if !ok {
 			continue
 		}
@@ -413,37 +589,58 @@ func (p *ContinuousProfiler) Dropped() uint64 {
 	return p.dropped
 }
 
-// frameNames symbolises addresses for one snapshot, remembering each answer
-// and giving up on new addresses once the lookup budget is spent.
+// frameNames symbolises frames for one snapshot, remembering each answer
+// and giving up on new frames once the lookup budget is spent.
 type frameNames struct {
 	ctx      context.Context
 	resolver FrameResolver
+	buildIDs BuildIDNamer
 	seen     capturedAt
-	memo     map[frameAddr]string
+	memo     map[frameMemoKey]string
 	budget   int
 }
 
+// frameMemoKey is one frame as frameNames remembers it: a located frame on
+// its own, a raw address with the process it came from.
+type frameMemoKey struct {
+	pid      uint32
+	cgroupID uint64
+	frame    stackFrame
+}
+
+// newFrameNames must be called with symbolizeMu held.
 func (p *ContinuousProfiler) newFrameNames(ctx context.Context, seen capturedAt) *frameNames {
-	f := &frameNames{ctx: ctx, seen: seen, memo: map[frameAddr]string{}, budget: maxFrameLookups}
+	f := &frameNames{ctx: ctx, seen: seen, buildIDs: p.buildIDs, memo: map[frameMemoKey]string{}, budget: maxFrameLookups}
 	if p.newResolver != nil {
 		f.resolver = p.newResolver()
 	}
 	return f
 }
 
-// name symbolises one address of stack s.
-func (f *frameNames) name(s stackKey, addr uint64) string {
-	key := frameAddr{pid: s.pid, cgroupID: s.cgroupID, addr: addr}
+// name symbolises one frame of stack s.
+func (f *frameNames) name(s stackKey, frame stackFrame) string {
+	key := frameMemoKey{frame: frame}
+	if !frame.located() {
+		key.pid, key.cgroupID = s.pid, s.cgroupID
+	}
 	if n, ok := f.memo[key]; ok {
 		return n
 	}
 	var n string
-	if f.resolver != nil && f.budget > 0 {
+	switch {
+	case frame.located() && f.buildIDs == nil:
+		n = fmt.Sprintf("[build-id %x]+0x%x", frame.buildID[:4], frame.addr)
+	case frame.located() && f.budget > 0:
 		f.budget--
-		n = f.resolver.ResolveFrame(f.ctx, f.seen.origin(s.pid, s.cgroupID), addr)
+		n = f.buildIDs.Name(frame.buildID, frame.addr)
+	case frame.located():
+		n = f.buildIDs.Describe(frame.buildID, frame.addr)
+	case f.resolver != nil && f.budget > 0:
+		f.budget--
+		n = f.resolver.ResolveFrame(f.ctx, f.seen.origin(s.pid, s.cgroupID), frame.addr)
 	}
 	if n == "" {
-		n = fmt.Sprintf("0x%x", addr)
+		n = fmt.Sprintf("0x%x", frame.addr)
 	}
 	n = sanitize.Truncate(n, maxFrameNameBytes)
 	f.memo[key] = n
@@ -480,8 +677,8 @@ func selfFrames(stacks map[stackKey]int, names *frameNames, skipScheduler bool) 
 		c := stacks[s]
 		chosen := ""
 		skipped := false
-		for _, addr := range s.addrs() {
-			n := names.name(s, addr)
+		for _, frame := range s.stackFrames() {
+			n := names.name(s, frame)
 			if skipScheduler && isSchedulerFrame(n) {
 				skipped = true
 				continue

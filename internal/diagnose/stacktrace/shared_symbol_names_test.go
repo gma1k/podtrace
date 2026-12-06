@@ -140,7 +140,7 @@ func TestATableOverItsBudgetIsRefusedWhole(t *testing.T) {
 	if syms, _ := functionSymbols(f, 100*funcSymbolBytes+4); len(syms) != 100 {
 		t.Errorf("got %d symbols within an exact budget, want 100", len(syms))
 	}
-	if got := symbolCapacity(f, 0); got != 0 {
+	if got := symbolCapacity(f, elf.SHT_SYMTAB, 0); got != 0 {
 		t.Errorf("capacity with no budget = %d", got)
 	}
 }
@@ -150,10 +150,10 @@ func TestThe32BitSymbolEntrySizesTheCapacity(t *testing.T) {
 		FileHeader: elf.FileHeader{Class: elf.ELFCLASS32},
 		Sections:   []*elf.Section{{SectionHeader: elf.SectionHeader{Type: elf.SHT_SYMTAB, Size: 10 * elf.Sym32Size}}},
 	}
-	if got := symbolCapacity(f, maxCachedSymbolBytes); got != 10 {
+	if got := symbolCapacity(f, elf.SHT_SYMTAB, maxCachedSymbolBytes); got != 10 {
 		t.Errorf("capacity of ten 32-bit entries = %d", got)
 	}
-	if got := symbolCapacity(f, 3*funcSymbolBytes); got != 3 {
+	if got := symbolCapacity(f, elf.SHT_SYMTAB, 3*funcSymbolBytes); got != 3 {
 		t.Errorf("capacity within a three-symbol budget = %d", got)
 	}
 }

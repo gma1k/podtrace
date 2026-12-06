@@ -299,11 +299,20 @@ func loadSymbolTable(exePath string) *symbolTable {
 // functionSymbols returns f's named function symbols, sorted by address, and
 // what they hold on the heap.
 func functionSymbols(f *elf.File, budget int64) ([]funcSymbol, int64) {
+	if syms, held := functionSymbolsIn(f, elf.SHT_SYMTAB, budget); len(syms) > 0 {
+		return syms, held
+	}
+	return functionSymbolsIn(f, elf.SHT_DYNSYM, budget)
+}
+
+// functionSymbolsIn reads the function symbols of one symbol table.
+func functionSymbolsIn(f *elf.File, typ elf.SectionType, budget int64) ([]funcSymbol, int64) {
+	sizedOnly := typ == elf.SHT_DYNSYM
 	names := make(map[string]string)
-	out := make([]funcSymbol, 0, symbolCapacity(f, budget))
+	out := make([]funcSymbol, 0, symbolCapacity(f, typ, budget))
 	var held int64
-	err := safeelf.ForEachSymbol(f, elf.SHT_SYMTAB, func(name []byte, s safeelf.Symbol) bool {
-		if elf.ST_TYPE(s.Info) != elf.STT_FUNC || s.Value == 0 || len(name) == 0 {
+	err := safeelf.ForEachSymbol(f, typ, func(name []byte, s safeelf.Symbol) bool {
+		if elf.ST_TYPE(s.Info) != elf.STT_FUNC || s.Value == 0 || len(name) == 0 || (sizedOnly && s.Size == 0) {
 			return true
 		}
 		held += funcSymbolBytes
@@ -336,8 +345,8 @@ func functionSymbols(f *elf.File, budget int64) ([]funcSymbol, int64) {
 
 // symbolCapacity is how many function symbols f's symbol table can yield
 // within budget, so the slice holding them is allocated once.
-func symbolCapacity(f *elf.File, budget int64) int {
-	sec := f.SectionByType(elf.SHT_SYMTAB)
+func symbolCapacity(f *elf.File, typ elf.SectionType, budget int64) int {
+	sec := f.SectionByType(typ)
 	if sec == nil || budget <= 0 {
 		return 0
 	}

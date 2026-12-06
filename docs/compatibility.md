@@ -51,6 +51,11 @@ Linux 2023, Bottlerocket and COS (6.1), are above the floor.
 These are upstream versions. RHEL 9 ships 5.14 with many 5.15+ features
 backported; it has not been verified.
 
+Before loading, podtrace checks the floor. A kernel below 5.15 is refused
+with a message naming the floor, unless the kernel itself reports the BPF
+attach cookie: then it is a backport, such as RHEL 9's, and podtrace loads
+with a warning that the kernel is unverified.
+
 Verify:
 
 ```bash

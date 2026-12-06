@@ -41,8 +41,8 @@ func TestADeletedExecutableStillMatchesItsMappings(t *testing.T) {
 
 func TestAnUnreadableMapsFileIsNotTakenAsUnmapped(t *testing.T) {
 	t.Cleanup(pointProcfsAt(t, t.TempDir()))
-	if name, unmapped := (&stackResolver{}).otherMappedFile(93, "/bin/app", 0x401000); name != "" || unmapped {
-		t.Errorf("got (%q, %v); without maps the executable's own symbols must still be tried", name, unmapped)
+	if m, unmapped := (&stackResolver{}).otherMappedFile(93, "/bin/app", 0x401000); m.name != "" || unmapped {
+		t.Errorf("got (%q, %v); without maps the executable's own symbols must still be tried", m.name, unmapped)
 	}
 }
 
@@ -60,7 +60,8 @@ func TestAnAddressInALibraryIsNamedAfterTheLibrary(t *testing.T) {
 		0x7f0000200010: {"", false},
 		0xffffffff:     {"", true},
 	} {
-		name, unmapped := r.otherMappedFile(92, "/tmp/busybox (deleted)", addr)
+		m, unmapped := r.otherMappedFile(92, "/tmp/busybox (deleted)", addr)
+		name := m.name
 		if name != want.name || unmapped != want.unmapped {
 			t.Errorf("otherMappedFile(%#x) = (%q, %v), want (%q, %v)", addr, name, unmapped, want.name, want.unmapped)
 		}
@@ -93,8 +94,8 @@ func TestResolveNamesALibraryFrameAfterTheLibrary(t *testing.T) {
 	pid := processWithLibrary(t)
 	r := &stackResolver{cache: map[string]string{}}
 
-	if got := r.resolve(context.Background(), pid, 0x7f0000000123); got != "libc.so.6@0x7f0000000123" {
-		t.Errorf("resolve(libc frame) = %q, want libc.so.6@0x7f0000000123", got)
+	if got := r.resolve(context.Background(), pid, 0x7f0000000123); got != "libc.so.6+0x28123" {
+		t.Errorf("resolve(libc frame) = %q, want libc.so.6+0x28123, the frame's offset in the file", got)
 	}
 	if got := r.resolve(context.Background(), pid, 0xffffffff); got != "0xffffffff" {
 		t.Errorf("resolve(unmapped frame) = %q, want the raw address", got)
@@ -121,7 +122,7 @@ func TestAStackStopsAtItsFirstEmptyFrame(t *testing.T) {
 	}}}
 
 	got := GenerateStackTraceSectionWithContext(d, context.Background())
-	if !strings.Contains(got, "#0 libc.so.6@0x7f0000000123") {
+	if !strings.Contains(got, "#0 libc.so.6+0x28123") {
 		t.Fatalf("want the first frame resolved:\n%s", got)
 	}
 	if strings.Contains(got, "#1") || strings.Contains(got, "0x7f0000000456") {
@@ -141,8 +142,8 @@ func TestAnAddressIsNamedInAMapsFileLargerThanReadFileAllows(t *testing.T) {
 	fakeMaps(t, "94", b.String())
 	r := &stackResolver{}
 
-	if name, unmapped := r.otherMappedFile(94, "/bin/app", last+0x10); name != fmt.Sprintf("lib%d.so", (i-1)%2) || unmapped {
-		t.Fatalf("got (%q, %v) for the last mapping", name, unmapped)
+	if m, unmapped := r.otherMappedFile(94, "/bin/app", last+0x10); m.name != fmt.Sprintf("lib%d.so", (i-1)%2) || unmapped {
+		t.Fatalf("got (%q, %v) for the last mapping", m.name, unmapped)
 	}
 	ranges := r.allMaps["94|/bin/app"]
 	if len(ranges) != i || ranges[0].name != "lib0.so" || ranges[1].name != "lib1.so" {

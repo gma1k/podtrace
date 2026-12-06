@@ -15,7 +15,7 @@ shipped, see [CHANGELOG.md](CHANGELOG.md).
   are defined in [STABILITY.md](STABILITY.md). This document says what work
   moves toward them.
 
-## Where podtrace is today
+## Where Podtrace is today
 
 | | |
 |---|---|
@@ -23,7 +23,7 @@ shipped, see [CHANGELOG.md](CHANGELOG.md).
 | CRDs | 6, all at `podtrace.io/v1alpha1` |
 | End-to-end suites | 23 chainsaw scenarios |
 | Architectures | amd64 and arm64, both first-class and CI tested |
-| Minimum kernel | 5.8, with 6.1+ recommended |
+| Minimum kernel | 5.15, with 6.12+ recommended |
 | Minimum Kubernetes | 1.28, with 1.32 to 1.36 recommended |
 
 Full support matrix, including which probes need BTF, is in

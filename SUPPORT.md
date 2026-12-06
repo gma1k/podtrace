@@ -21,7 +21,7 @@ answers help the next person too.
 A few minutes of self-diagnosis usually shortens the round-trip by days:
 
 1. **Versions** — confirm your stack meets the floor in
-   [docs/compatibility.md](docs/compatibility.md): kernel 5.8+, BTF
+   [docs/compatibility.md](docs/compatibility.md): kernel 5.15+, BTF
    available, Kubernetes 1.28+.
 2. **Read the agent's own diagnostic surface** before logs:
    - `kubectl describe podtrace <name>` — the `Degraded` condition and

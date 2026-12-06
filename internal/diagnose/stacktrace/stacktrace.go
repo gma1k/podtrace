@@ -213,11 +213,13 @@ func (r *stackResolver) recordAddr2line(id fileID, known, resolved bool) {
 }
 
 // namedRange is one maps line reduced to what otherMappedFile reports: its
-// address range and the base name of a file other than the executable, ""
-// for the executable itself or an anonymous mapping.
+// address range, the file offset it maps from, and the base name of a file
+// other than the executable, "" for the executable itself or an anonymous
+// mapping.
 type namedRange struct {
 	start uint64
 	end   uint64
+	pgoff uint64
 	name  string
 }
 
@@ -270,12 +272,13 @@ func (r *stackResolver) resolve(ctx context.Context, pid uint32, addr uint64) st
 		return v
 	}
 	symAddrForTable := addr
-	if v, ok := r.translateAddr(pid, mapsPath, exePath, addr); ok {
+	v, translated := r.translateAddr(pid, mapsPath, exePath, addr)
+	if translated {
 		symAddrForTable = v
-	} else if other, unmapped := r.otherMappedFile(pid, mapsPath, addr); other != "" || unmapped {
+	} else if other, unmapped := r.otherMappedFile(pid, mapsPath, addr); other.name != "" || unmapped {
 		v := fmt.Sprintf("0x%x", addr)
-		if other != "" {
-			v = fmt.Sprintf("%s@0x%x", other, addr)
+		if other.name != "" {
+			v = r.nameInMappedFile(pid, other, addr)
 		}
 		r.cache[key] = v
 		return v
@@ -286,6 +289,9 @@ func (r *stackResolver) resolve(ctx context.Context, pid uint32, addr uint64) st
 	}
 
 	unresolved := fmt.Sprintf("%s@0x%x", filepath.Base(mapsPath), addr)
+	if translated {
+		unresolved = fileRelativeFrame(filepath.Base(mapsPath), symAddrForTable)
+	}
 	id, known := statFileID(exePath)
 	if !r.addr2lineAllowed(id, known) {
 		r.cache[key] = unresolved
@@ -319,10 +325,7 @@ func (r *stackResolver) symbolTables() *symbolTableCache {
 	return sharedSymbolTables
 }
 
-// exeLink is the kernel's link to the file pid is executing. Opening it
-// reaches that exact inode without walking the name readlink reports, which
-// the traced process controls: it may since have been replaced by a FIFO
-// that blocks the open, or by a symlink that leads out of the container.
+// exeLink is the kernel's link to the file pid is executing.
 func exeLink(pid uint32) string {
 	return filepath.Join(config.ProcBasePath, strconv.FormatUint(uint64(pid), 10), "exe")
 }
@@ -379,10 +382,10 @@ func (r *stackResolver) exeMappings(pid uint32, exePath string) []exeMapping {
 
 const deletedSuffix = " (deleted)"
 
-// otherMappedFile names the file other than the executable mapped at addr in
-// pid, such as libc.so.6 or [vdso]; "" when addr is in the executable, in an
-// anonymous mapping, or the maps cannot be read.
-func (r *stackResolver) otherMappedFile(pid uint32, exePath string, addr uint64) (name string, unmapped bool) {
+// otherMappedFile finds the mapping of a file other than the executable at
+// addr in pid, such as libc.so.6 or [vdso]; one with no name when addr is in
+// the executable, in an anonymous mapping, or the maps cannot be read.
+func (r *stackResolver) otherMappedFile(pid uint32, exePath string, addr uint64) (mapped namedRange, unmapped bool) {
 	if r.allMaps == nil {
 		r.allMaps = make(map[string][]namedRange)
 	}
@@ -394,10 +397,26 @@ func (r *stackResolver) otherMappedFile(pid uint32, exePath string, addr uint64)
 	}
 	for _, m := range ranges {
 		if addr >= m.start && addr < m.end {
-			return m.name, false
+			return m, false
 		}
 	}
-	return "", len(ranges) > 0
+	return namedRange{}, len(ranges) > 0
+}
+
+// nameInMappedFile names addr inside a file other than the executable: its
+// function from the file's own symbols, read through the process's map_files
+// link to the inode it maps, or else the file and the address within it.
+func (r *stackResolver) nameInMappedFile(pid uint32, m namedRange, addr uint64) string {
+	if strings.HasPrefix(m.name, "[") {
+		return fileRelativeFrame(m.name, addr-m.start)
+	}
+	opener := filepath.Join(config.ProcBasePath, strconv.FormatUint(uint64(pid), 10), "map_files",
+		fmt.Sprintf("%x-%x", m.start, m.end))
+	vaddr := fileOffsetToVaddr(r.loadSegments(opener), addr-m.start+m.pgoff)
+	if name := r.symbolTables().get(opener).lookupAt(opener, vaddr); name != "" {
+		return name
+	}
+	return fileRelativeFrame(m.name, vaddr)
 }
 
 // mappedRanges reads pid's maps keeping only base names, interned, so the
@@ -406,7 +425,7 @@ func mappedRanges(pid uint32, exe string) []namedRange {
 	var ranges []namedRange
 	names := make(map[string]string)
 	if err := procmaps.ScanProcess(pid, func(e procmaps.Entry) bool {
-		m := namedRange{start: e.Start, end: e.End}
+		m := namedRange{start: e.Start, end: e.End, pgoff: e.Offset}
 		if e.Path != "" && e.Path != exe {
 			base := filepath.Base(e.Path)
 			if interned, seen := names[base]; seen {
@@ -451,6 +470,12 @@ func readLoadSegments(exePath string) (out []loadSegment) {
 	if err != nil {
 		return nil
 	}
+	return loadSegmentsOf(ef)
+}
+
+// loadSegmentsOf returns an ELF's PT_LOAD program headers.
+func loadSegmentsOf(ef *elf.File) []loadSegment {
+	var out []loadSegment
 	for _, p := range ef.Progs {
 		if p.Type == elf.PT_LOAD {
 			out = append(out, loadSegment{off: p.Off, vaddr: p.Vaddr, filesz: p.Filesz})

@@ -124,12 +124,16 @@ func TestTheRequestBoundsHold(t *testing.T) {
 	}
 
 	many := map[stackKey]int{}
+	dropped := q.dropped
 	for i := 0; i < maxStacksPerRequest+5; i++ {
 		s, _ := newStackKey(1, 0, []uint64{uint64(i + 1)})
-		addBounded(many, s, 1)
+		q.addRequestStackLocked(many, s, 1)
 	}
 	if len(many) != maxStacksPerRequest {
 		t.Errorf("one request kept %d stacks", len(many))
+	}
+	if got := q.dropped - dropped; got != 5 {
+		t.Errorf("dropped %d samples past the per-request cap, want 5", got)
 	}
 }
 

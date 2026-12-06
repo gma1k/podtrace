@@ -8,6 +8,7 @@
 package oncpu
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -67,13 +68,26 @@ type Done struct {
 }
 
 // Sample is one drained count: how many times a process was seen running one
-// stack, and the request it was serving if the sampler knew of one.
+// stack, and the request it was serving if the sampler knew of one. The stack
+// is Frames when the stack map records build IDs, and Stack otherwise.
 type Sample struct {
 	CgroupID      uint64
 	PID           uint32
 	CorrelationID uint64
 	Stack         []uint64
+	Frames        []Frame
 	Count         uint64
+}
+
+// BuildIDSize is the length of a build ID as the kernel records it, longer
+// IDs cut and shorter ones zero-padded.
+const BuildIDSize = 20
+
+// Frame is one frame of a stack the kernel captured with build IDs.
+type Frame struct {
+	BuildID    [BuildIDSize]byte
+	HasBuildID bool
+	Address    uint64
 }
 
 // Completion is a served request the attribution hooks saw finish.
@@ -103,6 +117,64 @@ type Maps struct {
 	Stacks   *ebpf.Map
 	Requests *ebpf.Map
 	Lost     *ebpf.Map
+}
+
+// StacksRecordBuildIDs reports whether a loaded stack map records each frame
+// as a build ID and file offset.
+func StacksRecordBuildIDs(m *ebpf.Map) bool {
+	return m != nil && m.Flags()&BuildIDStackFlags != 0 && m.ValueSize() == BuildIDStackValueSize
+}
+
+// The layout of struct bpf_stack_build_id, one frame of a build-ID stack map.
+const (
+	buildIDFrameSize = 32
+
+	buildIDStatusOffset  = 0
+	buildIDOffset        = 4
+	buildIDAddressOffset = 24
+
+	buildIDStatusEmpty = 0
+	buildIDStatusValid = 1
+	buildIDStatusIP    = 2
+)
+
+// maxFileOffset bounds the offset a real frame can have into the file it
+// runs: no executable file comes near it.
+const maxFileOffset = uint64(1) << 40
+
+// BuildIDStackValueSize is the value size of a build-ID stack map holding
+// stacks as deep as the sampler records.
+const BuildIDStackValueSize = stackDepth * buildIDFrameSize
+
+// BuildIDStackFlags is the map flag that makes a stack map record build IDs,
+// BPF_F_STACK_BUILD_ID in the kernel's ABI.
+const BuildIDStackFlags = 0x20
+
+// decodeBuildIDStack reads the frames of one build-ID stack map value, which
+// end at the first empty frame.
+func decodeBuildIDStack(raw []byte) []Frame {
+	var out []Frame
+	for i := 0; i+buildIDFrameSize <= len(raw); i += buildIDFrameSize {
+		rec := raw[i : i+buildIDFrameSize]
+		address := binary.NativeEndian.Uint64(rec[buildIDAddressOffset:])
+		switch binary.NativeEndian.Uint32(rec[buildIDStatusOffset:]) {
+		case buildIDStatusValid:
+			if address >= maxFileOffset {
+				return out
+			}
+			f := Frame{HasBuildID: true, Address: address}
+			copy(f.BuildID[:], rec[buildIDOffset:buildIDAddressOffset])
+			out = append(out, f)
+		case buildIDStatusIP:
+			if address == 0 {
+				return out
+			}
+			out = append(out, Frame{Address: address})
+		default:
+			return out
+		}
+	}
+	return out
 }
 
 // MapsFrom picks the sampler's maps out of a loaded collection.
@@ -141,11 +213,20 @@ func SetFlags(m *ebpf.Map, flags uint32) error {
 }
 
 // Drain reads and clears everything the sampler recorded since the last
-// drain. seen carries the lost-sample totals between drains of the same maps;
-// a nil seen reports the counters' whole totals.
+// drain. seen carries the lost-sample totals between drains of the same maps.
 func Drain(m Maps, seen *LostTotals) (Drained, error) {
 	counts := m.Counts.Iterate()
 	requests := m.Requests.Iterate()
+	var lookupFrames func(uint32) ([]Frame, error)
+	if StacksRecordBuildIDs(m.Stacks) {
+		lookupFrames = func(id uint32) ([]Frame, error) {
+			raw := make([]byte, BuildIDStackValueSize)
+			if err := m.Stacks.Lookup(id, raw); err != nil {
+				return nil, err
+			}
+			return decodeBuildIDStack(raw), nil
+		}
+	}
 	return drain(drainIO{
 		nextCount: counts.Next,
 		countErr:  counts.Err,
@@ -153,6 +234,7 @@ func Drain(m Maps, seen *LostTotals) (Drained, error) {
 		lookupStack: func(id uint32, out *[stackDepth]uint64) error {
 			return m.Stacks.Lookup(id, out)
 		},
+		lookupFrames:  lookupFrames,
 		deleteStack:   func(id uint32) error { return m.Stacks.Delete(id) },
 		liveCounts:    func() []countRow { return liveCounts(m.Counts.Iterate()) },
 		nextRequest:   requests.Next,
@@ -174,6 +256,7 @@ type drainIO struct {
 	countErr      func() error
 	takeCount     func(key *Key, count *uint64) error
 	lookupStack   func(uint32, *[stackDepth]uint64) error
+	lookupFrames  func(uint32) ([]Frame, error)
 	deleteStack   func(uint32) error
 	liveCounts    func() []countRow
 	nextRequest   func(key, value any) bool
@@ -213,17 +296,14 @@ func drain(io drainIO, seen *LostTotals) (Drained, error) {
 		}
 	}
 
-	stacks := map[uint32][]uint64{}
+	stacks := map[uint32]readStack{}
 	for i, k := range keys {
 		stack, seen := stacks[k.StackID]
 		if !seen {
-			var ips [stackDepth]uint64
-			if err := io.lookupStack(k.StackID, &ips); err == nil {
-				stack = trimStack(ips[:])
-			}
+			stack, _ = io.readStack(k.StackID)
 			stacks[k.StackID] = stack
 		}
-		if len(stack) == 0 {
+		if stack.empty() {
 			out.Unresolved += rows[i]
 			continue
 		}
@@ -231,7 +311,8 @@ func drain(io drainIO, seen *LostTotals) (Drained, error) {
 			CgroupID:      k.CgroupID,
 			PID:           k.PID,
 			CorrelationID: k.CorrelationID,
-			Stack:         stack,
+			Stack:         stack.ips,
+			Frames:        stack.frames,
 			Count:         rows[i],
 		})
 	}
@@ -317,8 +398,7 @@ func takeOrphanedCounts(io drainIO, deleted map[uint32]struct{}) (uint64, error)
 		if _, gone := deleted[r.key.StackID]; !gone {
 			continue
 		}
-		var ips [stackDepth]uint64
-		if io.lookupStack(r.key.StackID, &ips) == nil {
+		if _, present := io.readStack(r.key.StackID); present {
 			continue
 		}
 		key, count := r.key, r.count
@@ -328,6 +408,31 @@ func takeOrphanedCounts(io drainIO, deleted map[uint32]struct{}) (uint64, error)
 		lost += count
 	}
 	return lost, nil
+}
+
+// readStack is one stack as the map holds it: build-ID frames when the map
+// records them, instruction pointers otherwise.
+type readStack struct {
+	ips    []uint64
+	frames []Frame
+}
+
+func (s readStack) empty() bool { return len(s.ips) == 0 && len(s.frames) == 0 }
+
+// readStack looks up one stack, reporting whether the map still holds it.
+func (io drainIO) readStack(id uint32) (readStack, bool) {
+	if io.lookupFrames != nil {
+		frames, err := io.lookupFrames(id)
+		if err != nil {
+			return readStack{}, false
+		}
+		return readStack{frames: frames}, true
+	}
+	var ips [stackDepth]uint64
+	if err := io.lookupStack(id, &ips); err != nil {
+		return readStack{}, false
+	}
+	return readStack{ips: trimStack(ips[:])}, true
 }
 
 // trimStack cuts the zero padding bpf_get_stackid leaves after the last frame.

@@ -412,6 +412,7 @@ func buildExporters(router *Router, metrics *Metrics, enricher *PodEnricher, pee
 	if config.ContinuousProfilingEnabled {
 		profiler = profiling.NewContinuousProfiler(func() profiling.FrameResolver { return stacktrace.NewResolver() },
 			enricherLookup(enricher))
+		profiler.UseBuildIDs(stacktrace.NewBuildIDIndex())
 		exporters = append(exporters, profiler)
 		logger.Info("continuous profiling enabled",
 			"source", "sched_switch user stacks until the on-CPU sampler starts",
