@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/cilium/ebpf"
-	"golang.org/x/sys/unix"
 )
 
 const SampleHz = 99
@@ -123,7 +122,7 @@ type Maps struct {
 // StacksRecordBuildIDs reports whether a loaded stack map records each frame
 // as a build ID and file offset.
 func StacksRecordBuildIDs(m *ebpf.Map) bool {
-	return m != nil && m.Flags()&unix.BPF_F_STACK_BUILD_ID != 0 && m.ValueSize() == BuildIDStackValueSize
+	return m != nil && m.Flags()&BuildIDStackFlags != 0 && m.ValueSize() == BuildIDStackValueSize
 }
 
 // The layout of struct bpf_stack_build_id, one frame of a build-ID stack map.
@@ -147,8 +146,9 @@ const maxFileOffset = uint64(1) << 40
 // stacks as deep as the sampler records.
 const BuildIDStackValueSize = stackDepth * buildIDFrameSize
 
-// BuildIDStackFlags is the map flag that makes a stack map record build IDs.
-const BuildIDStackFlags = unix.BPF_F_STACK_BUILD_ID
+// BuildIDStackFlags is the map flag that makes a stack map record build IDs,
+// BPF_F_STACK_BUILD_ID in the kernel's ABI.
+const BuildIDStackFlags = 0x20
 
 // decodeBuildIDStack reads the frames of one build-ID stack map value, which
 // end at the first empty frame.
