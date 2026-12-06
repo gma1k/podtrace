@@ -132,7 +132,8 @@ func ExportJSON(d Diagnostician) ExportData {
 		})
 	}
 
-	issues := detector.DetectIssues(allEvents, d.ErrorRateThreshold(), d.RTTSpikeThreshold())
+	issues := detector.DetectIssuesWithResourcePeaks(allEvents, analyzer.SignalsOf(d, d.GetEvents).ResourcePeaks(),
+		d.ErrorRateThreshold(), d.RTTSpikeThreshold())
 	data.PotentialIssues = detector.Strings(issues)
 
 	return data

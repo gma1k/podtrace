@@ -78,9 +78,9 @@ func TestAFrameInARunningPIEBinaryIsNamed(t *testing.T) {
 	pid, entry := startPIEProcess(t)
 
 	r := NewResolver()
-	got := r.Resolve(context.Background(), uint32(pid), entry+1)
+	got := r.ResolveFrame(context.Background(), Origin{PID: uint32(pid)}, entry+1)
 	if got != "main.TargetFunction" {
-		t.Errorf("Resolve(pid %d, %#x) = %q, want main.TargetFunction.\n\n"+
+		t.Errorf("ResolveFrame(pid %d, %#x) = %q, want main.TargetFunction.\n\n"+
 			"A PIE binary runs at a random base, so its addresses must be translated through "+
 			"/proc/<pid>/maps before a symbol lookup. The mappings were matched against the "+
 			"host-side path /proc/<pid>/root/<exe>, which maps never names, so translation "+

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gma1k/podtrace/internal/clock"
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/diagnose/stacktrace"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/sanitize"
 )
@@ -31,9 +32,10 @@ func safeInt64(v uint64) int64 {
 	return int64(v)
 }
 
-// FrameResolver renders one captured instruction pointer.
+// FrameResolver renders one instruction pointer captured in origin's address
+// space, refusing to name it from a process that reused origin's pid.
 type FrameResolver interface {
-	Resolve(ctx context.Context, pid uint32, addr uint64) string
+	ResolveFrame(ctx context.Context, origin stacktrace.Origin, addr uint64) string
 }
 
 // FrameCount holds a stack frame address/symbol and how many times it appeared
@@ -138,6 +140,7 @@ func Correlate(
 
 	pidStats := map[uint32]*ProcessCPU{}
 	frameAgg := map[frameAddr]int{}
+	seen := capturedAt{}
 
 	for _, e := range allEvents {
 		if e == nil || e.Type != events.EventSchedSwitch {
@@ -169,8 +172,9 @@ func Correlate(
 					if addr == 0 {
 						continue
 					}
-					frameAgg[frameAddr{pid: e.PID, addr: addr}]++
+					frameAgg[frameAddr{pid: e.PID, cgroupID: e.CgroupID, addr: addr}]++
 				}
+				seen.note(e.PID, e.CgroupID, e.Timestamp)
 			}
 		}
 	}
@@ -188,7 +192,7 @@ func Correlate(
 		result.CPUHotProcesses = result.CPUHotProcesses[:10]
 	}
 
-	result.HotFrames, result.SchedulerFrames = symbolizeHotFramesHidingScheduler(ctx, frameAgg, resolver)
+	result.HotFrames, result.SchedulerFrames = symbolizeHotFramesHidingScheduler(ctx, frameAgg, seen, resolver)
 
 	if len(allEvents) > 0 {
 		result.StartTime = clock.BPFTimestampToWall(allEvents[0].Timestamp)
@@ -198,26 +202,47 @@ func Correlate(
 	return result
 }
 
-// frameAddr is one captured instruction pointer, kept with the pid whose
+// frameAddr is one captured instruction pointer, kept with the process whose
 // address space it belongs to: user addresses are only meaningful against that
 // process's mappings, so aggregating on the address alone would merge frames
 // from unrelated binaries.
 type frameAddr struct {
-	pid  uint32
-	addr uint64
+	pid      uint32
+	cgroupID uint64
+	addr     uint64
+}
+
+// processKey is one process as its events saw it.
+type processKey struct {
+	pid      uint32
+	cgroupID uint64
+}
+
+// capturedAt is when each process's stacks were last captured, in
+// bpf_ktime_get_ns nanoseconds.
+type capturedAt map[processKey]uint64
+
+func (c capturedAt) note(pid uint32, cgroupID, atNS uint64) {
+	k := processKey{pid: pid, cgroupID: cgroupID}
+	c[k] = max(c[k], atNS)
+}
+
+// origin is where a frame of pid in cgroupID was captured.
+func (c capturedAt) origin(pid uint32, cgroupID uint64) stacktrace.Origin {
+	return stacktrace.Origin{PID: pid, CgroupID: cgroupID, AtNS: c[processKey{pid: pid, cgroupID: cgroupID}]}
 }
 
 // symbolizeHotFrames turns raw addresses into named frames, keeping only the
 // ones worth printing.
-func symbolizeHotFrames(ctx context.Context, counts map[frameAddr]int, resolver FrameResolver) []FrameCount {
-	frames, _ := symbolizeHotFramesHidingScheduler(ctx, counts, resolver)
+func symbolizeHotFrames(ctx context.Context, counts map[frameAddr]int, seen capturedAt, resolver FrameResolver) []FrameCount {
+	frames, _ := symbolizeHotFramesHidingScheduler(ctx, counts, seen, resolver)
 	return frames
 }
 
 // symbolizeHotFramesHidingScheduler is symbolizeHotFrames that also reports how
 // many frame hits it hid as Go scheduler machinery, so a profile that is all
 // scheduler can say so instead of looking empty.
-func symbolizeHotFramesHidingScheduler(ctx context.Context, counts map[frameAddr]int, resolver FrameResolver) ([]FrameCount, int) {
+func symbolizeHotFramesHidingScheduler(ctx context.Context, counts map[frameAddr]int, seen capturedAt, resolver FrameResolver) ([]FrameCount, int) {
 	if len(counts) == 0 {
 		return nil, 0
 	}
@@ -239,6 +264,9 @@ func symbolizeHotFramesHidingScheduler(ctx context.Context, counts map[frameAddr
 		if ranked[i].frame.pid != ranked[j].frame.pid {
 			return ranked[i].frame.pid < ranked[j].frame.pid
 		}
+		if ranked[i].frame.cgroupID != ranked[j].frame.cgroupID {
+			return ranked[i].frame.cgroupID < ranked[j].frame.cgroupID
+		}
 		return ranked[i].frame.addr < ranked[j].frame.addr
 	})
 
@@ -256,13 +284,16 @@ func symbolizeHotFramesHidingScheduler(ctx context.Context, counts map[frameAddr
 		if fa.pid != fb.pid {
 			return fa.pid < fb.pid
 		}
+		if fa.cgroupID != fb.cgroupID {
+			return fa.cgroupID < fb.cgroupID
+		}
 		return fa.addr < fb.addr
 	})
 	names := make([]string, len(top))
 	for _, idx := range byProcess {
 		f := top[idx].frame
 		if resolver != nil {
-			names[idx] = resolver.Resolve(ctx, f.pid, f.addr)
+			names[idx] = resolver.ResolveFrame(ctx, seen.origin(f.pid, f.cgroupID), f.addr)
 		}
 		if names[idx] == "" {
 			names[idx] = fmt.Sprintf("0x%x", f.addr)

@@ -146,16 +146,21 @@ func sortTargetCounts(out []TargetCount) {
 	})
 }
 
-// TargetAddrs pairs a DNS name with the distinct addresses it resolved to.
+// MaxResolvedAddrsPerName bounds the addresses kept for one DNS name.
+const MaxResolvedAddrsPerName = 8
+
+// TargetAddrs pairs a DNS name with the first MaxResolvedAddrsPerName
+// distinct addresses it resolved to, and how many distinct addresses there
+// were in all.
 type TargetAddrs struct {
-	Target string
-	Addrs  []string
+	Target   string
+	Addrs    []string
+	Distinct int
 }
 
 // ResolvedAddresses aggregates the resolved A/AAAA addresses seen per DNS name
-// across response events.
+// across response events, names with the most distinct addresses first.
 func ResolvedAddresses(responses []*events.Event) []TargetAddrs {
-	var order []string
 	byName := make(map[string]*TargetAddrs)
 	seen := make(map[string]map[string]struct{})
 	for _, e := range responses {
@@ -172,21 +177,26 @@ func ResolvedAddresses(responses []*events.Event) []TargetAddrs {
 				ta = &TargetAddrs{Target: e.Target}
 				byName[e.Target] = ta
 				seen[e.Target] = make(map[string]struct{})
-				order = append(order, e.Target)
 			}
 			if _, dup := seen[e.Target][addr]; dup {
 				continue
 			}
 			seen[e.Target][addr] = struct{}{}
-			ta.Addrs = append(ta.Addrs, addr)
+			ta.Distinct++
+			if len(ta.Addrs) < MaxResolvedAddrsPerName {
+				ta.Addrs = append(ta.Addrs, addr)
+			}
 		}
 	}
-	out := make([]TargetAddrs, 0, len(order))
-	for _, name := range order {
-		out = append(out, *byName[name])
+	out := make([]TargetAddrs, 0, len(byName))
+	for _, ta := range byName {
+		out = append(out, *ta)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return len(out[i].Addrs) > len(out[j].Addrs)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Distinct != out[j].Distinct {
+			return out[i].Distinct > out[j].Distinct
+		}
+		return out[i].Target < out[j].Target
 	})
 	return out
 }

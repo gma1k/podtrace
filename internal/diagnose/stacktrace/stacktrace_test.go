@@ -195,15 +195,12 @@ func TestStackResolver_ZeroAddr(t *testing.T) {
 	}
 }
 
-// TestStackResolver_KernelAddress exercises the kernel-address branch:
-// a kernel-range address routes through defaultKallsyms; with no symbols
-// loaded it falls back to the 0x%x hex form rather than touching procfs.
 func TestStackResolver_KernelAddress(t *testing.T) {
 	r := &stackResolver{cache: make(map[string]string)}
 	const kernelAddr = uint64(0xffffffff81000000)
 	got := r.resolve(context.Background(), 1, kernelAddr)
-	if got == "" {
-		t.Fatal("kernel address must resolve to a non-empty string")
+	if got != "[invalid user frame 0xffffffff81000000]" {
+		t.Fatalf("kernel-range user frame = %q", got)
 	}
 }
 

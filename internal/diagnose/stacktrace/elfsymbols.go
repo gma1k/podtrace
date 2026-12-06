@@ -12,6 +12,7 @@ import (
 	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 	"github.com/gma1k/podtrace/internal/hostfs"
 	"github.com/gma1k/podtrace/internal/safeconv"
+	"github.com/gma1k/podtrace/internal/sanitize"
 )
 
 // symbolTable names instruction pointers from an executable's own symbols,
@@ -296,9 +297,7 @@ func loadSymbolTable(exePath string) *symbolTable {
 }
 
 // functionSymbols returns f's named function symbols, sorted by address, and
-// what they hold on the heap. The table is read entry by entry rather than
-// through debug/elf, which builds an 80-byte record and a copy of the name
-// for every symbol of every kind.
+// what they hold on the heap.
 func functionSymbols(f *elf.File, budget int64) ([]funcSymbol, int64) {
 	names := make(map[string]string)
 	out := make([]funcSymbol, 0, symbolCapacity(f, budget))
@@ -308,11 +307,18 @@ func functionSymbols(f *elf.File, budget int64) ([]funcSymbol, int64) {
 			return true
 		}
 		held += funcSymbolBytes
+		if len(name) > maxFunctionNameLen {
+			name = name[:maxFunctionNameLen+1]
+		}
 		interned, ok := names[string(name)]
 		if !ok {
-			interned = string(name)
-			names[interned] = interned
+			key := string(name)
+			interned = sanitize.Truncate(key, maxFunctionNameLen)
+			names[key] = interned
 			held += int64(len(interned))
+			if interned != key {
+				held += int64(len(key))
+			}
 		}
 		if held > budget {
 			return false

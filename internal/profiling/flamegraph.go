@@ -65,11 +65,12 @@ func (p *ContinuousProfiler) Stacks(ctx context.Context, sel StackSelection) []W
 			}
 		}
 	}
+	seen := p.seenLocked()
 	p.mu.Unlock()
 
 	p.symbolizeMu.Lock()
 	defer p.symbolizeMu.Unlock()
-	names := p.newFrameNames(ctx)
+	names := p.newFrameNames(ctx, seen)
 
 	out := make([]WorkloadStacks, 0, len(picked))
 	for key, stacks := range picked {
@@ -78,7 +79,7 @@ func (p *ContinuousProfiler) Stacks(ctx context.Context, sel StackSelection) []W
 			addrs := s.addrs()
 			frames := make([]string, len(addrs))
 			for i, addr := range addrs {
-				frames[len(addrs)-1-i] = names.name(s.pid, addr)
+				frames[len(addrs)-1-i] = names.name(s, addr)
 			}
 			ws.Stacks = append(ws.Stacks, NamedStack{Frames: frames, Count: stacks[s]})
 		}

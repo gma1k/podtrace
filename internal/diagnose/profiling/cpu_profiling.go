@@ -80,12 +80,19 @@ func GenerateProcessCPUReport(allEvents []*events.Event, duration time.Duration,
 		}
 	}
 
-	sort.Slice(podProcesses, func(i, j int) bool {
-		return podProcesses[i].cpuPercent > podProcesses[j].cpuPercent
-	})
-	sort.Slice(kernelProcesses, func(i, j int) bool {
-		return kernelProcesses[i].cpuPercent > kernelProcesses[j].cpuPercent
-	})
+	byCPU := func(rows []cpuUsageInfo) func(i, j int) bool {
+		return func(i, j int) bool {
+			if rows[i].cpuPercent != rows[j].cpuPercent {
+				return rows[i].cpuPercent > rows[j].cpuPercent
+			}
+			if rows[i].name != rows[j].name {
+				return rows[i].name < rows[j].name
+			}
+			return rows[i].pid < rows[j].pid
+		}
+	}
+	sort.Slice(podProcesses, byCPU(podProcesses))
+	sort.Slice(kernelProcesses, byCPU(kernelProcesses))
 
 	podCPUPercent, kernelCPUPercent := 0.0, 0.0
 	for _, info := range podProcesses {

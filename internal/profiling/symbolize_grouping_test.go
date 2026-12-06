@@ -4,13 +4,15 @@ import (
 	"context"
 	"fmt"
 	"testing"
+
+	"github.com/gma1k/podtrace/internal/diagnose/stacktrace"
 )
 
 type orderRecorder struct{ pids []uint32 }
 
-func (r *orderRecorder) Resolve(_ context.Context, pid uint32, addr uint64) string {
-	r.pids = append(r.pids, pid)
-	return fmt.Sprintf("p%d_%x", pid, addr)
+func (r *orderRecorder) ResolveFrame(_ context.Context, origin stacktrace.Origin, addr uint64) string {
+	r.pids = append(r.pids, origin.PID)
+	return fmt.Sprintf("p%d_%x", origin.PID, addr)
 }
 
 func interleavedCounts() map[frameAddr]int {
@@ -24,7 +26,7 @@ func interleavedCounts() map[frameAddr]int {
 
 func TestFramesAreResolvedOneProcessAtATime(t *testing.T) {
 	r := &orderRecorder{}
-	symbolizeHotFrames(context.Background(), interleavedCounts(), r)
+	symbolizeHotFrames(context.Background(), interleavedCounts(), capturedAt{}, r)
 
 	seen := map[uint32]bool{}
 	for i, pid := range r.pids {
@@ -41,7 +43,7 @@ func TestFramesAreResolvedOneProcessAtATime(t *testing.T) {
 func TestGroupingDoesNotChangeTheResult(t *testing.T) {
 	counts := interleavedCounts()
 
-	got := symbolizeHotFrames(context.Background(), counts, &orderRecorder{})
+	got := symbolizeHotFrames(context.Background(), counts, capturedAt{}, &orderRecorder{})
 
 	if len(got) == 0 {
 		t.Fatal("no frames returned")
@@ -63,7 +65,7 @@ func TestOnlyTheTopFramesAreResolvedEvenWhenGrouped(t *testing.T) {
 		counts[frameAddr{pid: uint32(1 + i%5), addr: uint64(i)}] = i + 1
 	}
 	r := &orderRecorder{}
-	symbolizeHotFrames(context.Background(), counts, r)
+	symbolizeHotFrames(context.Background(), counts, capturedAt{}, r)
 
 	if len(r.pids) != maxSymbolizedFrames {
 		t.Errorf("resolved %d frames, want %d; grouping must not widen what is resolved",

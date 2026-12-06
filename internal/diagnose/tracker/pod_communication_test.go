@@ -80,13 +80,13 @@ func TestPodCommunicationTracker_ProcessEvent_NonNetwork(t *testing.T) {
 func TestGeneratePodCommunicationReport(t *testing.T) {
 	summaries := []PodCommunicationSummary{
 		{
-			Target:          "service-1",
-			Namespace:       "default",
-			ConnectionCount: 10,
-			TotalBytes:      1024,
-			AvgLatency:      time.Millisecond * 10,
-			ErrorCount:      0,
-			LastSeen:        time.Now(),
+			Target:            "service-1",
+			Namespace:         "default",
+			ConnectionCount:   10,
+			TotalBytes:        1024,
+			AvgConnectLatency: time.Millisecond * 10,
+			ErrorCount:        0,
+			LastSeen:          time.Now(),
 		},
 	}
 

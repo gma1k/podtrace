@@ -91,7 +91,7 @@ func allocatedDuring(fn func()) uint64 {
 }
 
 func TestSymbolsSharingOneLongNameHoldOneCopyOfIt(t *testing.T) {
-	f, err := elf.NewFile(bytes.NewReader(sharedNameELF(40000, 16<<10)))
+	f, err := elf.NewFile(bytes.NewReader(sharedNameELF(40000, maxFunctionNameLen)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,11 +106,11 @@ func TestSymbolsSharingOneLongNameHoldOneCopyOfIt(t *testing.T) {
 			t.Fatal("symbols sharing a name hold separate copies of it")
 		}
 	}
-	if want := 40000*funcSymbolBytes + 16<<10; held != want {
+	if want := 40000*funcSymbolBytes + int64(maxFunctionNameLen); held != want {
 		t.Errorf("accounted %d bytes, want %d", held, want)
 	}
 	if mib := alloc >> 20; mib > 8 {
-		t.Errorf("functionSymbols allocated %d MiB for 40000 symbols sharing one 16 KiB name", mib)
+		t.Errorf("functionSymbols allocated %d MiB for 40000 symbols sharing one 4 KiB name", mib)
 	}
 }
 

@@ -85,7 +85,7 @@ type slowResolver struct {
 	maxSeen *atomic.Int32
 }
 
-func (s slowResolver) Resolve(_ context.Context, _ uint32, addr uint64) string {
+func (s slowResolver) ResolveFrame(_ context.Context, _ stacktrace.Origin, addr uint64) string {
 	n := s.active.Add(1)
 	for {
 		m := s.maxSeen.Load()

@@ -31,7 +31,7 @@ func TestSchedulerFramesAreHiddenAndCounted(t *testing.T) {
 		{pid: 1, addr: 0x50}: 12,
 		{pid: 1, addr: 0x80}: 7,
 	}
-	frames, hidden := symbolizeHotFramesHidingScheduler(context.Background(), counts,
+	frames, hidden := symbolizeHotFramesHidingScheduler(context.Background(), counts, capturedAt{},
 		&fakeResolver{names: goServiceNames()})
 
 	if hidden != 360 {
@@ -51,7 +51,7 @@ func TestBlockingPointsStayVisible(t *testing.T) {
 		{pid: 1, addr: 0x70}: 30,
 		{pid: 1, addr: 0x10}: 50,
 	}
-	frames, _ := symbolizeHotFramesHidingScheduler(context.Background(), counts,
+	frames, _ := symbolizeHotFramesHidingScheduler(context.Background(), counts, capturedAt{},
 		&fakeResolver{names: goServiceNames()})
 
 	got := map[string]bool{}

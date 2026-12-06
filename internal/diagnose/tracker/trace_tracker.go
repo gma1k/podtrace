@@ -31,6 +31,7 @@ type Trace struct {
 	mu        sync.RWMutex
 
 	exportedSpans map[string]int
+	spanIndex     map[string]*Span
 	lastUpdate    time.Time
 	recency       *list.Element
 	bytes         int64
@@ -201,12 +202,20 @@ func (tt *TraceTracker) EvictedTraceCount() uint64 {
 }
 
 // findOrCreateSpan returns trace's span for event, creating it when there is
-// room. Caller holds tt.mu and trace.mu.
+// room. Spans are found through an index, since every event of every traced
+// workload passes here under tt.mu and a trace may hold MaxSpansPerTrace of
+// them. Caller holds tt.mu and trace.mu.
 func (tt *TraceTracker) findOrCreateSpan(trace *Trace, event *events.Event) *Span {
-	for _, span := range trace.Spans {
-		if span.SpanID == event.SpanID {
-			return span
+	if trace.spanIndex == nil || len(trace.spanIndex) != len(trace.Spans) {
+		trace.spanIndex = make(map[string]*Span, len(trace.Spans))
+		for _, span := range trace.Spans {
+			if _, ok := trace.spanIndex[span.SpanID]; !ok {
+				trace.spanIndex[span.SpanID] = span
+			}
 		}
+	}
+	if span, ok := trace.spanIndex[event.SpanID]; ok {
+		return span
 	}
 
 	if len(trace.Spans) >= config.MaxSpansPerTrace || !tt.reserveLocked(trace, spanBytes(event)) {
@@ -242,6 +251,7 @@ func (tt *TraceTracker) findOrCreateSpan(trace *Trace, event *events.Event) *Spa
 	}
 
 	trace.Spans = append(trace.Spans, span)
+	trace.spanIndex[span.SpanID] = span
 	return span
 }
 
