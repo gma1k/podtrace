@@ -16,15 +16,12 @@ func TestFetchText_Success(t *testing.T) {
 	defer srv.Close()
 
 	p := NewPodProfiler("127.0.0.1", nil)
-	body, raw, err := p.fetchText(context.Background(), srv.URL)
+	body, err := p.fetchText(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatalf("fetchText: unexpected error %v", err)
 	}
 	if body != "heap profile body" {
 		t.Errorf("body=%q want %q", body, "heap profile body")
-	}
-	if string(raw) != body {
-		t.Errorf("raw=%q want %q", string(raw), body)
 	}
 }
 
@@ -35,7 +32,7 @@ func TestFetchText_NonOKStatus(t *testing.T) {
 	defer srv.Close()
 
 	p := NewPodProfiler("127.0.0.1", nil)
-	_, _, err := p.fetchText(context.Background(), srv.URL)
+	_, err := p.fetchText(context.Background(), srv.URL)
 	if err == nil {
 		t.Fatal("expected error on HTTP 500")
 		return
@@ -47,7 +44,7 @@ func TestFetchText_NonOKStatus(t *testing.T) {
 
 func TestFetchText_BadURL(t *testing.T) {
 	p := NewPodProfiler("127.0.0.1", nil)
-	if _, _, err := p.fetchText(context.Background(), "://not-a-url"); err == nil {
+	if _, err := p.fetchText(context.Background(), "://not-a-url"); err == nil {
 		t.Error("expected error building request for malformed URL")
 	}
 }
@@ -58,7 +55,7 @@ func TestFetchText_TransportError(t *testing.T) {
 	srv.Close()
 
 	p := NewPodProfiler("127.0.0.1", nil)
-	if _, _, err := p.fetchText(context.Background(), url); err == nil {
+	if _, err := p.fetchText(context.Background(), url); err == nil {
 		t.Error("expected transport error against closed server")
 	}
 }

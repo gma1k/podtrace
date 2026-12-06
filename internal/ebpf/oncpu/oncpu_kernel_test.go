@@ -135,3 +135,31 @@ func TestKernelSetFlagsReportsAWriteTheMapRefuses(t *testing.T) {
 		t.Error("a switch the map could not store was reported as set")
 	}
 }
+
+func TestKernelABuildIDStackMapIsReadAsOne(t *testing.T) {
+	maps, _ := kernelMaps(t)
+	stacks, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.StackTrace, KeySize: 4, ValueSize: BuildIDStackValueSize,
+		MaxEntries: 16, Flags: BuildIDStackFlags})
+	if err != nil {
+		t.Skipf("cannot create a build-ID stack map: %v", err)
+	}
+	t.Cleanup(func() { _ = stacks.Close() })
+	if StacksRecordBuildIDs(maps.Stacks) {
+		t.Error("a plain stack map was taken for a build-ID one")
+	}
+	maps.Stacks = stacks
+	if !StacksRecordBuildIDs(stacks) {
+		t.Fatal("a build-ID stack map was not recognised")
+	}
+	key := Key{CgroupID: 7, PID: 1, StackID: 3}
+	if err := maps.Counts.Put(&key, uint64(5)); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Drain(maps, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Unresolved != 5 || len(d.Samples) != 0 {
+		t.Errorf("drained %+v, want the 5 samples of a stack the map does not hold unresolved", d)
+	}
+}

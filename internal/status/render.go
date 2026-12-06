@@ -189,8 +189,8 @@ func writeHotFrames(b *strings.Builder, frames []HotFrame) {
 // renderSlowRequests prints where the slowest requests spent their CPU.
 func renderSlowRequests(b *strings.Builder, s *SlowRequestFrames) {
 	threshold := formatDuration(time.Duration(s.ThresholdMinMilliseconds * float64(time.Millisecond)))
-	if s.ThresholdMaxMilliseconds > s.ThresholdMinMilliseconds {
-		threshold += "–" + formatDuration(time.Duration(s.ThresholdMaxMilliseconds*float64(time.Millisecond)))
+	if highest := formatDuration(time.Duration(s.ThresholdMaxMilliseconds * float64(time.Millisecond))); highest != threshold && s.ThresholdMaxMilliseconds > s.ThresholdMinMilliseconds {
+		threshold += "–" + highest
 	}
 	fmt.Fprintf(b, "\nSLOWEST %s OF REQUESTS · ≥%s · %d of %d requests caught on CPU · %d samples\n",
 		formatQuantileShare(s.Quantile), threshold, s.SampledRequests, s.Requests, s.Samples)

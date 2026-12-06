@@ -31,6 +31,8 @@ type Options struct {
 	Thresholds Thresholds
 	Observer   Observer
 
+	ResolvePod func(namespace, workload string) string
+
 	Budget int
 
 	Now func() time.Time
@@ -38,13 +40,14 @@ type Options struct {
 
 // Engine evaluates rules on a schedule and reports the issues that stick.
 type Engine struct {
-	source   FamilySource
-	gatherer prometheus.Gatherer
-	rules    []Rule
-	limits   Thresholds
-	observer Observer
-	budget   int
-	now      func() time.Time
+	source     FamilySource
+	gatherer   prometheus.Gatherer
+	rules      []Rule
+	limits     Thresholds
+	observer   Observer
+	resolvePod func(namespace, workload string) string
+	budget     int
+	now        func() time.Time
 
 	previous Snapshot
 
@@ -80,16 +83,17 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		source:   opts.Source,
-		gatherer: opts.Gatherer,
-		rules:    opts.Rules,
-		limits:   opts.Thresholds,
-		observer: opts.Observer,
-		budget:   opts.Budget,
-		now:      opts.Now,
-		pending:  map[string]time.Time{},
-		active:   map[string]detector.Issue{},
-		since:    map[string]time.Time{},
+		source:     opts.Source,
+		gatherer:   opts.Gatherer,
+		rules:      opts.Rules,
+		limits:     opts.Thresholds,
+		observer:   opts.Observer,
+		resolvePod: opts.ResolvePod,
+		budget:     opts.Budget,
+		now:        opts.Now,
+		pending:    map[string]time.Time{},
+		active:     map[string]detector.Issue{},
+		since:      map[string]time.Time{},
 
 		issueActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "podtrace_issue_active",
@@ -108,7 +112,7 @@ func New(opts Options) (*Engine, error) {
 
 		transitions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "podtrace_inspections_transitions_total",
-			Help: "Issue state changes, by id and transition. activated and escalated are what trigger a session; cleared is the recovery.",
+			Help: "Issue state changes, by id and transition. activated and escalated are what trigger a session; cleared is the recovery; evicted is a firing issue given up so another namespace's issue fits the budget.",
 		}, []string{"id", "transition"}),
 
 		trackedActive: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -123,7 +127,7 @@ func New(opts Options) (*Engine, error) {
 
 		untriggerable: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "podtrace_inspections_untriggerable_total",
-			Help: "Activated issues that named no pod, so they could be graphed but could not start a session. Non-zero means the metric-to-session loop is open.",
+			Help: "Activated issues for which no pod could be named, not even a replica of their workload, so they could be graphed but could not start a session. Non-zero means the metric-to-session loop is open.",
 		}),
 	}
 
@@ -227,6 +231,10 @@ func (e *Engine) Evaluate() ([]detector.Issue, error) {
 	e.trackedActive.Set(float64(len(e.active)))
 	e.mu.Unlock()
 
+	for i := range activated {
+		e.namePod(&activated[i])
+	}
+
 	var notify []func()
 	if e.observer != nil {
 		for _, issue := range activated {
@@ -243,22 +251,30 @@ func (e *Engine) Evaluate() ([]detector.Issue, error) {
 	return activated, gatherErr
 }
 
+// namePod gives an activated issue that names no pod a replica of its
+// workload, the target a session needs, and counts the issue as untriggerable
+// only when there is none.
+func (e *Engine) namePod(issue *detector.Issue) {
+	if issue.Subject.Pod == "" && e.resolvePod != nil && issue.Subject.Workload != "" {
+		issue.Subject.Pod = e.resolvePod(issue.Subject.Namespace, issue.Subject.Workload)
+	}
+	if issue.Subject.Pod == "" {
+		e.untriggerable.Inc()
+	}
+}
+
 // applyHoldTime promotes conditions that have held long enough and keeps an
-// active issue current. It returns the issues that activated or escalated.
+// active issue current.
 func (e *Engine) applyHoldTime(firing map[string]detector.Issue, forDuration map[string]time.Duration, now time.Time) []detector.Issue {
 	var activated []detector.Issue
 
+	e.admit(firing, now)
 	for _, key := range sortedIssueKeys(firing) {
 		issue := firing[key]
 
 		since, tracked := e.pending[key]
 		if !tracked {
-			if _, alreadyActive := e.active[key]; !alreadyActive && len(e.pending) >= e.budget {
-				e.budgetDropped.Inc()
-				continue
-			}
-			e.pending[key] = now
-			since = now
+			continue
 		}
 
 		if now.Sub(since) < forDuration[key] {
@@ -283,12 +299,122 @@ func (e *Engine) applyHoldTime(firing map[string]detector.Issue, forDuration map
 			e.transitions.WithLabelValues(string(issue.ID), "activated").Inc()
 		}
 
-		if issue.Subject.Pod == "" {
-			e.untriggerable.Inc()
-		}
 		activated = append(activated, issue)
 	}
 	return activated
+}
+
+// admit tracks the issue instances that start firing, within the budget.
+func (e *Engine) admit(firing map[string]detector.Issue, now time.Time) {
+	held := map[string]int{}
+	for key := range e.pending {
+		issue, still := firing[key]
+		if !still {
+			delete(e.pending, key)
+			continue
+		}
+		held[issue.Subject.Namespace]++
+	}
+	byNamespace := map[string][]string{}
+	for _, key := range sortedIssueKeys(firing) {
+		if _, tracked := e.pending[key]; !tracked {
+			ns := firing[key].Subject.Namespace
+			byNamespace[ns] = append(byNamespace[ns], key)
+		}
+	}
+	namespaces := map[string]bool{}
+	for _, issue := range firing {
+		namespaces[issue.Subject.Namespace] = true
+	}
+	share := max(e.budget/max(len(namespaces), 1), 1)
+
+	for _, key := range interleaveByNamespace(byNamespace) {
+		ns := firing[key].Subject.Namespace
+		_, active := e.active[key]
+		if !active && len(e.pending) >= e.budget {
+			if held[ns] >= share || !e.evictOverShare(firing, held, share) {
+				e.budgetDropped.Inc()
+				continue
+			}
+		}
+		e.pending[key] = now
+		held[ns]++
+	}
+}
+
+// interleaveByNamespace orders keys one namespace at a time, so a namespace
+// with many new issues does not take every free place before the next one.
+func interleaveByNamespace(byNamespace map[string][]string) []string {
+	namespaces := make([]string, 0, len(byNamespace))
+	total := 0
+	for ns, keys := range byNamespace {
+		namespaces = append(namespaces, ns)
+		total += len(keys)
+	}
+	sort.Strings(namespaces)
+	out := make([]string, 0, total)
+	for round := 0; len(out) < total; round++ {
+		for _, ns := range namespaces {
+			if keys := byNamespace[ns]; round < len(keys) {
+				out = append(out, keys[round])
+			}
+		}
+	}
+	return out
+}
+
+// evictOverShare stops tracking one issue of the namespace furthest over its
+// fair share.
+func (e *Engine) evictOverShare(firing map[string]detector.Issue, held map[string]int, share int) bool {
+	victim, most := "", share
+	for ns, n := range held {
+		if n > most || (n == most && n > share && ns < victim) {
+			victim, most = ns, n
+		}
+	}
+	if most <= share {
+		return false
+	}
+
+	chosen := ""
+	for key, since := range e.pending {
+		if firing[key].Subject.Namespace != victim {
+			continue
+		}
+		if chosen == "" || e.evictsBefore(key, since, chosen) {
+			chosen = key
+		}
+	}
+	delete(e.pending, chosen)
+	held[victim]--
+	if issue, active := e.active[chosen]; active {
+		delete(e.active, chosen)
+		delete(e.since, chosen)
+		e.setInactive(issue)
+		e.transitions.WithLabelValues(string(issue.ID), "evicted").Inc()
+	}
+	e.budgetDropped.Inc()
+	return true
+}
+
+// evictsBefore orders eviction candidates: pending before active, then the
+// least severe, then the most recently tracked, then by key.
+func (e *Engine) evictsBefore(key string, since time.Time, other string) bool {
+	activeKey, keyIsActive := e.active[key]
+	activeOther, otherIsActive := e.active[other]
+	if keyIsActive != otherIsActive {
+		return !keyIsActive
+	}
+	if keyIsActive {
+		a, b := alerting.SeverityLevel(activeKey.Severity), alerting.SeverityLevel(activeOther.Severity)
+		if a != b {
+			return a < b
+		}
+	}
+	if otherSince := e.pending[other]; !since.Equal(otherSince) {
+		return since.After(otherSince)
+	}
+	return key > other
 }
 
 // clearResolved drops issues whose condition no longer holds and returns

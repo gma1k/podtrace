@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -465,10 +466,10 @@ func getEnvOrDefault(key, defaultValue string) string {
 // in [0,1]).
 func getFloatEnvInRange(key string, defaultValue, lo, hi float64) float64 {
 	if value := os.Getenv(key); value != "" {
-		f, err := strconv.ParseFloat(value, 64)
+		f, err := parseFiniteFloat(value)
 		switch {
 		case err != nil:
-			warnIgnoredEnv(key, value, "not a number")
+			warnIgnoredEnv(key, value, "not a finite number")
 		case f < lo || f > hi:
 			warnIgnoredEnv(key, value, fmt.Sprintf("must be within [%g, %g]", lo, hi))
 		default:
@@ -482,10 +483,10 @@ func getFloatEnvInRange(key string, defaultValue, lo, hi float64) float64 {
 // must be strictly positive (durations, latency thresholds).
 func getPositiveFloatEnvOrDefault(key string, defaultValue float64) float64 {
 	if value := os.Getenv(key); value != "" {
-		f, err := strconv.ParseFloat(value, 64)
+		f, err := parseFiniteFloat(value)
 		switch {
 		case err != nil:
-			warnIgnoredEnv(key, value, "not a number")
+			warnIgnoredEnv(key, value, "not a finite number")
 		case f <= 0:
 			warnIgnoredEnv(key, value, "must be a positive number")
 		default:
@@ -524,11 +525,26 @@ func getNonNegativeIntEnvOrDefault(key string, defaultValue int) int {
 // ParseNonNegativeFloat is the accepted form of a float-valued environment
 // variable.
 func ParseNonNegativeFloat(value string) (float64, bool) {
-	f, err := strconv.ParseFloat(value, 64)
+	f, err := parseFiniteFloat(value)
 	if err != nil || f < 0 {
 		return 0, false
 	}
 	return f, true
+}
+
+var errNotFinite = errors.New("not a finite number")
+
+// parseFiniteFloat is strconv.ParseFloat without NaN and the infinities it
+// also accepts.
+func parseFiniteFloat(value string) (float64, error) {
+	f, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, errNotFinite
+	}
+	return f, nil
 }
 
 // getFloatEnvOrDefault reads a non-negative float.
@@ -537,7 +553,7 @@ func getFloatEnvOrDefault(key string, defaultValue float64) float64 {
 		if f, ok := ParseNonNegativeFloat(value); ok {
 			return f
 		}
-		warnIgnoredEnv(key, value, "must be a non-negative number")
+		warnIgnoredEnv(key, value, "must be a finite non-negative number")
 	}
 	return defaultValue
 }

@@ -925,6 +925,7 @@ func NewTracer(tracerOpts ...Option) (*Tracer, error) {
 	if cpus, err := ebpf.PossibleCPU(); err == nil {
 		raiseSharedLRUMaps(spec, cpus)
 	}
+	recordOnCPUStacksWithBuildIDs(spec)
 
 	var opts ebpf.CollectionOptions
 	kspec, err := kernelTypesFromFile(config.BTFFilePath)

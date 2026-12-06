@@ -39,8 +39,19 @@ func TestStatusWritesTheWorkloadsFoldedStacks(t *testing.T) {
 func TestStatusSaysWhenNoAgentHasStacks(t *testing.T) {
 	f := newStatusFake()
 	useStatusFake(t, f)
-	err := runStatus(context.Background(), flamegraphOptions("pprof"), &bytes.Buffer{}, &bytes.Buffer{})
+	o := flamegraphOptions("pprof")
+	o.SlowRequests = false
+	err := runStatus(context.Background(), o, &bytes.Buffer{}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "no agent has stacks for shop/checkout yet") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestNoSlowRequestStacksSaysTheSlowRequestsWereWaiting(t *testing.T) {
+	f := newStatusFake()
+	useStatusFake(t, f)
+	err := runStatus(context.Background(), flamegraphOptions("folded"), &bytes.Buffer{}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "no agent has stacks of the slowest 1% of requests of shop/checkout: none was caught running on a CPU") {
 		t.Errorf("err = %v", err)
 	}
 }

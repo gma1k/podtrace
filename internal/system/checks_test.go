@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// TestKernelVersionAtLeast exercises the AtLeast comparison logic.
 func TestKernelVersionAtLeast(t *testing.T) {
 	cases := []struct {
 		v            KernelVersion
@@ -30,7 +29,6 @@ func TestKernelVersionAtLeast(t *testing.T) {
 	}
 }
 
-// TestKernelVersionString exercises the String() method.
 func TestKernelVersionString(t *testing.T) {
 	kv := KernelVersion{5, 15, 3}
 	if s := kv.String(); s != "5.15.3" {
@@ -38,7 +36,6 @@ func TestKernelVersionString(t *testing.T) {
 	}
 }
 
-// TestParseVersionString covers the parsing logic with various kernel version formats.
 func TestParseVersionString(t *testing.T) {
 	cases := []struct {
 		in          string
@@ -49,13 +46,9 @@ func TestParseVersionString(t *testing.T) {
 	}{
 		{"6.1.0", 6, 1, 0, false},
 		{"5.15.3", 5, 15, 3, false},
-		// distro suffix stripped
 		{"5.15.0-1030-aws", 5, 15, 0, false},
-		// local build suffix stripped
 		{"6.1.0+custom", 6, 1, 0, false},
-		// two-part version (no patch)
 		{"5.8", 5, 8, 0, false},
-		// bad input
 		{"notaversion", 0, 0, 0, true},
 		{"x.y", 0, 0, 0, true},
 	}
@@ -78,8 +71,6 @@ func TestParseVersionString(t *testing.T) {
 	}
 }
 
-// TestCheckRequirements_ReadsProcVersion verifies that CheckRequirements succeeds on the
-// current machine (which must have a valid /proc/version and kernel ≥ 5.8).
 func TestCheckRequirements_ReadsProcVersion(t *testing.T) {
 	if _, err := os.ReadFile("/proc/version"); err != nil {
 		t.Skip("no /proc/version available")
@@ -89,8 +80,6 @@ func TestCheckRequirements_ReadsProcVersion(t *testing.T) {
 	}
 }
 
-// TestCheckRequirements_UnknownKernel verifies that an unreadable /proc/version
-// logs a warning and returns nil (best-effort policy).
 func TestCheckRequirements_UnknownKernel(t *testing.T) {
 	_, err := parseVersionString("not-a-version")
 	if err == nil {
@@ -98,7 +87,6 @@ func TestCheckRequirements_UnknownKernel(t *testing.T) {
 	}
 }
 
-// TestSelinuxEnforcing_SkipEnvVar verifies the PODTRACE_SKIP_SELINUX_CHECK bypass.
 func TestSelinuxEnforcing_SkipEnvVar(t *testing.T) {
 	t.Setenv("PODTRACE_SKIP_SELINUX_CHECK", "1")
 	enforcing, how := selinuxEnforcing()
@@ -107,8 +95,6 @@ func TestSelinuxEnforcing_SkipEnvVar(t *testing.T) {
 	}
 }
 
-// TestSelinuxEnforcing_NotPresent verifies that on a system with no SELinux files,
-// selinuxEnforcing returns false.
 func TestSelinuxEnforcing_NotPresent(t *testing.T) {
 	if _, err := os.Stat("/sys/fs/selinux"); err == nil {
 		t.Skip("SELinux filesystem present; cannot test absence")
@@ -126,7 +112,6 @@ func TestSelinuxEnforcing_NotPresent(t *testing.T) {
 	}
 }
 
-// TestCheckSELinux_NoSELinux ensures CheckSELinux does not panic on a non-SELinux host.
 func TestCheckSELinux_NoSELinux(t *testing.T) {
 	t.Setenv("PODTRACE_SKIP_SELINUX_CHECK", "1")
 	CheckSELinux()
@@ -203,8 +188,6 @@ func TestCheckKernelLockdown_SkipEnvBypasses(t *testing.T) {
 	}
 }
 
-// TestCheckKernelLockdown_NodeLocalSentinelSelectsHostPath confirms the path
-// dispatch keys off PODTRACE_NODE_LOCAL.
 func TestCheckKernelLockdown_NodeLocalSentinelSelectsHostPath(t *testing.T) {
 	t.Setenv(EnvSkipLockdownCheck, "")
 
@@ -269,7 +252,6 @@ func TestEvaluateLockdown_UnknownIsSilent(t *testing.T) {
 	}
 }
 
-// TestIsBTFAvailable returns a boolean; just make sure it doesn't panic.
 func TestIsBTFAvailable(t *testing.T) {
 	result := isBTFAvailable()
 	if _, err := os.Stat("/sys/kernel/btf/vmlinux"); err == nil {

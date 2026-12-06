@@ -141,8 +141,8 @@ The shares of a request always add up to its duration.
   filesystem, lock and connect waits, and database or cache calls made
   through a traced client library, are still joined.
 - **Go request ids need kernel 5.15.** Finding the goroutine from inside a
-  kernel probe needs `bpf_task_pt_regs`; on 5.8 to 5.14 a Go request's waits
-  are left unjoined rather than guessed.
+  kernel probe needs `bpf_task_pt_regs`; on a kernel without it, such as a
+  5.14 RHEL kernel, a Go request's waits are left unjoined rather than guessed.
 - **Only HTTP/1 requests are named.** A Go request's id comes from its
   handler, which podtrace does not read the URL from, and HTTP/2 and HTTP/3
   requests are decoded with ids of their own; their requests are listed as

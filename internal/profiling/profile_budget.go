@@ -25,6 +25,8 @@ const (
 	costLocationID    = 24
 	costSampleValue   = 16
 	costLabel         = 128
+	costLabelMap      = 448
+	costLabelMapEntry = 128
 	costMapping       = 192
 	costLocation      = 160
 	costLine          = 64
@@ -49,6 +51,10 @@ const (
 	fieldSampleValue      = 2
 	fieldSampleLabel      = 3
 
+	fieldLabelString  = 2
+	fieldLabelNumber  = 3
+	fieldLabelNumUnit = 4
+
 	fieldLocationLine = 4
 )
 
@@ -70,10 +76,13 @@ func (b *profileDecodeBudget) add(n uint64) error {
 
 // checkProfileDecodeBudget walks a plain pprof protobuf and refuses one whose
 // decoded form would exceed maxCPUProfileDecodedBytes or hold more than
-// maxCPUProfileSamples samples. Bytes that are not a protobuf message are
-// refused too, which keeps profile.ParseData off its legacy text parsers.
+// maxCPUProfileSamples samples.
 func checkProfileDecodeBudget(plain []byte) error {
 	var b profileDecodeBudget
+	return b.scanProfile(plain)
+}
+
+func (b *profileDecodeBudget) scanProfile(plain []byte) error {
 	return scanMessage(plain, func(num protowire.Number, typ protowire.Type, body []byte) error {
 		switch {
 		case num == fieldProfileSample && typ == protowire.BytesType:
@@ -84,7 +93,7 @@ func checkProfileDecodeBudget(plain []byte) error {
 			if err := b.add(costSample); err != nil {
 				return err
 			}
-			return scanSample(body, &b)
+			return scanSample(body, b)
 		case num == fieldProfileLocation && typ == protowire.BytesType:
 			if err := b.add(costLocation); err != nil {
 				return err
@@ -95,7 +104,7 @@ func checkProfileDecodeBudget(plain []byte) error {
 				}
 				return nil
 			})
-		case num == fieldProfileString:
+		case num == fieldProfileString && typ == protowire.BytesType:
 			return b.add(costString + uint64(len(body)))
 		case num == fieldProfileMapping:
 			return b.add(costMapping)
@@ -114,7 +123,8 @@ func checkProfileDecodeBudget(plain []byte) error {
 // scanSample prices one sample's location ids, values and labels, whether
 // the repeated scalars arrive packed or one field at a time.
 func scanSample(body []byte, b *profileDecodeBudget) error {
-	return scanMessage(body, func(num protowire.Number, typ protowire.Type, value []byte) error {
+	var labels sampleLabelMaps
+	err := scanMessage(body, func(num protowire.Number, typ protowire.Type, value []byte) error {
 		var each uint64
 		switch num {
 		case fieldSampleLocationID:
@@ -122,6 +132,9 @@ func scanSample(body []byte, b *profileDecodeBudget) error {
 		case fieldSampleValue:
 			each = costSampleValue
 		case fieldSampleLabel:
+			if err := labels.add(value); err != nil {
+				return err
+			}
 			return b.add(costLabel)
 		default:
 			return nil
@@ -131,10 +144,65 @@ func scanSample(body []byte, b *profileDecodeBudget) error {
 		}
 		return b.add(each)
 	})
+	if err != nil {
+		return err
+	}
+	return b.add(labels.cost())
+}
+
+// sampleLabelMaps counts the entries profile.ParseData puts in a sample's
+// Label, NumLabel and NumUnit maps.
+type sampleLabelMaps struct {
+	strings, numbers, units uint64
+}
+
+// add classifies one label the way profile.ParseData does: a string value
+// wins, otherwise a number or a unit makes it numeric.
+func (m *sampleLabelMaps) add(label []byte) error {
+	var str, num, unit bool
+	err := scanMessage(label, func(n protowire.Number, typ protowire.Type, value []byte) error {
+		set := typ == protowire.BytesType
+		if typ == protowire.VarintType {
+			v, _ := protowire.ConsumeVarint(value)
+			set = v != 0
+		}
+		switch n {
+		case fieldLabelString:
+			str = set
+		case fieldLabelNumber:
+			num = set
+		case fieldLabelNumUnit:
+			unit = set
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	switch {
+	case str:
+		m.strings++
+	case num || unit:
+		m.numbers++
+		if unit {
+			m.units++
+		}
+	}
+	return nil
+}
+
+func (m *sampleLabelMaps) cost() uint64 {
+	var total uint64
+	for _, entries := range []uint64{m.strings, m.numbers, m.units} {
+		if entries > 0 {
+			total += costLabelMap + costLabelMapEntry*entries
+		}
+	}
+	return total
 }
 
 // scanMessage calls visit with every field of a protobuf message. body is the
-// field's payload for length-delimited fields and nil otherwise.
+// payload of a length-delimited field and the encoded value of any other.
 func scanMessage(data []byte, visit func(protowire.Number, protowire.Type, []byte) error) error {
 	for len(data) > 0 {
 		num, typ, n := protowire.ConsumeTag(data)
@@ -154,6 +222,7 @@ func scanMessage(data []byte, visit func(protowire.Number, protowire.Type, []byt
 			if n < 0 {
 				return fmt.Errorf("profile is not a pprof protobuf: %w", protowire.ParseError(n))
 			}
+			body = data[:n]
 		}
 		data = data[n:]
 		if err := visit(num, typ, body); err != nil {

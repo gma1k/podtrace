@@ -1,19 +1,34 @@
 package system
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/features"
 	"go.uber.org/zap"
 
 	"github.com/gma1k/podtrace/internal/logger"
 )
 
+// The BPF collection loads as a whole, and below 5.15 it does not: its USDT
+// probes need the BPF attach cookie, which arrived in 5.15.
 const (
 	minKernelMajor = 5
-	minKernelMinor = 8
+	minKernelMinor = 15
+)
+
+// Seams over the running kernel, replaceable so tests need no particular one.
+var (
+	runningKernelVersion = parseKernelVersion
+	probeAttachCookie    = func() error {
+		return features.HaveProgramHelper(ebpf.Kprobe, asm.FnGetAttachCookie)
+	}
+	btfAvailable = isBTFAvailable
 )
 
 // KernelVersion holds the parsed major.minor kernel version.
@@ -38,31 +53,24 @@ func (v KernelVersion) AtLeast(major, minor int) bool {
 // CheckRequirements validates kernel version and BTF availability before loading
 // any eBPF programs. It returns an actionable error if requirements are not met.
 func CheckRequirements() error {
-	kv, err := parseKernelVersion()
+	kv, err := runningKernelVersion()
 	if err != nil {
 		logger.Warn("Could not parse kernel version; proceeding anyway",
 			zap.Error(err))
 		return nil
 	}
 
-	if !kv.AtLeast(minKernelMajor, minKernelMinor) {
-		return fmt.Errorf(
-			"podtrace requires Linux kernel %d.%d+ (BPF ring buffer, BTF); "+
-				"running on %s.\n\n"+
-				"Upgrade the kernel or use a node image with a supported kernel.\n"+
-				"  GKE/AKS/EKS: use a node pool with kernel 5.8+ (default since 2021).\n"+
-				"  RHEL: enable the 5.14+ kernel via RHEL 9 or enable the latest UEK on OL8.\n"+
-				"  Talos: ensure Talos ≥ v1.3 which ships kernel 6.1+",
-			minKernelMajor, minKernelMinor, kv)
+	if err := checkKernelFloor(kv); err != nil {
+		return err
 	}
 
 	logger.Debug("Kernel version check passed", zap.String("kernel", kv.String()))
 
-	if !isBTFAvailable() {
+	if !btfAvailable() {
 		logger.Warn(
 			"Kernel BTF not found at /sys/kernel/btf/vmlinux; podtrace will attempt " +
 				"to load eBPF programs without CO-RE type information.\n" +
-				"  On Debian/Ubuntu: sudo apt-get install linux-image-$(uname -r)-dbgsym  (or use kernel >=5.8 from a standard repo)\n" +
+				"  On Debian/Ubuntu: sudo apt-get install linux-image-$(uname -r)-dbgsym  (or use kernel >=5.15 from a standard repo)\n" +
 				"  On RHEL/CentOS: sudo dnf install kernel-devel\n" +
 				"  On Talos: BTF is built-in for all official Talos kernels; check your Talos version.\n" +
 				"  Alternatively, supply a BTF file via PODTRACE_BTF_FILE=/path/to/vmlinux")
@@ -71,6 +79,32 @@ func CheckRequirements() error {
 	}
 
 	return nil
+}
+
+// checkKernelFloor refuses a kernel below the 5.15 floor.
+func checkKernelFloor(kv KernelVersion) error {
+	if kv.AtLeast(minKernelMajor, minKernelMinor) {
+		return nil
+	}
+	probe := probeAttachCookie()
+	switch {
+	case probe == nil:
+		logger.Warn("Kernel is below podtrace's 5.15 floor but has the BPF attach cookie backported; proceeding on an unverified kernel",
+			zap.String("kernel", kv.String()))
+		return nil
+	case !errors.Is(probe, ebpf.ErrNotSupported):
+		logger.Warn("Kernel is below podtrace's 5.15 floor and the BPF attach cookie probe was inconclusive; proceeding, the BPF load decides",
+			zap.String("kernel", kv.String()), zap.Error(probe))
+		return nil
+	}
+	return fmt.Errorf(
+		"podtrace requires Linux kernel %d.%d+ (BPF attach cookie, ring buffer, BTF); "+
+			"running on %s, which has no BPF attach cookie.\n\n"+
+			"Upgrade the kernel or use a node image with a supported kernel.\n"+
+			"  GKE/AKS/EKS: use a node image with kernel 5.15+ (COS, Ubuntu 22.04+, Azure Linux 2+, Amazon Linux 2023, Bottlerocket).\n"+
+			"  RHEL: RHEL 9 kernels that backport the BPF attach cookie pass this check.\n"+
+			"  Talos: ensure Talos ≥ v1.3 which ships kernel 6.1+",
+		minKernelMajor, minKernelMinor, kv)
 }
 
 // CheckSELinux checks if SELinux is in Enforcing mode and warns if so.

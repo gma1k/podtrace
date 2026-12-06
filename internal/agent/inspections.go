@@ -226,6 +226,7 @@ func buildInspectionEngine(metrics *Metrics, sink inspect.FamilySource, resolveP
 		Registerer: metrics.Registerer(),
 		Thresholds: inspectionThresholds(),
 		Observer:   observer,
+		ResolvePod: resolvePod,
 		Budget:     config.InspectionsBudget,
 	})
 }

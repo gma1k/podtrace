@@ -93,9 +93,6 @@ func TestCPUProfileReachesReportAndResult(t *testing.T) {
 	if res == nil || res.CPUProfile == nil || len(res.CPUProfile.TopCPUFunctions) == 0 {
 		t.Fatalf("expected parsed CPU functions in the stored result, got %+v", res)
 	}
-	if res.CPUProfile.RawBytes != nil {
-		t.Error("the raw CPU profile must not be retained")
-	}
 
 	section := h.GenerateSection([]*events.Event{}, time.Second)
 	if !strings.Contains(section, "Top CPU functions") || !strings.Contains(section, "main.hot") {

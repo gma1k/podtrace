@@ -200,6 +200,16 @@ func TestASlowRequestSectionWithNoSamplesSaysTheyWereWaiting(t *testing.T) {
 	}
 }
 
+func TestThresholdsThatPrintAlikeAreNotShownAsARange(t *testing.T) {
+	var buf bytes.Buffer
+	_ = RenderText(&buf, Report{GeneratedAt: t0, Profile: &WorkloadHotFrames{Namespace: "shop", Workload: "checkout",
+		SlowRequests: &SlowRequestFrames{Quantile: 0.99, ThresholdMinMilliseconds: 1.6, ThresholdMaxMilliseconds: 2.4, Requests: 10}}})
+	out := buf.String()
+	if !strings.Contains(out, "≥2ms · ") || strings.Contains(out, "2ms–2ms") {
+		t.Errorf("thresholds that round to the same value were printed as a range:\n%s", out)
+	}
+}
+
 func TestSlowRequestsAndSourcesAreMergedAcrossNodes(t *testing.T) {
 	p := []Profile{
 		{Profiles: []profiling.WorkloadProfile{{Namespace: "shop", Workload: "checkout", Source: profiling.SourceOnCPU, Samples: 10,

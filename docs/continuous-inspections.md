@@ -351,10 +351,10 @@ registry changes, so a rename cannot happen by accident.
 | `podtrace_issue_active{id,namespace,workload,pod,resource,severity}` | 1 while an issue is firing |
 | `podtrace_inspections_evaluations_total` | the loop is running; a flat counter means it is not |
 | `podtrace_inspections_failures_total` | passes that could not gather fully; rules are narrowed while this rises |
-| `podtrace_inspections_transitions_total{id,transition}` | activations, escalations and recoveries |
+| `podtrace_inspections_transitions_total{id,transition}` | activations, escalations, recoveries and evictions |
 | `podtrace_inspections_tracked_issues` | issue instances held against the budget |
 | `podtrace_inspections_dropped_total` | instances refused because the budget was full |
-| `podtrace_inspections_untriggerable_total` | activated issues that could not start a session |
+| `podtrace_inspections_untriggerable_total` | activated issues for which no pod could be named, so they could not start a session |
 | `podtrace_agent_issue_pod_unresolved_total` | issues for which no pod could be resolved |
 | `podtrace_agent_alerts_rate_limited_total{reason}` | alerts dropped by the external receivers' per-namespace or per-node limit, or by the trigger Events' per-namespace limit (see [Alerting](alerting.md#rate-limiting)) |
 
@@ -570,8 +570,10 @@ resolves a representative pod of that workload from the pods it is already
 tracking on its own node. Any replica is a valid target: the workload's
 problem is present on every replica by definition of being the workload's.
 
-When no pod can be resolved, the issue is still graphed and still logged, and
-`podtrace_inspections_untriggerable_total` increments. That case is counted
+The engine resolves that pod as the issue activates, so
+`podtrace_inspections_untriggerable_total` counts only the issues for which no
+pod could be named at all. Such an issue is still graphed and still logged,
+and the counter increments. That case is counted
 rather than dropped in silence precisely because a silently open
 metric-to-session loop looks exactly like a healthy one.
 
@@ -582,9 +584,21 @@ per rule. At the default 30s interval that is negligible beside the plane it
 reads.
 
 State is bounded: the engine tracks at most `budget` issue instances (512 by
-default) and refuses new ones past that, counting the refusals. An unbounded
-issue map inside an agent that must never be the reason a node degrades is not
-an acceptable trade for completeness.
+default), counting the instances it refuses. An unbounded issue map inside an
+agent that must never be the reason a node degrades is not an acceptable trade
+for completeness.
+
+The budget is shared fairly between namespaces. Each namespace with firing
+issues is owed an even split of it. While there is room, any namespace takes
+as many places as it needs. Once the budget is full, a namespace below its
+split takes a place from the namespace furthest above its own: first an issue
+still waiting out its hold time, otherwise the least severe active one. That
+issue still fires, so it is not reported as cleared. Its
+`podtrace_issue_active` series is withdrawn, and it is counted under
+`podtrace_inspections_transitions_total{transition="evicted"}` and
+`podtrace_inspections_dropped_total`. A namespace that sets tiny limits on
+hundreds of containers therefore cannot keep other tenants' issues on the
+node from being tracked.
 
 ## Related documents
 

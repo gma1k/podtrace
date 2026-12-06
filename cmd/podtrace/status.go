@@ -187,7 +187,11 @@ func (o statusOptions) validate() (profileNamespace, profileWorkload string, err
 var errInterrupted = errors.New("interrupted")
 
 func notHealthyError(problems []string) error {
-	return fmt.Errorf("podtrace is not healthy: %s", strings.Join(problems, "; "))
+	cleaned := make([]string, len(problems))
+	for i, p := range problems {
+		cleaned[i] = sanitize.TerminalLine(p)
+	}
+	return fmt.Errorf("podtrace is not healthy: %s", strings.Join(cleaned, "; "))
 }
 
 // waitHealthy polls until podtrace is healthy or wait runs out, writing a
@@ -266,6 +270,9 @@ func runStatus(ctx context.Context, opts statusOptions, out, progress io.Writer)
 		})
 		for _, warning := range failed {
 			_, _ = fmt.Fprintf(progress, "! %s\n", sanitize.TerminalLine(warning))
+		}
+		if errors.Is(err, status.ErrNoStacks) && opts.SlowRequests {
+			return fmt.Errorf("no agent has stacks of the slowest 1%% of requests of %s/%s: none was caught running on a CPU, as they spent their time waiting, or the workload has not run on CPU with continuous profiling on yet", profileNamespace, profileWorkload)
 		}
 		if errors.Is(err, status.ErrNoStacks) {
 			return fmt.Errorf("no agent has stacks for %s/%s yet; they appear once the workload has run on CPU with continuous profiling on", profileNamespace, profileWorkload)

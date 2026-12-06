@@ -173,7 +173,7 @@ spec:
 
     ## Prerequisites
 
-    - Linux nodes with kernel **5.8+** (BPF ring buffer)
+    - Linux nodes with kernel **5.15+** (BPF attach cookie, ring buffer)
     - For some probes (gRPC, FastCGI, full path resolution),
       `/sys/kernel/btf/vmlinux` must be present (BTF support)
     - This bundle does not install the validating webhook, so a resource

@@ -21,7 +21,7 @@ func TestFetchStopsFollowingSameOriginRedirectLoop(t *testing.T) {
 
 	host, port := mustParseAddr(t, pod.Listener.Addr().String())
 	p := NewPodProfiler(host, []int{port})
-	_, _, err := p.fetchText(context.Background(), pod.URL+"/debug/pprof/heap")
+	_, err := p.fetchText(context.Background(), pod.URL+"/debug/pprof/heap")
 	if err == nil || !strings.Contains(err.Error(), "more than "+strconv.Itoa(maxPprofRedirects)+" redirects") {
 		t.Fatalf("expected the redirect limit to stop the fetch, got %v", err)
 	}

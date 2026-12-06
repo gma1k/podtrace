@@ -95,8 +95,6 @@ type ProfileResult struct {
 	Type            ProfileType
 	FetchedAt       time.Time
 	Duration        time.Duration
-	TextData        string
-	RawBytes        []byte
 	TopFunctions    []FunctionSample
 	TopCPUFunctions []CPUFunctionSample
 
@@ -289,15 +287,13 @@ func (p *PodProfiler) FetchHeap(ctx context.Context) *ProfileResult {
 		return &ProfileResult{Type: ProfileHeap, Available: false, Error: errNoPprofEndpoint}
 	}
 	url := p.endpoint(port, "/debug/pprof/heap?debug=1")
-	text, raw, err := p.fetchText(ctx, url)
+	text, err := p.fetchText(ctx, url)
 	if err != nil {
 		return &ProfileResult{Type: ProfileHeap, Available: false, Error: err.Error()}
 	}
 	result := &ProfileResult{
 		Type:         ProfileHeap,
 		FetchedAt:    time.Now(),
-		TextData:     text,
-		RawBytes:     raw,
 		Available:    true,
 		TopFunctions: parseHeapText(text),
 	}
@@ -312,7 +308,7 @@ func (p *PodProfiler) FetchGoroutine(ctx context.Context) *ProfileResult {
 		return &ProfileResult{Type: ProfileGoroutine, Available: false, Error: errNoPprofEndpoint}
 	}
 	url := p.endpoint(port, "/debug/pprof/goroutine?debug=2")
-	text, raw, err := p.fetchText(ctx, url)
+	text, err := p.fetchText(ctx, url)
 	if err != nil {
 		return &ProfileResult{Type: ProfileGoroutine, Available: false, Error: err.Error()}
 	}
@@ -320,8 +316,6 @@ func (p *PodProfiler) FetchGoroutine(ctx context.Context) *ProfileResult {
 	return &ProfileResult{
 		Type:           ProfileGoroutine,
 		FetchedAt:      time.Now(),
-		TextData:       text,
-		RawBytes:       raw,
 		Available:      true,
 		GoroutineCount: total,
 		BlockedCount:   blocked,
@@ -474,25 +468,28 @@ func leafFunctionName(loc *profile.Location) string {
 	return fmt.Sprintf("0x%x", loc.Address)
 }
 
-// fetchText fetches a URL and returns both the body as string and raw bytes.
-func (p *PodProfiler) fetchText(ctx context.Context, url string) (string, []byte, error) {
+// maxTextProfileBytes caps a text profile body.
+const maxTextProfileBytes = 4 << 20
+
+// fetchText fetches a URL and returns its body, cut at maxTextProfileBytes.
+func (p *PodProfiler) fetchText(ctx context.Context, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024)) // 4 MB cap
-	if err != nil {
-		return "", nil, err
+	var body strings.Builder
+	if _, err := io.Copy(&body, io.LimitReader(resp.Body, maxTextProfileBytes)); err != nil {
+		return "", err
 	}
-	return string(raw), raw, nil
+	return body.String(), nil
 }
 
 // parseHeapText parses the text output of /debug/pprof/heap?debug=1 and
@@ -509,9 +506,6 @@ func parseHeapText(text string) []FunctionSample {
 		count int64
 		fn    string
 	}
-	// We scan for the "heap profile:" section which lists allocations grouped
-	// by stack. Each group starts with a line like "N: Mbytes [N: Mbytes] @ addr..."
-	// followed by "#" lines showing the stack.
 	aggregated := map[string]*raw{}
 
 	scanner := bufio.NewScanner(strings.NewReader(text))
@@ -524,12 +518,9 @@ func parseHeapText(text string) []FunctionSample {
 			continue
 		}
 		if strings.HasPrefix(line, "#") {
-			// Stack frame line — extract function name.
-			// Format: "#\t0xADDR\tfuncname+offset\tfile:line"
 			parts := strings.Fields(line)
 			if len(parts) >= 3 && curBytes > 0 {
 				fn := parts[2]
-				// Strip "+offset" suffix.
 				if idx := strings.Index(fn, "+"); idx > 0 {
 					fn = fn[:idx]
 				}
@@ -541,12 +532,11 @@ func parseHeapText(text string) []FunctionSample {
 					existing.bytes += curBytes
 					existing.count += curCount
 				} else {
-					aggregated[fn] = &raw{bytes: curBytes, count: curCount, fn: fn}
+					aggregated[fn] = &raw{bytes: curBytes, count: curCount, fn: strings.Clone(fn)}
 				}
 			}
 			continue
 		}
-		// Try to parse allocation header: "N: BYTES [N: BYTES] @ ..."
 		if strings.Contains(line, ":") && strings.Contains(line, "@") {
 			parts := strings.Fields(line)
 			if len(parts) >= 4 {
@@ -580,10 +570,6 @@ func parseHeapText(text string) []FunctionSample {
 
 // parseGoroutineText counts goroutines and blocked goroutines from
 // /debug/pprof/goroutine?debug=2 text output.
-//
-// Each goroutine block starts with "goroutine N [state]:".
-// A "blocked" goroutine is in state: chan receive, chan send, select,
-// semacquire, IO wait, sleep, syscall, etc.
 func parseGoroutineText(text string) (total, blocked int) {
 	scanner := bufio.NewScanner(strings.NewReader(text))
 	for scanner.Scan() {
@@ -592,14 +578,12 @@ func parseGoroutineText(text string) (total, blocked int) {
 			continue
 		}
 		total++
-		// Extract state from "goroutine N [state]:" or "goroutine N [state, N minutes]:"
 		start := strings.Index(line, "[")
 		end := strings.Index(line, "]")
 		if start < 0 || end < 0 || end <= start {
 			continue
 		}
 		state := line[start+1 : end]
-		// State may have duration: "chan receive, 5 minutes"
 		if comma := strings.Index(state, ","); comma > 0 {
 			state = strings.TrimSpace(state[:comma])
 		}
@@ -611,10 +595,7 @@ func parseGoroutineText(text string) (total, blocked int) {
 }
 
 // blockedWaitReasons are the goroutine states, as the Go runtime prints them,
-// of a goroutine waiting on something other than the CPU. Go 1.20 replaced
-// "semacquire" for sync primitives with the primitive's own name, such as
-// "sync.Mutex.Lock" and "sync.Cond.Wait"; every "sync." reason is matched by
-// prefix so the ones a later Go adds count too.
+// of a goroutine waiting on something other than the CPU.
 var blockedWaitReasons = map[string]bool{
 	"chan receive":            true,
 	"chan receive (nil chan)": true,

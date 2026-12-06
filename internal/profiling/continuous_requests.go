@@ -75,27 +75,32 @@ type sampledRequest struct {
 
 // requestWindow is one workload's finished requests over one window.
 type requestWindow struct {
-	latencies []uint64
-	// stride is how many finished requests each kept latency stands for.
-	stride   int
-	finished int
-	sampled  map[requestKey]*sampledRequest
-	// slowest orders sampled by latency, fastest first, so that once the
-	// window keeps as many requests as it may, a slower one replaces the
-	// fastest kept instead of being turned away.
-	slowest sampledHeap
-	// displacedSamples counts the CPU samples of requests the window let go
-	// of, or never kept, because it already held that many slower ones.
+	latencies        []uint64
+	stride           int
+	finished         int
+	sampled          map[requestKey]*sampledRequest
+	slowest          sampledHeap
 	displacedSamples int
+	stackBytes       uint64
 }
 
+// requestWindowLocked returns a workload's request window in the current
+// window, creating it.
 func (p *ContinuousProfiler) requestWindowLocked(key WorkloadKey) *requestWindow {
 	rw, ok := p.cur.requests[key]
-	if !ok {
-		rw = &requestWindow{sampled: map[requestKey]*sampledRequest{}}
-		p.cur.requests[key] = rw
+	if ok {
+		return rw
 	}
+	if _, tracked := p.cur.workloads[key]; !tracked && len(p.cur.requests) >= maxProfiledWorkloads {
+		return nil
+	}
+	rw = &requestWindow{sampled: map[requestKey]*sampledRequest{}}
+	p.cur.requests[key] = rw
 	return rw
+}
+
+func (p *ContinuousProfiler) requestStackBytesLocked() uint64 {
+	return p.pendingStackBytes + p.prev.requestStackBytes + p.cur.requestStackBytes
 }
 
 // sampledHeap is a min-heap of sampled requests by latency.
@@ -115,22 +120,52 @@ func (h *sampledHeap) Pop() any {
 	return sr
 }
 
-func addBounded(into map[stackKey]int, stack stackKey, n int) {
-	if _, seen := into[stack]; !seen && len(into) >= maxStacksPerRequest {
-		return
+// addRequestStackLocked charges n samples of stack to one request's stacks
+// and returns what a new entry cost.
+func (p *ContinuousProfiler) addRequestStackLocked(into map[stackKey]int, stack stackKey, n int) uint64 {
+	if _, seen := into[stack]; seen {
+		into[stack] += n
+		return 0
 	}
-	into[stack] += n
+	cost := stackEntryCost(stack)
+	if len(into) >= maxStacksPerRequest || p.requestStackBytesLocked()+cost > maxRequestStackBytes {
+		p.dropped += safeconv.IntToUint64(n)
+		return 0
+	}
+	into[stack] = n
+	return cost
 }
 
-// attributeLocked charges samples to a request. A request whose reply came in
-// the previous drain is charged directly: the counts map is read before the
-// replies, so a sample taken just before a reply can land one drain after it.
+// chargeSampledLocked charges n samples of stack to a request rw keeps.
+func (p *ContinuousProfiler) chargeSampledLocked(rw *requestWindow, sr *sampledRequest, stack stackKey, n int) {
+	added := p.addRequestStackLocked(sr.stacks, stack, n)
+	rw.stackBytes += added
+	p.cur.requestStackBytes += added
+}
+
+// releasePendingLocked forgets a request still waiting for its reply and
+// returns how many samples it held.
+func (p *ContinuousProfiler) releasePendingLocked(rk requestKey, pr *pendingRequest) int {
+	samples := 0
+	for s, c := range pr.stacks {
+		p.pendingStackBytes -= stackEntryCost(s)
+		samples += c
+	}
+	delete(p.pending, rk)
+	return samples
+}
+
+// attributeLocked charges samples to a request.
 func (p *ContinuousProfiler) attributeLocked(key WorkloadKey, rk requestKey, stack stackKey, n int) {
 	if done, ok := p.finished[rk]; ok {
-		if sr := p.sampledLocked(done.workload, rk, done.latencyNS); sr != nil {
-			addBounded(sr.stacks, stack, n)
-		} else {
-			p.requestWindowLocked(done.workload).displacedSamples += n
+		rw, sr := p.sampledLocked(done.workload, rk, done.latencyNS)
+		switch {
+		case sr != nil:
+			p.chargeSampledLocked(rw, sr, stack, n)
+		case rw != nil:
+			rw.displacedSamples += n
+		default:
+			p.dropped += safeconv.IntToUint64(n)
 		}
 		return
 	}
@@ -143,41 +178,40 @@ func (p *ContinuousProfiler) attributeLocked(key WorkloadKey, rk requestKey, sta
 		pr = &pendingRequest{workload: key, stacks: map[stackKey]int{}}
 		p.pending[rk] = pr
 	}
-	addBounded(pr.stacks, stack, n)
+	p.pendingStackBytes += p.addRequestStackLocked(pr.stacks, stack, n)
 }
 
 // sampledLocked returns the current window's record of a finished request,
-// creating it. A window keeps the maxSampledRequestsPerWorkload slowest
-// requests: when it is full, a request slower than the fastest kept replaces
-// it, and any other is not kept and nil is returned. Only the slowest
-// requests reach a slow-request profile, so keeping the first ones to finish
-// lost every slow request after the first seconds of a busy window.
-func (p *ContinuousProfiler) sampledLocked(key WorkloadKey, rk requestKey, latencyNS uint64) *sampledRequest {
+// creating it.
+func (p *ContinuousProfiler) sampledLocked(key WorkloadKey, rk requestKey, latencyNS uint64) (*requestWindow, *sampledRequest) {
 	rw := p.requestWindowLocked(key)
+	if rw == nil {
+		return nil, nil
+	}
 	sr, ok := rw.sampled[rk]
 	if ok {
-		return sr
+		return rw, sr
 	}
 	if len(rw.sampled) >= maxSampledRequestsPerWorkload {
 		if len(rw.slowest) == 0 || latencyNS <= rw.slowest[0].latencyNS {
-			return nil
+			return rw, nil
 		}
 		fastest := heap.Pop(&rw.slowest).(*sampledRequest)
 		delete(rw.sampled, fastest.key)
-		for _, c := range fastest.stacks {
+		for s, c := range fastest.stacks {
 			rw.displacedSamples += c
+			rw.stackBytes -= stackEntryCost(s)
+			p.cur.requestStackBytes -= stackEntryCost(s)
 		}
 	}
 	sr = &sampledRequest{key: rk, latencyNS: latencyNS, stacks: map[stackKey]int{}}
 	rw.sampled[rk] = sr
 	heap.Push(&rw.slowest, sr)
-	return sr
+	return rw, sr
 }
 
 // keepLatency counts a finished request and keeps its latency if it falls on
-// the current stride. When the kept set is full, every other latency is
-// dropped and the stride doubles, which keeps the set an even sample of the
-// window in the order requests finished.
+// the current stride.
 func (rw *requestWindow) keepLatency(latencyNS uint64) {
 	rw.finished++
 	if rw.stride == 0 {
@@ -204,23 +238,26 @@ func (rw *requestWindow) keepLatency(latencyNS uint64) {
 // already waiting for it.
 func (p *ContinuousProfiler) completeLocked(key WorkloadKey, rk requestKey, latencyNS uint64) {
 	rw := p.requestWindowLocked(key)
-	rw.keepLatency(latencyNS)
-	p.finishing[rk] = completion{workload: key, latencyNS: latencyNS}
-
-	pr, ok := p.pending[rk]
-	if !ok {
-		return
-	}
-	delete(p.pending, rk)
-	sr := p.sampledLocked(key, rk, latencyNS)
-	if sr == nil {
-		for _, c := range pr.stacks {
-			rw.displacedSamples += c
+	pr, waiting := p.pending[rk]
+	if rw == nil {
+		if waiting {
+			p.dropped += safeconv.IntToUint64(p.releasePendingLocked(rk, pr))
 		}
 		return
 	}
+	rw.keepLatency(latencyNS)
+	p.finishing[rk] = completion{workload: key, latencyNS: latencyNS}
+	if !waiting {
+		return
+	}
+	samples := p.releasePendingLocked(rk, pr)
+	_, sr := p.sampledLocked(key, rk, latencyNS)
+	if sr == nil {
+		rw.displacedSamples += samples
+		return
+	}
 	for s, c := range pr.stacks {
-		addBounded(sr.stacks, s, c)
+		p.chargeSampledLocked(rw, sr, s, c)
 	}
 }
 
@@ -232,10 +269,7 @@ func (p *ContinuousProfiler) agePendingLocked() {
 		if pr.drains < pendingRequestDrains {
 			continue
 		}
-		for _, c := range pr.stacks {
-			p.unjoined += safeconv.IntToUint64(c)
-		}
-		delete(p.pending, rk)
+		p.unjoined += safeconv.IntToUint64(p.releasePendingLocked(rk, pr))
 	}
 	p.finished = p.finishing
 	p.finishing = map[requestKey]completion{}
