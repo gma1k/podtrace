@@ -14,8 +14,14 @@ import (
 var eventTypeSamplingRates = map[events.EventType]int{
 	events.EventOOMKill:        1,
 	events.EventNetDevError:    1,
+	events.EventAFALG:          1,
+	events.EventResourceLimit:  1,
+	events.EventPoolExhausted:  5,
 	events.EventTCPRetrans:     5,
 	events.EventDNS:            10,
+	events.EventDNSQuery:       10,
+	events.EventTLSHandshake:   10,
+	events.EventTLSError:       10,
 	events.EventPageFault:      10,
 	events.EventConnect:        20,
 	events.EventConnectResult:  20,
@@ -50,15 +56,7 @@ func samplingRate(t events.EventType) int {
 }
 
 // The buffer samples by priority. Every event draws u uniformly from [0, 1)
-// and gets priority u times its type's rate; the buffer keeps exactly the
-// events whose priority is below a threshold. The threshold starts unbounded
-// and only falls: when the buffer is full, it drops to the priority that
-// keeps the lowest bufferKeepNumerator/bufferKeepDenominator of what is held,
-// and events at or above it are let go. An event of rate r therefore ends up
-// kept with probability min(1, threshold/r), whenever it arrived and whether
-// it succeeded or failed, so a ratio within one type (a failure rate, a
-// latency percentile) is that of the whole session, not of whichever events
-// happened to arrive before the buffer filled. Events stay in arrival order.
+// and gets priority u times its type's rate.
 const (
 	bufferKeepNumerator   = 3
 	bufferKeepDenominator = 4

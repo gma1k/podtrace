@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gma1k/podtrace/internal/clock"
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/ebpf/oncpu"
 	"github.com/gma1k/podtrace/internal/events"
@@ -17,15 +18,7 @@ import (
 
 // Continuous profiling here is not the pprof fetch Handler performs. Handler
 // needs a pod IP, a pprof port and a Go runtime willing to serve one, which is
-// why it only ever ran inside a session an operator asked for. This keeps a
-// rolling per-workload set of whole user stacks, so it works for any language
-// and needs nothing exposed by the workload.
-//
-// The stacks come from the fixed-rate on-CPU sampler when the backend can run
-// it. Until then, or on a backend that cannot, they come from the stacks every
-// sched_switch already carries. Those show where a task went off the CPU, not
-// where it was running, so a hot loop that never blocks is barely visible in
-// them; the profile says which source it was built from.
+// why it only ever ran inside a session an operator asked for.
 const (
 	defaultProfileWindow = 5 * time.Minute
 
@@ -66,13 +59,13 @@ type WorkloadProfile struct {
 }
 
 // stackKey is one whole user stack in one process, innermost frame first.
-// The addresses are packed into a string so the stack can key a map.
 type stackKey struct {
-	pid    uint32
-	frames string
+	pid      uint32
+	cgroupID uint64
+	frames   string
 }
 
-func newStackKey(pid uint32, addrs []uint64) (stackKey, bool) {
+func newStackKey(pid uint32, cgroupID uint64, addrs []uint64) (stackKey, bool) {
 	buf := make([]byte, 0, 8*len(addrs))
 	n := 0
 	for _, addr := range addrs {
@@ -88,7 +81,7 @@ func newStackKey(pid uint32, addrs []uint64) (stackKey, bool) {
 	if n == 0 {
 		return stackKey{}, false
 	}
-	return stackKey{pid: pid, frames: string(buf)}, true
+	return stackKey{pid: pid, cgroupID: cgroupID, frames: string(buf)}, true
 }
 
 func (k stackKey) addrs() []uint64 {
@@ -109,12 +102,14 @@ type workloadStacks struct {
 type profileWindow struct {
 	workloads map[WorkloadKey]*workloadStacks
 	requests  map[WorkloadKey]*requestWindow
+	seen      capturedAt
 }
 
 func newProfileWindow() *profileWindow {
 	return &profileWindow{
 		workloads: map[WorkloadKey]*workloadStacks{},
 		requests:  map[WorkloadKey]*requestWindow{},
+		seen:      capturedAt{},
 	}
 }
 
@@ -197,8 +192,7 @@ func (p *ContinuousProfiler) Name() string { return "continuous-profiler" }
 func (p *ContinuousProfiler) Close(context.Context) error { return nil }
 
 // Export folds the sched_switch stacks in one batch of events into the current
-// window. Once the on-CPU sampler feeds the profiler they are ignored: the two
-// measure different things and a profile mixing them would mean neither.
+// window.
 func (p *ContinuousProfiler) Export(_ context.Context, batch []*events.Event) error {
 	if p == nil {
 		return nil
@@ -220,18 +214,19 @@ func (p *ContinuousProfiler) Export(_ context.Context, batch []*events.Event) er
 		if !ok {
 			continue
 		}
-		stack, ok := newStackKey(e.PID, e.Stack)
+		stack, ok := newStackKey(e.PID, e.CgroupID, e.Stack)
 		if !ok {
 			continue
 		}
-		p.addStackLocked(key, stack, 1)
+		p.addStackLocked(key, stack, 1, e.Timestamp)
 	}
 	return nil
 }
 
-// addStackLocked counts n samples of one stack against a workload, reporting
-// whether the workload is tracked.
-func (p *ContinuousProfiler) addStackLocked(key WorkloadKey, stack stackKey, n int) bool {
+// addStackLocked counts n samples of one stack, captured at atNS in
+// bpf_ktime_get_ns nanoseconds, against a workload, reporting whether the
+// workload is tracked.
+func (p *ContinuousProfiler) addStackLocked(key WorkloadKey, stack stackKey, n int, atNS uint64) bool {
 	ws, seen := p.cur.workloads[key]
 	if !seen {
 		if len(p.cur.workloads) >= maxProfiledWorkloads {
@@ -247,6 +242,7 @@ func (p *ContinuousProfiler) addStackLocked(key WorkloadKey, stack stackKey, n i
 		return true
 	}
 	ws.stacks[stack] += n
+	p.cur.seen.note(stack.pid, stack.cgroupID, atNS)
 	return true
 }
 
@@ -279,17 +275,18 @@ func (p *ContinuousProfiler) IngestOnCPU(d oncpu.Drained) {
 	}
 	p.rotateLocked()
 
+	drainedAt := clock.WallToBPFTimestamp(p.now())
 	for _, s := range d.Samples {
 		key, ok := p.workloadOfCgroup(s.CgroupID)
 		if !ok {
 			continue
 		}
-		stack, ok := newStackKey(s.PID, s.Stack)
+		stack, ok := newStackKey(s.PID, s.CgroupID, s.Stack)
 		if !ok {
 			continue
 		}
 		n := clampCount(s.Count)
-		if !p.addStackLocked(key, stack, n) || s.CorrelationID == 0 {
+		if !p.addStackLocked(key, stack, n, drainedAt) || s.CorrelationID == 0 {
 			continue
 		}
 		p.attributeLocked(key, requestKey{cgroupID: s.CgroupID, correlationID: s.CorrelationID}, stack, n)
@@ -347,6 +344,17 @@ func (p *ContinuousProfiler) mergeLocked() map[WorkloadKey]*mergedStacks {
 	return merged
 }
 
+// seenLocked is when each process was last captured over both windows.
+func (p *ContinuousProfiler) seenLocked() capturedAt {
+	seen := make(capturedAt, len(p.prev.seen)+len(p.cur.seen))
+	for _, half := range []*profileWindow{p.prev, p.cur} {
+		for k, at := range half.seen {
+			seen.note(k.pid, k.cgroupID, at)
+		}
+	}
+	return seen
+}
+
 // Snapshot symbolises and returns the hot functions of every tracked workload.
 func (p *ContinuousProfiler) Snapshot(ctx context.Context) []WorkloadProfile {
 	if p == nil {
@@ -357,11 +365,12 @@ func (p *ContinuousProfiler) Snapshot(ctx context.Context) []WorkloadProfile {
 	source := p.source
 	merged := p.mergeLocked()
 	slow := p.slowRequestsLocked()
+	seen := p.seenLocked()
 	p.mu.Unlock()
 
 	p.symbolizeMu.Lock()
 	defer p.symbolizeMu.Unlock()
-	names := p.newFrameNames(ctx)
+	names := p.newFrameNames(ctx, seen)
 
 	skipScheduler := source == SourceSchedSwitch
 	out := make([]WorkloadProfile, 0, len(merged))
@@ -409,27 +418,29 @@ func (p *ContinuousProfiler) Dropped() uint64 {
 type frameNames struct {
 	ctx      context.Context
 	resolver FrameResolver
+	seen     capturedAt
 	memo     map[frameAddr]string
 	budget   int
 }
 
-func (p *ContinuousProfiler) newFrameNames(ctx context.Context) *frameNames {
-	f := &frameNames{ctx: ctx, memo: map[frameAddr]string{}, budget: maxFrameLookups}
+func (p *ContinuousProfiler) newFrameNames(ctx context.Context, seen capturedAt) *frameNames {
+	f := &frameNames{ctx: ctx, seen: seen, memo: map[frameAddr]string{}, budget: maxFrameLookups}
 	if p.newResolver != nil {
 		f.resolver = p.newResolver()
 	}
 	return f
 }
 
-func (f *frameNames) name(pid uint32, addr uint64) string {
-	key := frameAddr{pid: pid, addr: addr}
+// name symbolises one address of stack s.
+func (f *frameNames) name(s stackKey, addr uint64) string {
+	key := frameAddr{pid: s.pid, cgroupID: s.cgroupID, addr: addr}
 	if n, ok := f.memo[key]; ok {
 		return n
 	}
 	var n string
 	if f.resolver != nil && f.budget > 0 {
 		f.budget--
-		n = f.resolver.Resolve(f.ctx, pid, addr)
+		n = f.resolver.ResolveFrame(f.ctx, f.seen.origin(s.pid, s.cgroupID), addr)
 	}
 	if n == "" {
 		n = fmt.Sprintf("0x%x", addr)
@@ -452,6 +463,9 @@ func rankedStacks(stacks map[stackKey]int) []stackKey {
 		if out[i].pid != out[j].pid {
 			return out[i].pid < out[j].pid
 		}
+		if out[i].cgroupID != out[j].cgroupID {
+			return out[i].cgroupID < out[j].cgroupID
+		}
 		return out[i].frames < out[j].frames
 	})
 	return out
@@ -467,7 +481,7 @@ func selfFrames(stacks map[stackKey]int, names *frameNames, skipScheduler bool) 
 		chosen := ""
 		skipped := false
 		for _, addr := range s.addrs() {
-			n := names.name(s.pid, addr)
+			n := names.name(s, addr)
 			if skipScheduler && isSchedulerFrame(n) {
 				skipped = true
 				continue

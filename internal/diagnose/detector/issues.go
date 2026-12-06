@@ -1,6 +1,8 @@
 package detector
 
 import (
+	"slices"
+
 	"github.com/gma1k/podtrace/internal/alerting"
 
 	"github.com/gma1k/podtrace/internal/config"
@@ -9,8 +11,16 @@ import (
 
 var SessionIDs = []ID{IDConnectionFailureRate, IDRTTSpikeRate, IDResourceSaturation}
 
-// DetectIssues returns the typed issues present in a batch of events.
+// DetectIssues returns the typed issues present in a batch of events, taken
+// to be every event.
 func DetectIssues(allEvents []*events.Event, errorRateThreshold, rttSpikeThreshold float64) []Issue {
+	return DetectIssuesWithResourcePeaks(allEvents, ResourcePeaks(allEvents), errorRateThreshold, rttSpikeThreshold)
+}
+
+// DetectIssuesWithResourcePeaks is DetectIssues with the highest utilization
+// each resource type reached counted apart from allEvents, which may be a
+// sample that let the peak go.
+func DetectIssuesWithResourcePeaks(allEvents []*events.Event, resourcePeaks map[uint32]int, errorRateThreshold, rttSpikeThreshold float64) []Issue {
 	var issues []Issue
 
 	var connectEvents []*events.Event
@@ -84,41 +94,8 @@ func DetectIssues(allEvents []*events.Event, errorRateThreshold, rttSpikeThresho
 		}
 	}
 
-	var resourceAlerts = make(map[string]int)
-	for _, e := range allEvents {
-		if e == nil {
-			continue
-		}
-		if e.Type == events.EventResourceLimit {
-			// e.Error is int32 carrying the utilization percentage;
-			// negative values are non-physical and skipped.
-			if e.Error < 0 {
-				continue
-			}
-			utilization := int(e.Error)
-			resourceType := e.TCPState
-
-			var resourceName string
-			switch resourceType {
-			case 0:
-				resourceName = "CPU"
-			case 1:
-				resourceName = "Memory"
-			case 2:
-				resourceName = "I/O"
-			default:
-				resourceName = "Resource"
-			}
-
-			key := resourceName
-			if current, ok := resourceAlerts[key]; !ok || utilization > current {
-				resourceAlerts[key] = utilization
-			}
-		}
-	}
-
-	for resourceName, maxUtil := range resourceAlerts {
-		severity, firing := severityForUtilization(maxUtil,
+	for _, alert := range resourceAlerts(resourcePeaks) {
+		severity, firing := severityForUtilization(alert.utilization,
 			config.AlertWarnPct, config.AlertCritPct, config.AlertEmergPct)
 		if !firing {
 			continue
@@ -126,17 +103,77 @@ func DetectIssues(allEvents []*events.Event, errorRateThreshold, rttSpikeThresho
 		issues = append(issues, Issue{
 			ID:       IDResourceSaturation,
 			Severity: severity,
-			Subject:  Subject{Resource: resourceName},
+			Subject:  Subject{Resource: alert.name},
 			Evidence: []Evidence{
-				evidence("utilization", float64(maxUtil), float64(config.AlertWarnPct), "%"),
+				evidence("utilization", float64(alert.utilization), float64(config.AlertWarnPct), "%"),
 			},
 			Remediation: "Raise the container's limit for this resource, or reduce what the " +
 				"workload asks of it; saturation here shows up as latency everywhere else.",
 			Message: fmtRate("Resource limit %s: %s - %d%% utilization (threshold: %d%% warning, %d%% critical, %d%% emergency)",
-				severityLabel(severity), resourceName, maxUtil,
+				severityLabel(severity), alert.name, alert.utilization,
 				config.AlertWarnPct, config.AlertCritPct, config.AlertEmergPct),
 		})
 	}
 
 	return issues
+}
+
+// ResourcePeaks is the highest utilization each resource type reached in
+// evs. A resource-limit event carries the percentage in Error and the type in
+// TCPState; a negative percentage is not physical and is skipped.
+func ResourcePeaks(evs []*events.Event) map[uint32]int {
+	var peaks map[uint32]int
+	for _, e := range evs {
+		if e == nil || e.Type != events.EventResourceLimit || e.Error < 0 {
+			continue
+		}
+		if peaks == nil {
+			peaks = make(map[uint32]int)
+		}
+		if current, ok := peaks[e.TCPState]; !ok || int(e.Error) > current {
+			peaks[e.TCPState] = int(e.Error)
+		}
+	}
+	return peaks
+}
+
+type resourceAlert struct {
+	name        string
+	utilization int
+}
+
+// resourceAlerts names each peak and keeps the highest per name, since every
+// unknown type is named "Resource", in the order of the lowest type under
+// each name, so issues and their alerts come out the same on every run.
+func resourceAlerts(peaks map[uint32]int) []resourceAlert {
+	types := make([]uint32, 0, len(peaks))
+	for t := range peaks {
+		types = append(types, t)
+	}
+	slices.Sort(types)
+	var out []resourceAlert
+	at := make(map[string]int)
+	for _, t := range types {
+		name := resourceName(t)
+		if i, ok := at[name]; ok {
+			out[i].utilization = max(out[i].utilization, peaks[t])
+			continue
+		}
+		at[name] = len(out)
+		out = append(out, resourceAlert{name: name, utilization: peaks[t]})
+	}
+	return out
+}
+
+func resourceName(resourceType uint32) string {
+	switch resourceType {
+	case 0:
+		return "CPU"
+	case 1:
+		return "Memory"
+	case 2:
+		return "I/O"
+	default:
+		return "Resource"
+	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestEachPodSectionCountsItsOwnFilesystemOperationsOnce(t *testing.T) {
 	d.AddEvent(writeForPod("pod-b", 22))
 	d.Finish()
 
-	got := diagnosisByPod(d)
+	got := diagnosisByPod(context.Background(), d)
 	a := strings.Index(got, "Diagnosis: ns/pod-a")
 	b := strings.Index(got, "Diagnosis: ns/pod-b")
 	if a < 0 || b < a {

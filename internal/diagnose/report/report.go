@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gma1k/podtrace/internal/alerting"
+	"github.com/gma1k/podtrace/internal/clock"
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/diagnose/analyzer"
 	"github.com/gma1k/podtrace/internal/diagnose/detector"
@@ -58,6 +59,18 @@ type fsTotaler interface {
 	FilesystemEventTotals() analyzer.FSEventTotals
 }
 
+// signalsOf returns the signal totals of every event d saw.
+func signalsOf(d Diagnostician) analyzer.SignalTotals {
+	return analyzer.SignalsOf(d, d.GetEvents)
+}
+
+// detectIssues runs the detector over d, with resource peaks taken from every
+// event rather than the buffered sample.
+func detectIssues(d Diagnostician) []detector.Issue {
+	return detector.DetectIssuesWithResourcePeaks(d.GetEvents(), signalsOf(d).ResourcePeaks(),
+		d.ErrorRateThreshold(), d.RTTSpikeThreshold())
+}
+
 // fsTotalsOf returns d's filesystem event totals, nil when it keeps none.
 func fsTotalsOf(d Diagnostician) analyzer.FSEventTotals {
 	if t, ok := d.(fsTotaler); ok {
@@ -85,17 +98,21 @@ type sessionSampler interface {
 	SessionSampling() (seen, sampledOut int, ok bool)
 }
 
+// exactCountsNote names the figures counted from every event, sample or not.
+const exactCountsNote = "  Security findings, resource limits, connection pool occupancy and the descriptor " +
+	"balance count every event\n"
+
 // samplingNotice says when the counts in the report are a sample, and why.
 func samplingNotice(d Diagnostician) string {
 	var notice string
 	if s, ok := d.(bufferSampler); ok && s.EventsSampledOut() > 0 {
 		notice = fmt.Sprintf("  Events seen: %d; the buffer filled and sampled out %d, so the counts below "+
-			"are a sample (ratios within each event type still hold)\n", s.EventsSeen(), s.EventsSampledOut())
+			"are a sample (ratios within each event type still hold)\n%s", s.EventsSeen(), s.EventsSampledOut(), exactCountsNote)
 	} else if s, ok := d.(sessionSampler); ok {
 		if seen, out, ok := s.SessionSampling(); ok {
 			notice = fmt.Sprintf("  These events are this pod's share of a session buffer that saw %d events "+
 				"across all pods and sampled out %d, so the counts below are a sample (ratios within each "+
-				"event type still hold)\n", seen, out)
+				"event type still hold)\n%s", seen, out, exactCountsNote)
 		}
 	}
 	if notice == "" {
@@ -804,8 +821,7 @@ func formatOOMKills(oomKillEvents []*events.Event) string {
 }
 
 func GenerateIssuesSection(d Diagnostician) string {
-	events := d.GetEvents()
-	issues := detector.DetectIssues(events, d.ErrorRateThreshold(), d.RTTSpikeThreshold())
+	issues := detectIssues(d)
 	if len(issues) == 0 {
 		return ""
 	}
@@ -873,24 +889,26 @@ func contains(s, substr string) bool {
 	return strings.Contains(s, substr)
 }
 
+// GeneratePoolSection reports connection pools. Acquires, releases, the
+// connections held and the queued acquisitions are counted from every event,
+// since replaying a sample of acquires against a sample of releases gives
+// occupancy that wanders far from the truth.
 func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
-	acquireEvents := d.FilterEvents(events.EventPoolAcquire)
-	releaseEvents := d.FilterEvents(events.EventPoolRelease)
-	exhaustedEvents := d.FilterEvents(events.EventPoolExhausted)
+	signals := signalsOf(d)
 	acquireWaits := d.FilterEvents(events.EventDBAcquire)
 	capacitySamples := d.FilterEvents(events.EventDBPoolStats)
+	stats := signals.PoolStats()
+	pooled := stats.TotalAcquires > 0 || stats.TotalReleases > 0
+	queued := signals.PoolQueue()
 
-	if len(acquireEvents) == 0 && len(releaseEvents) == 0 && len(acquireWaits) == 0 &&
-		len(capacitySamples) == 0 && len(exhaustedEvents) == 0 {
+	if !pooled && len(acquireWaits) == 0 && len(capacitySamples) == 0 && queued.Count == 0 {
 		return ""
 	}
 
 	var report string
 	report += formatter.SectionHeader("Connection Pool")
 
-	stats := analyzer.AnalyzePool(acquireEvents, releaseEvents, nil)
-
-	if len(acquireEvents) > 0 || len(releaseEvents) > 0 {
+	if pooled {
 		acquireRate := d.CalculateRate(stats.TotalAcquires, duration)
 		releaseRate := d.CalculateRate(stats.TotalReleases, duration)
 		report += fmt.Sprintf("  Total acquires: %d (%.1f/sec)\n", stats.TotalAcquires, acquireRate)
@@ -902,9 +920,8 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 	}
 
 	waits := analyzer.AnalyzeAcquireWaits(acquireWaits)
-	queued := analyzer.AnalyzeAcquireWaits(exhaustedEvents)
 	if waits.Count > 0 || queued.Count > 0 {
-		if len(acquireEvents) > 0 || len(releaseEvents) > 0 {
+		if pooled {
 			report += "\n"
 		}
 		report += "Connection acquisition (Go database/sql):\n"
@@ -923,8 +940,8 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 			report += fmt.Sprintf("  Queued on an exhausted pool: %d (%.1f/sec)\n",
 				queued.Count, d.CalculateRate(queued.Count, duration))
 			report += fmt.Sprintf("  Queue wait: avg %.2fms, max %.2fms\n",
-				float64(queued.Avg.Nanoseconds())/float64(config.NSPerMS),
-				float64(queued.Max.Nanoseconds())/float64(config.NSPerMS))
+				float64(queued.SumNS)/float64(queued.Count)/float64(config.NSPerMS),
+				float64(queued.MaxNS)/float64(config.NSPerMS))
 			report += "  Status: WARNING - callers queued for a connection; the pool is at SetMaxOpenConns under load\n"
 		}
 		report += "  Note: blocking acquisitions cover queueing for a free slot and\n"
@@ -938,10 +955,9 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 		}
 	}
 
-	report += poolCapacityBlock(capacitySamples,
-		len(acquireEvents) > 0 || len(releaseEvents) > 0 || len(acquireWaits) > 0)
+	report += poolCapacityBlock(capacitySamples, pooled || len(acquireWaits) > 0)
 
-	poolSummaries := tracker.GetPoolSummaryFromEvents(acquireEvents, releaseEvents, nil)
+	poolSummaries := poolSummariesOf(signals)
 	if len(poolSummaries) > 0 {
 		report += "\n"
 		report += "Connection Pool Tracking:\n"
@@ -972,6 +988,34 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 
 	report += "\n"
 	return report
+}
+
+// poolSummariesOf is one summary per pool the totals counted, busiest first.
+func poolSummariesOf(signals analyzer.SignalTotals) []tracker.PoolSummary {
+	out := make([]tracker.PoolSummary, 0, len(signals.Pools))
+	for k, p := range signals.Pools {
+		summary := tracker.PoolSummary{
+			PoolID:       k.Pool,
+			MaxConns:     p.Peak,
+			CurrentConns: p.Current,
+			AcquireCount: p.Acquires,
+			ReleaseCount: p.Releases,
+		}
+		if p.Acquires > 0 {
+			summary.ReleaseRatio = float64(p.Releases) / float64(p.Acquires)
+		}
+		if p.LastAcquireAt != 0 {
+			summary.LastAcquire = clock.BPFTimestampToWall(p.LastAcquireAt)
+		}
+		out = append(out, summary)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AcquireCount != out[j].AcquireCount {
+			return out[i].AcquireCount > out[j].AcquireCount
+		}
+		return out[i].PoolID < out[j].PoolID
+	})
+	return out
 }
 
 func determinePoolHealth(stats analyzer.PoolStats) string {
@@ -1020,99 +1064,66 @@ func determinePoolHealthFromSummary(summary tracker.PoolSummary) string {
 }
 
 // GenerateSecuritySection warns when an AF_ALG "aead" socket was bound by an
-// unprivileged process.
+// unprivileged process, counted from every event so a busy session cannot
+// sample the bind out.
 func GenerateSecuritySection(d Diagnostician) string {
-	victims := map[string]string{} // pod -> "process, uid N"
-	for _, e := range d.FilterEvents(events.EventAFALG) {
-		if !e.IsCopyFailSignal() {
-			continue
-		}
-		pod := "(unknown pod)"
-		if e.K8s != nil && e.K8s.PodName != "" {
-			pod = e.K8s.PodName
-		}
-		victims[pod] = fmt.Sprintf("%s, uid %d", sanitize.Terminal(e.ProcessName), e.Bytes)
-	}
-	if len(victims) == 0 {
+	signals := signalsOf(d).CopyFail
+	if len(signals) == 0 {
 		return ""
 	}
 
-	pods := make([]string, 0, len(victims))
-	for p := range victims {
+	type victim struct {
+		pod    string
+		signal analyzer.CopyFailSignal
+	}
+	byPod := make(map[string]victim, len(signals))
+	for ref, sig := range signals {
+		pod := ref.Pod
+		if pod == "" {
+			pod = "(unknown pod)"
+		}
+		if v, ok := byPod[pod]; ok {
+			sig.Count += v.signal.Count
+			if v.signal.Process > sig.Process {
+				sig.Process, sig.UID = v.signal.Process, v.signal.UID
+			}
+		}
+		byPod[pod] = victim{pod: pod, signal: sig}
+	}
+	pods := make([]string, 0, len(byPod))
+	for p := range byPod {
 		pods = append(pods, p)
 	}
 	sort.Strings(pods)
 
-	report := "Security Findings:\n"
-	report += "  Possible privilege-escalation attempt: Copy-Fail (CVE-2026-31431)\n"
-	report += "  A non-root process could gain root on unpatched nodes.\n"
+	var b strings.Builder
+	b.WriteString("Security Findings:\n")
+	b.WriteString("  Possible privilege-escalation attempt: Copy-Fail (CVE-2026-31431)\n")
+	b.WriteString("  A non-root process could gain root on unpatched nodes.\n")
 	for _, p := range pods {
-		report += fmt.Sprintf("    - %s (%s)\n", p, victims[p])
+		v := byPod[p]
+		binds := ""
+		if v.signal.Count > 1 {
+			binds = fmt.Sprintf("; %d binds", v.signal.Count)
+		}
+		fmt.Fprintf(&b, "    - %s (%s, uid %d%s)\n", sanitize.Terminal(p), sanitize.Terminal(v.signal.Process), v.signal.UID, binds)
 	}
-	report += "    Fix: patch the node kernel\n"
-	return report
+	b.WriteString("    Fix: patch the node kernel\n")
+	return b.String()
 }
 
 const resourceTypeCPU = 0
 
+// GenerateResourceSection reports each resource's limit events, counted
+// from every event so the peak cannot be sampled out.
 func GenerateResourceSection(d Diagnostician) string {
-	resourceEvents := d.FilterEvents(events.EventResourceLimit)
-	if len(resourceEvents) == 0 {
+	resourceStats := signalsOf(d).ResourcesByType()
+	if len(resourceStats) == 0 {
 		return ""
 	}
 
 	var report string
 	report += formatter.SectionHeader("Resource Limits")
-
-	resourceStats := make(map[uint32]struct {
-		count       int
-		maxUtil     uint32
-		avgUtil     float64
-		lastUsage   uint64
-		lastAt      uint64
-		totalLimit  uint64
-		alertCounts map[string]int
-	})
-
-	for _, e := range resourceEvents {
-		resourceType := e.TCPState
-		utilization := safeconv.Int32ToUint32(e.Error)
-		usage := e.Bytes
-
-		stats, ok := resourceStats[resourceType]
-		if !ok {
-			stats = struct {
-				count       int
-				maxUtil     uint32
-				avgUtil     float64
-				lastUsage   uint64
-				lastAt      uint64
-				totalLimit  uint64
-				alertCounts map[string]int
-			}{
-				alertCounts: make(map[string]int),
-			}
-		}
-
-		stats.count++
-		if utilization > stats.maxUtil {
-			stats.maxUtil = utilization
-		}
-		stats.avgUtil = (stats.avgUtil*float64(stats.count-1) + float64(utilization)) / float64(stats.count)
-		if e.Timestamp >= stats.lastAt {
-			stats.lastUsage, stats.lastAt = usage, e.Timestamp
-		}
-
-		if utilization >= 95 {
-			stats.alertCounts["EMERGENCY"]++
-		} else if utilization >= 90 {
-			stats.alertCounts["CRITICAL"]++
-		} else if utilization >= 80 {
-			stats.alertCounts["WARNING"]++
-		}
-
-		resourceStats[resourceType] = stats
-	}
 
 	resourceNames := map[uint32]string{
 		0: "CPU",
@@ -1133,28 +1144,31 @@ func GenerateResourceSection(d Diagnostician) string {
 		}
 
 		report += fmt.Sprintf("  %s:\n", resourceName)
-		report += fmt.Sprintf("    Events: %d\n", stats.count)
-		report += fmt.Sprintf("    Max utilization: %d%%\n", stats.maxUtil)
-		report += fmt.Sprintf("    Average utilization: %.1f%%\n", stats.avgUtil)
+		report += fmt.Sprintf("    Events: %d\n", stats.Count)
+		report += fmt.Sprintf("    Max utilization: %d%%\n", stats.MaxUtil)
+		report += fmt.Sprintf("    Average utilization: %.1f%%\n", stats.AvgUtil())
 
-		if stats.lastUsage > 0 && resourceType != resourceTypeCPU {
-			report += fmt.Sprintf("    Current usage: %s\n", analyzer.FormatBytes(stats.lastUsage))
+		if stats.LastUsage > 0 && resourceType != resourceTypeCPU {
+			report += fmt.Sprintf("    Current usage: %s\n", analyzer.FormatBytes(stats.LastUsage))
 		}
 
-		if len(stats.alertCounts) > 0 {
+		if stats.Emergency+stats.Critical+stats.Warning > 0 {
 			report += "    Alerts:\n"
-			for _, severity := range []string{"EMERGENCY", "CRITICAL", "WARNING"} {
-				if count := stats.alertCounts[severity]; count > 0 {
-					report += fmt.Sprintf("      - %s: %d\n", severity, count)
+			for _, level := range []struct {
+				name  string
+				count int
+			}{{"EMERGENCY", stats.Emergency}, {"CRITICAL", stats.Critical}, {"WARNING", stats.Warning}} {
+				if level.count > 0 {
+					report += fmt.Sprintf("      - %s: %d\n", level.name, level.count)
 				}
 			}
 		}
 
-		if stats.maxUtil >= 95 {
+		if stats.MaxUtil >= 95 {
 			report += "    Status: EMERGENCY - Resource limit nearly exceeded!\n"
-		} else if stats.maxUtil >= 90 {
+		} else if stats.MaxUtil >= 90 {
 			report += "    Status: CRITICAL - Resource limit approaching!\n"
-		} else if stats.maxUtil >= 80 {
+		} else if stats.MaxUtil >= 80 {
 			report += "    Status: WARNING - Resource usage high\n"
 		} else {
 			report += "    Status: OK\n"
@@ -1613,7 +1627,7 @@ func GenerateSyscallSection(d Diagnostician, duration time.Duration) string {
 	var report string
 	report += "Process and Syscall Activity:\n"
 	report += formatSyscallCounts(execEvents, forkEvents, openEvents, closeEvents, duration, d)
-	report += formatFileDescriptorLeak(openEvents, closeEvents)
+	report += formatFileDescriptorLeak(signalsOf(d).DescriptorBalance())
 	report += formatTopOpenedFiles(openEvents)
 	report += "\n"
 	return report
@@ -1659,15 +1673,9 @@ func formatSyscallCounts(execEvents, forkEvents, openEvents, closeEvents []*even
 }
 
 // formatFileDescriptorLeak compares the opens that returned a descriptor
-// with the closes.
-func formatFileDescriptorLeak(openEvents, closeEvents []*events.Event) string {
-	opened := 0
-	for _, e := range openEvents {
-		if e.Error == 0 {
-			opened++
-		}
-	}
-	diff := opened - len(closeEvents)
+// with the closes, over every event.
+func formatFileDescriptorLeak(balance analyzer.DescriptorTotal) string {
+	diff := balance.Opened - balance.Closed
 	if diff > 0 {
 		return fmt.Sprintf("  Potential descriptor leak: %d more opens than closes\n", diff)
 	}

@@ -7,12 +7,15 @@ import (
 	"testing"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/diagnose/stacktrace"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
 type hugeNameResolver struct{ name string }
 
-func (r hugeNameResolver) Resolve(context.Context, uint32, uint64) string { return r.name }
+func (r hugeNameResolver) ResolveFrame(context.Context, stacktrace.Origin, uint64) string {
+	return r.name
+}
 
 func deepHugeStackProfiler(t *testing.T, name string) *ContinuousProfiler {
 	t.Helper()

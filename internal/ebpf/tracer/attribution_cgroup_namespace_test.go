@@ -3,11 +3,9 @@ package tracer
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/gma1k/podtrace/internal/events"
-	"github.com/gma1k/podtrace/internal/sysfs"
 )
 
 func swapCgroupNamespaceRoot(t *testing.T, root string, ok bool) {
@@ -76,23 +74,5 @@ func TestAClimbingPathIsUnverifiableWithoutTheNamespaceRoot(t *testing.T) {
 	swapCgroupNamespaceRoot(t, "", false)
 	if got, ok := hostCgroupPath("/../c"); ok {
 		t.Fatalf("hostCgroupPath = %q with no known namespace root", got)
-	}
-}
-
-func TestTheNamespaceRootIsTheCgroupListingThisProcess(t *testing.T) {
-	root := fakeProcCgroup(t, "4246", "")
-	agent := filepath.Join(root, "kubepods", "pod-agent", "agent")
-	if err := os.MkdirAll(agent, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agent, "cgroup.procs"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sysfs.ResetForTesting()
-	t.Cleanup(sysfs.ResetForTesting)
-
-	got, ok := defaultCgroupNamespaceRoot()
-	if !ok || got != "kubepods/pod-agent/agent" {
-		t.Fatalf("namespace root = %q, %v", got, ok)
 	}
 }

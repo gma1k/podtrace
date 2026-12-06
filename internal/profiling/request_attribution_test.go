@@ -125,7 +125,7 @@ func TestTheRequestBoundsHold(t *testing.T) {
 
 	many := map[stackKey]int{}
 	for i := 0; i < maxStacksPerRequest+5; i++ {
-		s, _ := newStackKey(1, []uint64{uint64(i + 1)})
+		s, _ := newStackKey(1, 0, []uint64{uint64(i + 1)})
 		addBounded(many, s, 1)
 	}
 	if len(many) != maxStacksPerRequest {

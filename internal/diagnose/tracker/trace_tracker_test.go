@@ -474,7 +474,7 @@ func TestPodCommunicationTracker_ProcessEvent_WithLatency(t *testing.T) {
 	if len(summaries) == 0 {
 		t.Fatal("expected summary")
 	}
-	if summaries[0].AvgLatency == 0 {
+	if summaries[0].AvgOperationLatency == 0 {
 		t.Error("expected non-zero avg latency")
 	}
 }
@@ -535,13 +535,13 @@ func TestGeneratePodCommunicationReport_Empty(t *testing.T) {
 func TestGeneratePodCommunicationReport_WithErrors(t *testing.T) {
 	summaries := []PodCommunicationSummary{
 		{
-			Target:          "svc",
-			Namespace:       "ns",
-			ConnectionCount: 5,
-			TotalBytes:      2048,
-			AvgLatency:      2 * time.Millisecond,
-			ErrorCount:      3,
-			LastSeen:        time.Now(),
+			Target:              "svc",
+			Namespace:           "ns",
+			ConnectionCount:     5,
+			TotalBytes:          2048,
+			AvgOperationLatency: 2 * time.Millisecond,
+			ErrorCount:          3,
+			LastSeen:            time.Now(),
 		},
 	}
 	report := GeneratePodCommunicationReport(summaries)

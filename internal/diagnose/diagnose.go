@@ -58,6 +58,8 @@ type Diagnostician struct {
 	fsKernelRows       []kernelagg.Row
 	fsEventTotals      analyzer.FSEventTotals
 	fsTotalsInherited  bool
+	signalTotals       analyzer.SignalTotals
+	signalsInherited   bool
 	processCPUNS       map[uint32]uint64
 	sourcePod          string
 	sourceNamespace    string
@@ -135,6 +137,9 @@ func (d *Diagnostician) AddEventWithContext(event *events.Event, k8sContext map[
 		}
 		d.fsEventTotals.Add(event, d.fsSlowThreshold)
 	}
+	if !d.signalsInherited {
+		d.signalTotals.Add(event)
+	}
 
 	if d.podCommTracker != nil && k8sContext != nil {
 		d.podCommTracker.ProcessEvent(event, k8sContext)
@@ -204,6 +209,23 @@ func (d *Diagnostician) InheritFilesystemEventTotals(totals analyzer.FSEventTota
 		d.fsEventTotals[k] = v
 	}
 	d.fsTotalsInherited = true
+}
+
+// SignalTotals returns what every event this diagnostician saw added to the
+// figures a sample cannot reproduce, including events its buffer sampled out.
+func (d *Diagnostician) SignalTotals() analyzer.SignalTotals {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.signalTotals.Clone()
+}
+
+// InheritSignalTotals makes totals this diagnostician's signal totals, in
+// place of counting the events it is given, which are a sample.
+func (d *Diagnostician) InheritSignalTotals(totals analyzer.SignalTotals) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.signalTotals = totals.Clone()
+	d.signalsInherited = true
 }
 
 // AddProcessCPU keeps the kernel's on-CPU nanoseconds per process ID.
@@ -451,7 +473,7 @@ func (d *Diagnostician) GenerateReport() string {
 // when ctx ends: a report cut short says so and keeps what it has.
 func (d *Diagnostician) GenerateReportWithContext(ctx context.Context) string {
 	allEvents := d.GetEvents()
-	if len(allEvents) == 0 {
+	if len(allEvents) == 0 && d.SignalTotals().Empty() {
 		return "No events collected during the diagnostic period.\n"
 	}
 

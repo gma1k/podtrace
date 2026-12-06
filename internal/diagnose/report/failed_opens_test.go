@@ -5,6 +5,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/gma1k/podtrace/internal/diagnose/analyzer"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -16,7 +17,7 @@ func TestAFailedOpenIsNotADescriptorLeak(t *testing.T) {
 		{Type: events.EventOpen, Target: "/lib/libm.so.6"},
 		{Type: events.EventClose},
 	}
-	if got := formatFileDescriptorLeak(evts[:3], evts[3:]); got != "" {
+	if got := formatFileDescriptorLeak(analyzer.SignalTotalsOf(evts).DescriptorBalance()); got != "" {
 		t.Errorf("got %q for one successful open and its close", got)
 	}
 }
@@ -27,7 +28,8 @@ func TestMoreSuccessfulOpensThanClosesIsALeak(t *testing.T) {
 		{Type: events.EventOpen, Target: "/data/b"},
 		{Type: events.EventOpen, Target: "/data/c", Error: -int32(syscall.EACCES)},
 	}
-	got := formatFileDescriptorLeak(evts, []*events.Event{{Type: events.EventClose}})
+	evts = append(evts, &events.Event{Type: events.EventClose})
+	got := formatFileDescriptorLeak(analyzer.SignalTotalsOf(evts).DescriptorBalance())
 	if !strings.Contains(got, "1 more opens than closes") {
 		t.Errorf("got %q, want one leaked descriptor", got)
 	}

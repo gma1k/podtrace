@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/diagnose/stacktrace"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -20,7 +21,7 @@ func namingFactory(r FrameResolver) func() FrameResolver {
 	return func() FrameResolver { return r }
 }
 
-func (r *namingResolver) Resolve(_ context.Context, _ uint32, addr uint64) string {
+func (r *namingResolver) ResolveFrame(_ context.Context, _ stacktrace.Origin, addr uint64) string {
 	r.mu.Lock()
 	r.calls++
 	r.mu.Unlock()

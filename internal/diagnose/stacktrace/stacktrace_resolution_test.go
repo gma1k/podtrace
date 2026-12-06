@@ -9,16 +9,6 @@ import (
 	"testing"
 )
 
-func TestKallsyms_ResolveBelowFirstSymbol(t *testing.T) {
-	cleanup := writeKallsyms(t, "ffffffff81000100 T first\nffffffff81000200 T second\n")
-	defer cleanup()
-
-	k := &kallsymsLookup{}
-	if got := k.Resolve(0xffffffff81000050); got != "" {
-		t.Errorf("Resolve for an address below the first symbol = %q, want empty", got)
-	}
-}
-
 func TestTranslateAddr_MappedButOutsideSegments(t *testing.T) {
 	r := &stackResolver{
 		segments: map[string][]loadSegment{"/bin/app": {{off: 0x10000, vaddr: 0x10000, filesz: 0x1000}}},
@@ -83,21 +73,6 @@ func TestStackResolver_RealCodeAddress(t *testing.T) {
 	got := r.resolve(context.Background(), uint32(os.Getpid()), uint64(pc))
 	if got == "" {
 		t.Fatal("resolve() of a real in-binary code address must return a non-empty frame")
-	}
-}
-
-func TestStackResolver_KernelAddressResolvesSymbol(t *testing.T) {
-	cleanup := writeKallsyms(t, "ffffffff81000000 T do_thing\nffffffff81000100 T other\n")
-	defer cleanup()
-
-	orig := defaultKallsyms
-	defaultKallsyms = &kallsymsLookup{}
-	defer func() { defaultKallsyms = orig }()
-
-	r := &stackResolver{cache: map[string]string{}}
-	got := r.resolve(context.Background(), 1, 0xffffffff81000010)
-	if got != "do_thing+0x10" {
-		t.Errorf("resolve(kernel addr) = %q, want do_thing+0x10", got)
 	}
 }
 

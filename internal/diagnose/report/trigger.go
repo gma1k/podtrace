@@ -85,7 +85,7 @@ func sessionDetected(id detector.ID, d Diagnostician) bool {
 	if d == nil || !sessionMeasures(id) {
 		return false
 	}
-	for _, issue := range detector.DetectIssues(d.GetEvents(), d.ErrorRateThreshold(), d.RTTSpikeThreshold()) {
+	for _, issue := range detectIssues(d) {
 		if issue.ID == id {
 			return true
 		}

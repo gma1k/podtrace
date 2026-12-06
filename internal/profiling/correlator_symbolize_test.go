@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gma1k/podtrace/internal/clock"
+	"github.com/gma1k/podtrace/internal/diagnose/stacktrace"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -18,7 +19,7 @@ type fakeResolver struct {
 	names map[uint64]string
 }
 
-func (f *fakeResolver) Resolve(_ context.Context, _ uint32, addr uint64) string {
+func (f *fakeResolver) ResolveFrame(_ context.Context, _ stacktrace.Origin, addr uint64) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -34,7 +35,7 @@ func TestHotFramesAreSymbolizedRatherThanPrintedAsHex(t *testing.T) {
 	}
 	r := &fakeResolver{names: map[uint64]string{0xdeadbeef: "encoding/json.Marshal"}}
 
-	got := symbolizeHotFrames(context.Background(), counts, r)
+	got := symbolizeHotFrames(context.Background(), counts, capturedAt{}, r)
 
 	if len(got) != 1 {
 		t.Fatalf("got %d frames, want 1", len(got))
@@ -58,7 +59,7 @@ func TestAddressesInsideOneFunctionMergeIntoOneFrame(t *testing.T) {
 		0x2000: "runtime.mallocgc",
 	}}
 
-	got := symbolizeHotFrames(context.Background(), counts, r)
+	got := symbolizeHotFrames(context.Background(), counts, capturedAt{}, r)
 
 	byName := map[string]int{}
 	for _, f := range got {
@@ -81,7 +82,7 @@ func TestSymbolizationIsBoundedByTheFrameCeiling(t *testing.T) {
 	}
 	r := &fakeResolver{}
 
-	symbolizeHotFrames(context.Background(), counts, r)
+	symbolizeHotFrames(context.Background(), counts, capturedAt{}, r)
 
 	if r.calls > maxSymbolizedFrames {
 		t.Errorf("resolver called %d times for %d addresses, ceiling is %d.\n\nEach unseen "+
@@ -98,7 +99,7 @@ func TestTheHottestAddressesAreTheOnesResolved(t *testing.T) {
 	hottest := uint64(0x8000 + (maxSymbolizedFrames*2-1)*8)
 	r := &fakeResolver{names: map[uint64]string{hottest: "the_hot_one"}}
 
-	got := symbolizeHotFrames(context.Background(), counts, r)
+	got := symbolizeHotFrames(context.Background(), counts, capturedAt{}, r)
 
 	found := false
 	for _, f := range got {
@@ -116,7 +117,7 @@ func TestTheHottestAddressesAreTheOnesResolved(t *testing.T) {
 func TestAnUnresolvableFrameStillReportsItsAddress(t *testing.T) {
 	counts := map[frameAddr]int{{pid: 9, addr: 0xabc123}: 2}
 
-	got := symbolizeHotFrames(context.Background(), counts, nil)
+	got := symbolizeHotFrames(context.Background(), counts, capturedAt{}, nil)
 
 	if len(got) != 1 || !strings.Contains(got[0].Frame, "abc123") {
 		t.Errorf("got %+v, want the raw address kept.\n\nA process that exited before the "+
@@ -126,7 +127,7 @@ func TestAnUnresolvableFrameStillReportsItsAddress(t *testing.T) {
 }
 
 func TestNoFramesYieldsNoSection(t *testing.T) {
-	if got := symbolizeHotFrames(context.Background(), nil, &fakeResolver{}); got != nil {
+	if got := symbolizeHotFrames(context.Background(), nil, capturedAt{}, &fakeResolver{}); got != nil {
 		t.Errorf("got %+v, want nil for an empty capture", got)
 	}
 }
@@ -174,9 +175,9 @@ func TestFrameOrderIsStableAcrossRuns(t *testing.T) {
 		counts[frameAddr{pid: uint32(i%3 + 1), addr: uint64(0x9000 + i*8)}] = 7
 	}
 
-	first := symbolizeHotFrames(context.Background(), counts, &fakeResolver{})
+	first := symbolizeHotFrames(context.Background(), counts, capturedAt{}, &fakeResolver{})
 	for run := 0; run < 5; run++ {
-		got := symbolizeHotFrames(context.Background(), counts, &fakeResolver{})
+		got := symbolizeHotFrames(context.Background(), counts, capturedAt{}, &fakeResolver{})
 		if len(got) != len(first) {
 			t.Fatalf("run %d returned %d frames, first returned %d", run, len(got), len(first))
 		}

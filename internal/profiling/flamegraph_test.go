@@ -148,9 +148,9 @@ func TestEquallyBusyStacksAndWorkloadsSortStably(t *testing.T) {
 		t.Errorf("merged = %+v", merged)
 	}
 
-	a, _ := newStackKey(2, []uint64{0x1})
-	b, _ := newStackKey(1, []uint64{0x1})
-	c, _ := newStackKey(1, []uint64{0x2})
+	a, _ := newStackKey(2, 0, []uint64{0x1})
+	b, _ := newStackKey(1, 0, []uint64{0x1})
+	c, _ := newStackKey(1, 0, []uint64{0x2})
 	ranked := rankedStacks(map[stackKey]int{a: 1, b: 1, c: 1})
 	if ranked[0] != b || ranked[1] != c || ranked[2] != a {
 		t.Errorf("ties are not broken by pid then address: %v", ranked)

@@ -49,9 +49,8 @@ func TopTargets(targets []analyzer.TargetCount, limit int, headerLabel, countLab
 	return result
 }
 
-// ResolvedAddresses renders the per-name resolved A/AAAA addresses. Names are
-// scrubbed with sanitize.Terminal (attacker-influenced); addresses are numeric
-// and rendered verbatim.
+// ResolvedAddresses renders the per-name resolved A/AAAA addresses, at most
+// analyzer.MaxResolvedAddrsPerName per name and a count of the rest.
 func ResolvedAddresses(targets []analyzer.TargetAddrs, limit int) string {
 	if len(targets) == 0 {
 		return ""
@@ -62,7 +61,15 @@ func ResolvedAddresses(targets []analyzer.TargetAddrs, limit int) string {
 		if i >= limit {
 			break
 		}
-		result += fmt.Sprintf("    - %s -> %s\n", sanitize.Terminal(t.Target), strings.Join(t.Addrs, ", "))
+		addrs := t.Addrs
+		if len(addrs) > analyzer.MaxResolvedAddrsPerName {
+			addrs = addrs[:analyzer.MaxResolvedAddrsPerName]
+		}
+		more := ""
+		if hidden := max(t.Distinct, len(t.Addrs)) - len(addrs); hidden > 0 {
+			more = fmt.Sprintf(" (+%d more)", hidden)
+		}
+		result += fmt.Sprintf("    - %s -> %s%s\n", sanitize.Terminal(t.Target), strings.Join(addrs, ", "), more)
 	}
 	return result
 }

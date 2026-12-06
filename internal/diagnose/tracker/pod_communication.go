@@ -11,17 +11,22 @@ import (
 	"github.com/gma1k/podtrace/internal/sanitize"
 )
 
+// PodCommunication is what the source pod did with one peer: the
+// connections it opened, which a connect event marks, and the sends and
+// receives on them, each with their own latency.
 type PodCommunication struct {
-	SourcePod       string
-	TargetPod       string
-	TargetService   string
-	Namespace       string
-	ConnectionCount int
-	TotalBytes      uint64
-	TotalLatency    time.Duration
-	ErrorCount      int
-	LastSeen        time.Time
-	FirstSeen       time.Time
+	SourcePod        string
+	TargetPod        string
+	TargetService    string
+	Namespace        string
+	ConnectionCount  int
+	OperationCount   int
+	TotalBytes       uint64
+	ConnectLatency   time.Duration
+	OperationLatency time.Duration
+	ErrorCount       int
+	LastSeen         time.Time
+	FirstSeen        time.Time
 }
 
 type PodCommunicationTracker struct {
@@ -89,14 +94,17 @@ func (pct *PodCommunicationTracker) ProcessEvent(event *events.Event, k8sContext
 	}
 
 	comm.LastSeen = timestamp
-	comm.ConnectionCount++
-
-	if event.Bytes > 0 {
-		comm.TotalBytes += event.Bytes
-	}
-
-	if event.LatencyNS > 0 {
-		comm.TotalLatency += event.Latency()
+	switch event.Type {
+	case events.EventConnect:
+		comm.ConnectionCount++
+		comm.ConnectLatency += event.Latency()
+	case events.EventConnectResult:
+	default:
+		comm.OperationCount++
+		comm.OperationLatency += event.Latency()
+		if event.Bytes > 0 {
+			comm.TotalBytes += event.Bytes
+		}
 	}
 
 	if communicationFailed(event) {
@@ -107,10 +115,12 @@ func (pct *PodCommunicationTracker) ProcessEvent(event *events.Event, k8sContext
 // communicationFailed decides whether event counts as an error between the
 // pods, by the same rules the TCP, UDP and Connections sections use.
 func communicationFailed(event *events.Event) bool {
-	if event.Type == events.EventConnect {
+	switch event.Type {
+	case events.EventConnect, events.EventConnectResult:
 		return event.IsError()
+	default:
+		return event.TransferFailed()
 	}
-	return event.TransferFailed()
 }
 
 func (pct *PodCommunicationTracker) getKey(targetPod, targetService, namespace string) string {
@@ -129,9 +139,12 @@ func (pct *PodCommunicationTracker) GetSummary() []PodCommunicationSummary {
 
 	var summaries []PodCommunicationSummary
 	for _, comm := range pct.communications {
-		avgLatency := time.Duration(0)
+		var avgConnect, avgOperation time.Duration
 		if comm.ConnectionCount > 0 {
-			avgLatency = comm.TotalLatency / time.Duration(comm.ConnectionCount)
+			avgConnect = comm.ConnectLatency / time.Duration(comm.ConnectionCount)
+		}
+		if comm.OperationCount > 0 {
+			avgOperation = comm.OperationLatency / time.Duration(comm.OperationCount)
 		}
 
 		target := comm.TargetService
@@ -140,38 +153,48 @@ func (pct *PodCommunicationTracker) GetSummary() []PodCommunicationSummary {
 		}
 
 		summaries = append(summaries, PodCommunicationSummary{
-			Target:          target,
-			Namespace:       comm.Namespace,
-			ConnectionCount: comm.ConnectionCount,
-			TotalBytes:      comm.TotalBytes,
-			AvgLatency:      avgLatency,
-			ErrorCount:      comm.ErrorCount,
-			LastSeen:        comm.LastSeen,
+			Target:              target,
+			Namespace:           comm.Namespace,
+			ConnectionCount:     comm.ConnectionCount,
+			OperationCount:      comm.OperationCount,
+			TotalBytes:          comm.TotalBytes,
+			AvgConnectLatency:   avgConnect,
+			AvgOperationLatency: avgOperation,
+			ErrorCount:          comm.ErrorCount,
+			LastSeen:            comm.LastSeen,
 		})
 	}
 
 	sort.Slice(summaries, func(i, j int) bool {
-		if summaries[i].ConnectionCount != summaries[j].ConnectionCount {
-			return summaries[i].ConnectionCount > summaries[j].ConnectionCount
+		ai := summaries[i].ConnectionCount + summaries[i].OperationCount
+		aj := summaries[j].ConnectionCount + summaries[j].OperationCount
+		if ai != aj {
+			return ai > aj
 		}
-		return summaries[i].Target < summaries[j].Target
+		if summaries[i].Target != summaries[j].Target {
+			return summaries[i].Target < summaries[j].Target
+		}
+		return summaries[i].Namespace < summaries[j].Namespace
 	})
 
 	return summaries
 }
 
 type PodCommunicationSummary struct {
-	Target          string
-	Namespace       string
-	ConnectionCount int
-	TotalBytes      uint64
-	AvgLatency      time.Duration
-	ErrorCount      int
-	LastSeen        time.Time
+	Target              string
+	Namespace           string
+	ConnectionCount     int
+	OperationCount      int
+	TotalBytes          uint64
+	AvgConnectLatency   time.Duration
+	AvgOperationLatency time.Duration
+	ErrorCount          int
+	LastSeen            time.Time
 }
 
 func isNetworkEvent(eventType events.EventType) bool {
 	return eventType == events.EventConnect ||
+		eventType == events.EventConnectResult ||
 		eventType == events.EventTCPSend ||
 		eventType == events.EventTCPRecv ||
 		eventType == events.EventUDPSend ||
@@ -196,11 +219,17 @@ func GeneratePodCommunicationReport(summaries []PodCommunicationSummary) string 
 		summary := summaries[i]
 		report += fmt.Sprintf("    - %s (namespace: %s):\n", sanitize.Terminal(summary.Target), sanitize.Terminal(summary.Namespace))
 		report += fmt.Sprintf("        Connections: %d\n", summary.ConnectionCount)
+		if summary.OperationCount > 0 {
+			report += fmt.Sprintf("        Send/receive operations: %d\n", summary.OperationCount)
+		}
 		if summary.TotalBytes > 0 {
 			report += fmt.Sprintf("        Total bytes: %s\n", formatBytes(summary.TotalBytes))
 		}
-		if summary.AvgLatency > 0 {
-			report += fmt.Sprintf("        Avg latency: %.2fms\n", float64(summary.AvgLatency.Nanoseconds())/float64(config.NSPerMS))
+		if summary.AvgConnectLatency > 0 {
+			report += fmt.Sprintf("        Avg connect latency: %.2fms\n", float64(summary.AvgConnectLatency.Nanoseconds())/float64(config.NSPerMS))
+		}
+		if summary.AvgOperationLatency > 0 {
+			report += fmt.Sprintf("        Avg send/receive latency: %.2fms\n", float64(summary.AvgOperationLatency.Nanoseconds())/float64(config.NSPerMS))
 		}
 		if summary.ErrorCount > 0 {
 			report += fmt.Sprintf("        Errors: %d\n", summary.ErrorCount)

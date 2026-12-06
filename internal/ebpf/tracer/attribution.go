@@ -1,17 +1,9 @@
 package tracer
 
 import (
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"sync"
-
-	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/metricsexporter"
-	"github.com/gma1k/podtrace/internal/procfs"
-	"github.com/gma1k/podtrace/internal/sysfs"
+	"github.com/gma1k/podtrace/internal/proccgroup"
 )
 
 // Attribution sources reported to podtrace_attribution_total.
@@ -62,58 +54,18 @@ func pidInEventCgroup(event *events.Event) bool {
 // procCgroupID resolves a pid's cgroup v2 id from /proc/<pid>/cgroup;
 // replaceable so tests need no real processes.
 var procCgroupID = func(pid uint32) (uint64, bool) {
-	data, err := procfs.ReadFile(strconv.FormatUint(uint64(pid), 10) + "/cgroup")
-	if err != nil {
-		return 0, false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		path, ok := strings.CutPrefix(line, "0::")
-		if !ok || !strings.HasPrefix(path, "/") {
-			continue
-		}
-		hostPath, ok := hostCgroupPath(path)
-		if !ok {
-			return 0, false
-		}
-		id, err := getCgroupIDFromPath(filepath.Join(config.CgroupBasePath, hostPath))
-		if err != nil || id == 0 {
-			return 0, false
-		}
-		return id, true
-	}
-	return 0, false
+	return proccgroup.IDWithin(pid, cgroupNamespaceRoot)
 }
 
 // hostCgroupPath turns a cgroup path as /proc/<pid>/cgroup shows it into
 // one under the host's cgroup root.
 func hostCgroupPath(path string) (string, bool) {
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	climbs := 0
-	for climbs < len(parts) && parts[climbs] == ".." {
-		climbs++
-	}
-	for _, p := range parts[climbs:] {
-		if p == ".." {
-			return "", false
-		}
-	}
-	if climbs == 0 {
-		return path, true
-	}
-	root, ok := cgroupNamespaceRoot()
-	if !ok {
-		return "", false
-	}
-	return filepath.Join("/", root, path), true
+	return proccgroup.HostPath(path, cgroupNamespaceRoot)
 }
 
 // cgroupNamespaceRoot is where this process's cgroup namespace root sits in
-// the host hierarchy: the cgroup that lists this process, found once.
-var cgroupNamespaceRoot = sync.OnceValues(defaultCgroupNamespaceRoot)
-
-func defaultCgroupNamespaceRoot() (string, bool) {
-	return sysfs.CgroupFindProcess(os.Getpid())
-}
+// the host hierarchy; replaceable so tests need no real hierarchy.
+var cgroupNamespaceRoot = proccgroup.NamespaceRoot
 
 // recordAttributionOutcome feeds the attribution table and the metrics
 // from one dispatched event.

@@ -926,7 +926,7 @@ func runDiagnoseModeWithSource(ctx context.Context, eventChan <-chan *events.Eve
 		case <-timeout:
 			flushBatch()
 			diagnostician.Finish()
-			report := generateDiagnoseReport(diagnostician)
+			report := generateDiagnoseReportBefore(diagnostician, deadline)
 			if shortened {
 				report = shortenedCollectionNote(requested, duration) + report
 			}
@@ -942,7 +942,7 @@ func runDiagnoseModeWithSource(ctx context.Context, eventChan <-chan *events.Eve
 		case <-ctx.Done():
 			flushBatch()
 			diagnostician.Finish()
-			report := generateDiagnoseReport(diagnostician)
+			report := generateDiagnoseReportBefore(diagnostician, deadline)
 			if profilingReporter != nil {
 				report += profilingReporter.GenerateSection(diagnostician.GetEvents(), duration)
 			}
@@ -1406,10 +1406,20 @@ func takeProcessCPU(agg *diagnose.Diagnostician) {
 	agg.AddProcessCPU(times)
 }
 
+// generateDiagnoseReport is the report of a run with no session deadline.
 func generateDiagnoseReport(agg *diagnose.Diagnostician) string {
+	return generateDiagnoseReportBefore(agg, time.Time{})
+}
+
+// generateDiagnoseReportBefore builds the report within one budget for the
+// whole run, however many pods it covers, that ends early enough before the
+// session's deadline to deliver it.
+func generateDiagnoseReportBefore(agg *diagnose.Diagnostician, deadline time.Time) string {
+	ctx, cancel := context.WithTimeout(context.Background(), reportBudget(deadline, time.Now()))
+	defer cancel()
 	takeFastFilesystemOps(agg)
 	takeProcessCPU(agg)
-	return diagnosereport.GenerateTriggerSection(sessionTrigger, agg) + diagnosisByPod(agg) +
+	return diagnosereport.GenerateTriggerSection(sessionTrigger, agg) + diagnosisByPod(ctx, agg) +
 		diagnosereport.GenerateCriticalPathSection(agg.CriticalPath(), eventFilter)
 }
 
@@ -1429,16 +1439,20 @@ func stampRequests(t any) {
 	}
 }
 
-func diagnosisByPod(agg *diagnose.Diagnostician) string {
-	allEvents := agg.GetEvents()
-	contexts := agg.EventContexts()
+// podBucket is one pod's share of a session: its buffered events and their
+// contexts.
+type podBucket struct {
+	namespace string
+	podName   string
+	events    []*events.Event
+	contexts  []map[string]interface{}
+}
 
-	type podBucket struct {
-		namespace string
-		podName   string
-		events    []*events.Event
-		contexts  []map[string]interface{}
-	}
+// podBuckets splits a session's buffered events by pod, keyed
+// "namespace/pod", and adds an empty bucket for every pod the signal totals
+// counted whose events the buffer sampled out, so its findings still get a
+// section. Keys come back in arrival order.
+func podBuckets(allEvents []*events.Event, contexts []map[string]interface{}, signals analyzer.SignalTotals) (map[string]*podBucket, []string) {
 	order := make([]string, 0, 4)
 	buckets := make(map[string]*podBucket)
 	for i, e := range allEvents {
@@ -1460,34 +1474,79 @@ func diagnosisByPod(agg *diagnose.Diagnostician) string {
 			b.contexts = append(b.contexts, nil)
 		}
 	}
+	pods := signals.Pods()
+	sort.Slice(pods, func(i, j int) bool {
+		if pods[i].Namespace != pods[j].Namespace {
+			return pods[i].Namespace < pods[j].Namespace
+		}
+		return pods[i].Pod < pods[j].Pod
+	})
+	for _, ref := range pods {
+		key := ref.Namespace + "/" + ref.Pod
+		if buckets[key] == nil && ref != analyzer.OtherPods {
+			buckets[key] = &podBucket{namespace: ref.Namespace, podName: ref.Pod}
+			order = append(order, key)
+		}
+	}
+	return buckets, order
+}
+
+// diagnosisByPod renders one diagnosis per pod, sharing what is left of
+// ctx's time fairly among the pods still to come, so one slow pod cannot
+// leave the rest with nothing and the whole run cannot outlast ctx.
+func diagnosisByPod(ctx context.Context, agg *diagnose.Diagnostician) string {
+	allEvents := agg.GetEvents()
+	signals := agg.SignalTotals()
+	buckets, order := podBuckets(allEvents, agg.EventContexts(), signals)
 
 	if len(order) <= 1 {
-		return agg.GenerateReport()
+		return agg.GenerateReportWithContext(ctx)
 	}
 
 	sort.Strings(order)
 	fsTotals, fsKept := agg.FilesystemEventTotals(), analyzer.Kept(allEvents)
 	var sb strings.Builder
-	for _, key := range order {
+	for i, key := range order {
 		b := buckets[key]
+		label := key
+		if b.podName == "" {
+			label = "(unattributed source)"
+		}
+		fmt.Fprintf(&sb, "\n================ Diagnosis: %s ================\n\n", label)
+		if ctx.Err() != nil {
+			sb.WriteString(reportOutOfTimeNote)
+			continue
+		}
 		child := diagnose.NewDiagnosticianWithK8sAndThresholds(
 			b.podName, b.namespace, errorRateThreshold, rttSpikeThreshold, fsSlowThreshold)
 		child.SetTimeWindow(agg.StartTime(), agg.EndTime())
 		child.InheritSessionSampling(agg)
 		child.AddFastFilesystemOps(agg.FastFilesystemRows())
 		child.InheritFilesystemEventTotals(fsTotals.Share(b.events, fsKept))
+		child.InheritSignalTotals(signals.ForPod(analyzer.PodRef{Namespace: b.namespace, Pod: b.podName}))
 		child.AddProcessCPU(agg.ProcessCPU())
-		for i, e := range b.events {
-			child.AddEventWithContext(e, b.contexts[i])
+		for j, e := range b.events {
+			child.AddEventWithContext(e, b.contexts[j])
 		}
-		label := key
-		if b.podName == "" {
-			label = "(unattributed source)"
-		}
-		fmt.Fprintf(&sb, "\n================ Diagnosis: %s ================\n\n", label)
-		sb.WriteString(child.GenerateReport())
+		podCtx, cancel := podShare(ctx, len(order)-i)
+		sb.WriteString(child.GenerateReportWithContext(podCtx))
+		cancel()
 	}
 	return sb.String()
+}
+
+// reportOutOfTimeNote stands in for a pod's diagnosis when the run's report
+// budget ran out before reaching it.
+const reportOutOfTimeNote = "Report not generated: the run's report time ran out before this pod.\n"
+
+// podShare is one pod's fair share of what is left of ctx's time, with
+// podsLeft pods, this one included, still to report.
+func podShare(ctx context.Context, podsLeft int) (context.Context, context.CancelFunc) {
+	end, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Until(end)/time.Duration(max(podsLeft, 1)))
 }
 
 func buildK8sContextMap(enriched *kubernetes.EnrichedEvent, source *kubernetes.PodInfo) map[string]interface{} {

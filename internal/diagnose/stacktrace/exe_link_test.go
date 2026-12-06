@@ -82,10 +82,10 @@ func TestResolveSanitisesSymbolNamesFromTheBinary(t *testing.T) {
 	key := filepath.Join(config.ProcBasePath, strconv.Itoa(int(pid)), "exe") + "|1234"
 	r.inner.cache[key] = "main.\x1b]8;;http://evil\x07click\x1b[2J"
 
-	got := r.Resolve(context.Background(), pid, 0x1234)
+	got := r.ResolveFrame(context.Background(), Origin{PID: pid}, 0x1234)
 	for _, b := range []byte(got) {
 		if b == 0x1b || b == 0x07 {
-			t.Fatalf("Resolve = %q, want terminal controls stripped", got)
+			t.Fatalf("ResolveFrame = %q, want terminal controls stripped", got)
 		}
 	}
 	if got == "" {

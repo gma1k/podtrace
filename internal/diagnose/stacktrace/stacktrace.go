@@ -11,9 +11,11 @@ import (
 	"strings"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/ebpf/cache"
 	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/hostfs"
+	"github.com/gma1k/podtrace/internal/proccgroup"
 	"github.com/gma1k/podtrace/internal/procfs"
 	"github.com/gma1k/podtrace/internal/procmaps"
 	"github.com/gma1k/podtrace/internal/safeconv"
@@ -50,9 +52,30 @@ func NewResolver() *Resolver {
 	return &Resolver{inner: stackResolver{cache: make(map[string]string)}}
 }
 
-// Resolve renders one instruction pointer captured in pid's address space.
-func (r *Resolver) Resolve(ctx context.Context, pid uint32, addr uint64) string {
-	return sanitize.Terminal(r.inner.resolve(ctx, pid, addr))
+// MaxFrameNameBytes bounds one rendered frame. Symbol names come from the
+// traced binary, whose symbol table can hold a name of any length.
+const MaxFrameNameBytes = 4 << 10
+
+// Origin is the process a stack was captured in, as its event saw it.
+type Origin struct {
+	PID      uint32
+	CgroupID uint64
+	AtNS     uint64
+}
+
+// OriginOf is the process e's stack was captured in.
+func OriginOf(e *events.Event) Origin {
+	return Origin{PID: e.PID, CgroupID: e.CgroupID, AtNS: e.Timestamp}
+}
+
+// ResolveFrame renders one instruction pointer captured in origin's address
+// space. Symbolising reads /proc/<pid> now, long after the capture, so when
+// the process now holding the pid is in another cgroup, or started after the
+// capture, the pid was reused and the frame is left as its raw address
+// rather than named from another process's binary.
+func (r *Resolver) ResolveFrame(ctx context.Context, origin Origin, addr uint64) string {
+	name := sanitize.Truncate(r.inner.resolveFrom(ctx, origin, addr), MaxFrameNameBytes)
+	return sanitize.Truncate(sanitize.Terminal(name), MaxFrameNameBytes)
 }
 
 type stackResolver struct {
@@ -65,12 +88,87 @@ type stackResolver struct {
 
 	addr2lineRuns  int
 	addr2lineFiles map[fileID]addr2lineRecord
+
+	processes map[uint32]processIdentity
+}
+
+// processIdentity is what /proc says about the process now holding a pid.
+type processIdentity struct {
+	cgroupID uint64
+	cgroupOK bool
+	startNS  uint64
+	startOK  bool
+}
+
+// Seams over /proc, replaceable so tests need no real processes.
+var (
+	processCgroupID = proccgroup.ID
+	processStartNS  = func(pid uint32) (uint64, bool) {
+		ticks, ok := procfs.StartTicks(pid)
+		if !ok {
+			return 0, false
+		}
+		return ticksToNS(ticks, cache.ClockTicks()), true
+	}
+)
+
+// ticksToNS converts clock ticks to nanoseconds without overflowing.
+func ticksToNS(ticks, hz uint64) uint64 {
+	if hz == 0 {
+		return 0
+	}
+	return ticks/hz*1e9 + ticks%hz*1e9/hz
+}
+
+// identity looks up the process now holding pid, once per report.
+func (r *stackResolver) identity(pid uint32) processIdentity {
+	if id, ok := r.processes[pid]; ok {
+		return id
+	}
+	var id processIdentity
+	id.cgroupID, id.cgroupOK = processCgroupID(pid)
+	id.startNS, id.startOK = processStartNS(pid)
+	if r.processes == nil {
+		r.processes = make(map[uint32]processIdentity)
+	}
+	r.processes[pid] = id
+	return id
+}
+
+// sameProcess reports whether the process now holding origin's pid may be
+// the one that captured the stack: in the same cgroup, and started no later
+// than the capture.
+func (r *stackResolver) sameProcess(origin Origin) bool {
+	if origin.CgroupID == 0 && origin.AtNS == 0 {
+		return true
+	}
+	id := r.identity(origin.PID)
+	if origin.CgroupID != 0 && id.cgroupOK && id.cgroupID != origin.CgroupID {
+		return false
+	}
+	if origin.AtNS != 0 && id.startOK && id.startNS > origin.AtNS {
+		return false
+	}
+	return true
+}
+
+// resolveFrom is resolve for a frame of origin, refusing to name it from a
+// process that reused the pid.
+func (r *stackResolver) resolveFrom(ctx context.Context, origin Origin, addr uint64) string {
+	if addr != 0 && !IsKernelAddress(addr) && !r.sameProcess(origin) {
+		return fmt.Sprintf("0x%x", addr)
+	}
+	return r.resolve(ctx, origin.PID, addr)
+}
+
+// IsKernelAddress reports whether addr is in the x86_64 and arm64 kernel
+// half of the address space, above 0xffff800000000000.
+func IsKernelAddress(addr uint64) bool {
+	return addr >= 0xffff800000000000
 }
 
 // Bounds on addr2line, which runs once per address the in-process tables
-// cannot name. A stripped binary sends every one of its addresses there, so
-// without them one report could start thousands of processes on the traced
-// pod's executable.
+// cannot name.
 const (
 	maxAddr2lineRunsPerReport = 64
 	maxAddr2lineMissesPerFile = 4
@@ -139,6 +237,10 @@ type exeMapping struct {
 	pgoff uint64
 }
 
+// resolve names addr, a frame of a user stack: every stack is captured with
+// BPF_F_USER_STACK, so a kernel-range value in one was not a return address
+// but a word the process left in its frame chain, and is marked invalid
+// rather than looked up in the kernel's symbols.
 func (r *stackResolver) resolve(ctx context.Context, pid uint32, addr uint64) string {
 	select {
 	case <-ctx.Done():
@@ -153,10 +255,7 @@ func (r *stackResolver) resolve(ctx context.Context, pid uint32, addr uint64) st
 		r.cache = make(map[string]string)
 	}
 	if IsKernelAddress(addr) {
-		if sym := defaultKallsyms.Resolve(addr); sym != "" {
-			return sym
-		}
-		return fmt.Sprintf("0x%x", addr)
+		return fmt.Sprintf("[invalid user frame 0x%x]", addr)
 	}
 	mapsPath, err := procfs.Readlink(fmt.Sprintf("%d/exe", pid))
 	if err != nil || mapsPath == "" {
@@ -385,7 +484,7 @@ func GenerateStackTraceSectionWithContext(d Diagnostician, ctx context.Context) 
 		}
 		processed++
 		top := e.Stack[0]
-		frame := resolver.Resolve(ctx, e.PID, top)
+		frame := resolver.ResolveFrame(ctx, OriginOf(e), top)
 		if frame == "" {
 			continue
 		}
@@ -422,8 +521,8 @@ func GenerateStackTraceSectionWithContext(d Diagnostician, ctx context.Context) 
 		return summaries[i].Key < summaries[j].Key
 	})
 
-	var report string
-	report += "Stack Traces for Slow Operations:\n"
+	var report strings.Builder
+	report.WriteString("Stack Traces for Slow Operations:\n")
 	limit := config.MaxStackTracesLimit
 	if len(summaries) < limit {
 		limit = len(summaries)
@@ -432,22 +531,22 @@ func GenerateStackTraceSectionWithContext(d Diagnostician, ctx context.Context) 
 		s := summaries[i]
 		e := s.Sample
 		if e.Target != "" {
-			report += fmt.Sprintf("  Hot stack %d: %d events, type=%s, target=%s, avg latency=%.2fms\n", i+1, s.Count, e.TypeString(), sanitize.Terminal(e.Target), s.avgLatencyMs())
+			fmt.Fprintf(&report, "  Hot stack %d: %d events, type=%s, target=%s, avg latency=%.2fms\n", i+1, s.Count, e.TypeString(), sanitize.Terminal(e.Target), s.avgLatencyMs())
 		} else {
-			report += fmt.Sprintf("  Hot stack %d: %d events, type=%s, avg latency=%.2fms\n", i+1, s.Count, e.TypeString(), s.avgLatencyMs())
+			fmt.Fprintf(&report, "  Hot stack %d: %d events, type=%s, avg latency=%.2fms\n", i+1, s.Count, e.TypeString(), s.avgLatencyMs())
 		}
 		maxFrames := config.MaxStackFramesLimit
 		if len(e.Stack) < maxFrames {
 			maxFrames = len(e.Stack)
 		}
 		for j := 0; j < maxFrames; j++ {
-			frame := resolver.Resolve(ctx, e.PID, e.Stack[j])
+			frame := resolver.ResolveFrame(ctx, OriginOf(e), e.Stack[j])
 			if frame == "" {
 				break
 			}
-			report += fmt.Sprintf("    #%d %s\n", j, frame)
+			fmt.Fprintf(&report, "    #%d %s\n", j, frame)
 		}
 	}
-	report += "\n"
-	return report
+	report.WriteString("\n")
+	return report.String()
 }
