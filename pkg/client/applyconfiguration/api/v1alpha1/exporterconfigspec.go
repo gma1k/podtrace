@@ -28,15 +28,19 @@ import (
 // Exactly one of the typed fields (OTLP, Jaeger, Zipkin, Splunk, DataDog)
 // must be populated, and it must match the Type field.
 type ExporterConfigSpecApplyConfiguration struct {
-	Type                 *apiv1alpha1.ExporterType          `json:"type,omitempty"`
-	OTLP                 *OTLPExporterApplyConfiguration    `json:"otlp,omitempty"`
-	Jaeger               *JaegerExporterApplyConfiguration  `json:"jaeger,omitempty"`
-	Zipkin               *ZipkinExporterApplyConfiguration  `json:"zipkin,omitempty"`
-	Splunk               *SplunkExporterApplyConfiguration  `json:"splunk,omitempty"`
-	DataDog              *DataDogExporterApplyConfiguration `json:"datadog,omitempty"`
-	SamplePercent        *int32                             `json:"samplePercent,omitempty"`
-	SynthesizeSpans      *bool                              `json:"synthesizeSpans,omitempty"`
-	ExportUnsampledSpans *bool                              `json:"exportUnsampledSpans,omitempty"`
+	Type            *apiv1alpha1.ExporterType          `json:"type,omitempty"`
+	OTLP            *OTLPExporterApplyConfiguration    `json:"otlp,omitempty"`
+	Jaeger          *JaegerExporterApplyConfiguration  `json:"jaeger,omitempty"`
+	Zipkin          *ZipkinExporterApplyConfiguration  `json:"zipkin,omitempty"`
+	Splunk          *SplunkExporterApplyConfiguration  `json:"splunk,omitempty"`
+	DataDog         *DataDogExporterApplyConfiguration `json:"datadog,omitempty"`
+	SamplePercent   *int32                             `json:"samplePercent,omitempty"`
+	SynthesizeSpans *bool                              `json:"synthesizeSpans,omitempty"`
+	// ExportUnsampledSpans exports the spans of requests whose upstream
+	// service chose not to sample them (W3C traceparent flags 00, B3
+	// X-B3-Sampled: 0). By default podtrace follows that decision: those
+	// spans have no recorded parent in the backend.
+	ExportUnsampledSpans *bool `json:"exportUnsampledSpans,omitempty"`
 }
 
 // ExporterConfigSpecApplyConfiguration constructs a declarative configuration of the ExporterConfigSpec type for use with
