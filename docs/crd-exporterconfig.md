@@ -192,6 +192,8 @@ written. To reach a Service in another namespace, name it as
 | `datadog.site` | string | E.g. `datadoghq.com`, `datadoghq.eu`. Informational: spans go to the Datadog Agent at `datadog.endpoint`, which forwards them to the site it is configured for. |
 | `datadog.apiKeySecretRef` | object | `{name, key}` selector. |
 | `samplePercent` | int 0-100 | Optional sampling rate. |
+| `synthesizeSpans` | bool | Mints a root span for each request that carries no trace context. See [distributed tracing](distributed-tracing.md#span-synthesis-for-traffic-with-no-trace-context). |
+| `exportUnsampledSpans` | bool | Also exports the spans of requests whose upstream service chose not to sample them (`traceparent` flags `00`, `X-B3-Sampled: 0`). By default those spans are not exported. See [upstream sampling decision](distributed-tracing.md#upstream-sampling-decision). |
 
 ## Bundle materialization
 

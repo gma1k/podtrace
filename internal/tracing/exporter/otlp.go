@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -14,10 +15,13 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 
+	"github.com/gma1k/podtrace/internal/alerting"
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/diagnose/tracker"
 	"github.com/gma1k/podtrace/internal/events"
+	"github.com/gma1k/podtrace/internal/logger"
 	"github.com/gma1k/podtrace/internal/otlpresponse"
 	"github.com/gma1k/podtrace/internal/safeconv"
 	"github.com/gma1k/podtrace/internal/sanitize"
@@ -30,6 +34,8 @@ type OTLPExporter struct {
 	endpoint   string
 	enabled    bool
 	sampleRate float64
+
+	unreadableAnswerLogged atomic.Bool
 }
 
 // otlpTracesPath is the OTLP/HTTP trace ingest path every collector serves.
@@ -110,7 +116,7 @@ func newOTLPHTTPSpanExporter(ctx context.Context, endpoint string) (sdktrace.Spa
 	if err != nil {
 		return nil, "", err
 	}
-	httpClient.Transport = recordOTLPResponse(httpClient.Transport)
+	httpClient.Transport = otlpresponse.Transport(httpClient.Transport)
 
 	opts := []otlptracehttp.Option{
 		otlptracehttp.WithEndpointURL(endpointURL),
@@ -186,8 +192,8 @@ func (e *OTLPExporter) exportShares(ctx context.Context, outcome *exportOutcome,
 			spans = append(spans, el.snapshot)
 		}
 	}
-	response := &otlpResponse{}
-	err := e.exporter.ExportSpans(withOTLPResponse(ctx, response), spans)
+	response := &otlpresponse.Recorder{}
+	err := e.exporter.ExportSpans(otlpresponse.WithRecorder(ctx, response), spans)
 	if err == nil {
 		return nil
 	}
@@ -195,7 +201,24 @@ func (e *OTLPExporter) exportShares(ctx context.Context, outcome *exportOutcome,
 		outcome.reject(min(rejected, int64(len(spans))), err)
 		return nil
 	}
-	return classifyOTLPError(err, response.statusCode())
+	if response.Accepted() {
+		e.noteUnreadableAnswer(response.Status(), err)
+		return nil
+	}
+	return classifyOTLPError(err, response.Status())
+}
+
+// noteUnreadableAnswer logs, once per exporter, that the collector took a
+// request (a 2xx) with an answer the OTLP client could not read, such as a
+// gateway's plain "OK".
+func (e *OTLPExporter) noteUnreadableAnswer(status int, err error) {
+	if !e.unreadableAnswerLogged.CompareAndSwap(false, true) {
+		return
+	}
+	logger.Warn("OTLP collector accepted the export but its answer could not be read; counting the spans as delivered",
+		zap.Int("status", status),
+		zap.String("endpoint", alerting.RedactURLForLog(e.endpoint)),
+		zap.String("error", sanitize.ExportErrorText(err.Error(), alerting.RedactURLsInText, maxRecordedErrorBytes)))
 }
 
 // classifyOTLPError gives an OTLP export failure the classification the

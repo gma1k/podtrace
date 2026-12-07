@@ -99,6 +99,9 @@ func newSDKEventExporter(name string, cr CRKey, b *BundlePayload, spanExporter s
 		sampleAll = false
 		sampler = newKeyedRatioSampler(*b.Sample, b.SamplingKey)
 	}
+	if !b.ExportUnsampledSpans {
+		sampler = followingUpstreamDecision(sampler)
+	}
 
 	res, err := buildResource(ctx,
 		resource.WithAttributes(
@@ -476,7 +479,8 @@ type deliveryObservingExporter struct {
 	failing   bool
 	rejecting bool
 
-	aborted atomic.Bool
+	aborted                atomic.Bool
+	unreadableAnswerLogged atomic.Bool
 }
 
 // errExporterAborted is returned for every batch the processor still drains
@@ -501,7 +505,8 @@ func (e *deliveryObservingExporter) ExportSpans(ctx context.Context, spans []sdk
 		e.metrics.ObserveExportDelivery(e.cr, len(spans), errExporterAborted)
 		return errExporterAborted
 	}
-	err := e.inner.ExportSpans(ctx, spans)
+	response := &otlpresponse.Recorder{}
+	err := e.inner.ExportSpans(otlpresponse.WithRecorder(ctx, response), spans)
 	if err != nil && e.aborted.Load() {
 		e.metrics.ObserveExportDelivery(e.cr, len(spans), err)
 		return err
@@ -511,6 +516,10 @@ func (e *deliveryObservingExporter) ExportSpans(ctx context.Context, spans []sdk
 		rejectedAny = e.observePartialSuccess(len(spans), rejected, err)
 		err = nil
 	} else {
+		if err != nil && response.Accepted() {
+			e.noteUnreadableAnswer(response.Status(), err)
+			err = nil
+		}
 		e.metrics.ObserveExportDelivery(e.cr, len(spans), err)
 	}
 	if err != nil {
@@ -546,6 +555,20 @@ func (e *deliveryObservingExporter) ExportSpans(ctx context.Context, spans []sdk
 			zap.String("cr", e.cr.String()), zap.String("exporter", e.name))
 	}
 	return nil
+}
+
+// noteUnreadableAnswer logs, once per exporter, that the collector took a
+// batch (a 2xx) with an answer the OTLP client could not read, such as a
+// gateway's plain "OK".
+func (e *deliveryObservingExporter) noteUnreadableAnswer(status int, err error) {
+	if !e.unreadableAnswerLogged.CompareAndSwap(false, true) {
+		return
+	}
+	logger.Warn("collector accepted the batch but its answer could not be read; counting the spans as delivered",
+		zap.String("cr", e.cr.String()),
+		zap.String("exporter", e.name),
+		zap.Int("status", status),
+		zap.String("error", deliveryErrorText(err)))
 }
 
 // observePartialSuccess counts a batch the collector accepted while

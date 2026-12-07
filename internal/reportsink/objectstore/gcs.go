@@ -13,6 +13,7 @@ import (
 	"google.golang.org/api/option"
 	htransport "google.golang.org/api/transport/http"
 
+	"github.com/gma1k/podtrace/internal/alerting"
 	"github.com/gma1k/podtrace/internal/netguard"
 )
 
@@ -59,7 +60,7 @@ func newGCSSink(ctx context.Context, cfg Config, d destination) (Sink, error) {
 		if saJSON == "" {
 			_, _ = fmt.Fprintf(os.Stderr,
 				`{"component":"objectstore.gcs","level":"warn","message":"custom endpoint without %s: uploading WITHOUT AUTHENTICATION; this mode is for fake-gcs-server/dev only","endpoint":%q}`+"\n",
-				gcsSecretKeyServiceAccountJSON, endpoint)
+				gcsSecretKeyServiceAccountJSON, alerting.RedactURLForLog(endpoint))
 			authOpts = append(authOpts, option.WithoutAuthentication())
 		}
 	}

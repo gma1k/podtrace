@@ -123,6 +123,8 @@ type Payload struct {
 
 	SynthesizeSpans bool `yaml:"synthesizeSpans,omitempty"`
 
+	ExportUnsampledSpans bool `yaml:"exportUnsampledSpans,omitempty"`
+
 	Metrics bool `yaml:"metrics,omitempty"`
 
 	MetricsInterval time.Duration `yaml:"metricsInterval,omitempty"`
@@ -181,6 +183,9 @@ func FromConfigMapData(data map[string]string) (*Payload, error) {
 	}
 	if v := data["synthesize_spans"]; v != "" {
 		p.SynthesizeSpans = v == "true"
+	}
+	if v := data["export_unsampled_spans"]; v != "" {
+		p.ExportUnsampledSpans = v == "true"
 	}
 	if v := data["metrics"]; v != "" {
 		p.Metrics = v == "true"
@@ -346,6 +351,9 @@ func ToConfigMapData(p *Payload) map[string]string {
 	}
 	if p.SynthesizeSpans {
 		out["synthesize_spans"] = "true"
+	}
+	if p.ExportUnsampledSpans {
+		out["export_unsampled_spans"] = "true"
 	}
 	if p.Metrics {
 		out["metrics"] = "true"

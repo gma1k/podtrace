@@ -94,3 +94,24 @@ func TestBuildBundleSecretData_NoSourcesReturnsNil(t *testing.T) {
 		t.Errorf("expected nil map when neither credRef nor headersFrom is set, got %v", got)
 	}
 }
+
+func TestRenderBundlePayload_ExportUnsampledSpansStamped(t *testing.T) {
+	spec := otlpSpec(&podtracev1alpha1.OTLPExporter{Endpoint: "collector:4318"})
+	spec.ExportUnsampledSpans = true
+	data, _, _, err := renderBundlePayload(nil, ec("otlp-unsampled", spec), nil)
+	if err != nil {
+		t.Fatalf("renderBundlePayload: %v", err)
+	}
+	if data["export_unsampled_spans"] != "true" {
+		t.Errorf("export_unsampled_spans = %q, want true", data["export_unsampled_spans"])
+	}
+
+	spec.ExportUnsampledSpans = false
+	data, _, _, err = renderBundlePayload(nil, ec("otlp-sampled", spec), nil)
+	if err != nil {
+		t.Fatalf("renderBundlePayload: %v", err)
+	}
+	if _, ok := data["export_unsampled_spans"]; ok {
+		t.Errorf("export_unsampled_spans key must be absent when off, got %q", data["export_unsampled_spans"])
+	}
+}

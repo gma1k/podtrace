@@ -55,6 +55,7 @@ var (
 	enableMetrics         bool
 	enableTracing         bool
 	enableSynthesizeSpans bool
+	exportUnsampledSpans  bool
 	exportFormat          string
 	eventFilter           string
 	containerName         string
@@ -164,6 +165,7 @@ func main() {
 	rootCmd.Flags().StringVar(&tracingSplunkToken, "tracing-splunk-token", "", "Splunk HEC token. Prefer PODTRACE_SPLUNK_TOKEN: a flag value is visible in the process list")
 	rootCmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", config.DefaultTracingSampleRate, "Tracing sample rate (0.0-1.0)")
 	rootCmd.Flags().BoolVar(&enableSynthesizeSpans, "tracing-synthesize-spans", config.DefaultSynthesizeSpans, "Mint spans for correlated L7 traffic (HTTP/gRPC) that carries no inbound W3C/B3 trace context (per-pod root spans)")
+	rootCmd.Flags().BoolVar(&exportUnsampledSpans, "tracing-export-unsampled-spans", config.DefaultExportUnsampledSpans, "Export spans of requests whose upstream service chose not to sample them (traceparent flags 00, X-B3-Sampled: 0); by default podtrace follows that decision")
 	rootCmd.Flags().BoolVarP(&showVersion, "version", "v", false, "Print version information")
 	rootCmd.Flags().BoolVar(&enableProfiling, "profiling", false, "Enable performance profiling: pprof endpoint discovery on the target pod, auto-trigger on latency spikes, and CPU/memory correlation in reports")
 	rootCmd.Flags().BoolVar(&localMode, "local", false, "Run eBPF on this workstation instead of spawning a privileged pod on the target node. Use for kind/minikube/docker-desktop where the workstation IS the kubelet host.")
@@ -271,6 +273,9 @@ func applyTracingFlags(cmd *cobra.Command) error {
 	}
 	if flags.Changed("tracing-synthesize-spans") {
 		config.SynthesizeSpans = enableSynthesizeSpans
+	}
+	if flags.Changed("tracing-export-unsampled-spans") {
+		config.ExportUnsampledSpans = exportUnsampledSpans
 	}
 	return nil
 }

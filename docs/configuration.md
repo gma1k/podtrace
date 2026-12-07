@@ -153,6 +153,7 @@ See [metrics.md](metrics.md).
 | `PODTRACE_TRACING_ENABLED` | `false` | Master switch |
 | `PODTRACE_TRACING_SAMPLE_RATE` | `1.0` | Fraction of traces exported |
 | `PODTRACE_TRACING_SYNTHESIZE_SPANS` | `false` | Build spans from correlated events |
+| `PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS` | `false` | Export spans whose upstream service chose not to sample them (`traceparent` flags `00`, `X-B3-Sampled: 0`) |
 | `PODTRACE_TRACING_EXPORTER_TIMEOUT` | `10s` | Per-export timeout |
 | `PODTRACE_OTLP_ENDPOINT` | `http://localhost:4318` | Default exporter |
 | `PODTRACE_JAEGER_ENDPOINT` | unset | Opt-in; no default endpoint is assumed |

@@ -179,11 +179,25 @@ func ParseB3TraceContext(headers map[string]string) *TraceContext {
 		ParentSpanID: spanID,
 	}
 
-	if sampled == "1" || sampled == "true" || flags == "1" {
+	if b3Sampled(sampled, flags) {
 		tc.Flags = 0x01
 	}
 
 	return tc
+}
+
+// b3Sampled reads the B3 sampling decision. Only an explicit "0" or
+// "false" declines; without X-B3-Sampled the sender deferred the decision to
+// the receiver, and debug (X-B3-Flags: 1) always samples.
+func b3Sampled(sampled, flags string) bool {
+	if flags == "1" {
+		return true
+	}
+	switch strings.ToLower(sampled) {
+	case "0", "false":
+		return false
+	}
+	return true
 }
 
 // normalizeB3TraceID validates an x-b3-traceid and widens it to the 32 hex

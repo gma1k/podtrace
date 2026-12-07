@@ -11,6 +11,9 @@ import (
 
 func spawnFlagsCommand(t *testing.T, set map[string]string) *cobra.Command {
 	t.Helper()
+	for _, name := range credentialEnv {
+		t.Setenv(name, "")
+	}
 	cmd := &cobra.Command{Use: "podtrace"}
 	for _, name := range []string{"tracing-otlp-endpoint", "tracing-jaeger-endpoint", "tracing-splunk-endpoint", "tracing-splunk-token", "kubeconfig", "context", "filter"} {
 		cmd.Flags().String(name, "", "")

@@ -264,6 +264,29 @@ Control the volume of exported traces with sampling:
 export PODTRACE_TRACING_SAMPLE_RATE=0.1
 ```
 
+#### Upstream sampling
+
+Podtrace follows the sampling of the service that started the
+trace, as an OpenTelemetry SDK with its default parent-based sampler does.
+A request whose `traceparent` ends in `-00`, or that carries
+`X-B3-Sampled: 0`, was not recorded by the service that sent it, so its
+span is not exported: the backend would hold it with no parent. The span
+still counts in the request flow graph and the diagnose report. A B3
+request with no `X-B3-Sampled` header leaves the decision to the receiver
+and is exported, and so is every span synthesized for traffic without
+trace context. The sample rate above applies on top of this.
+
+To export these spans as well, set `exportUnsampledSpans: true` on the
+ExporterConfig, `--tracing-export-unsampled-spans` on the CLI, or
+`PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS=true`:
+
+```yaml
+apiVersion: podtrace.io/v1alpha1
+kind: ExporterConfig
+spec:
+  exportUnsampledSpans: true
+```
+
 ### Multiple Exporters
 
 You can enable multiple exporters simultaneously:
@@ -297,6 +320,7 @@ All tracing configuration can be set via:
 | `PODTRACE_DATADOG_API_KEY` | DataDog API key (direct ingest only) | - |
 | `PODTRACE_ZIPKIN_ENDPOINT` | Zipkin v2 spans endpoint (opt-in) | - |
 | `PODTRACE_TRACING_SAMPLE_RATE` | Sampling rate (0.0-1.0) | `1.0` |
+| `PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS` | Export spans whose upstream service chose not to sample them | `false` |
 
 ### Command-Line Flags
 
@@ -308,6 +332,7 @@ All tracing configuration can be set via:
 | `--tracing-splunk-endpoint` | Splunk HEC endpoint | - |
 | `--tracing-splunk-token` | Splunk HEC token. Prefer `PODTRACE_SPLUNK_TOKEN`: a flag value is visible in the process list | - |
 | `--tracing-sample-rate` | Sampling rate (0.0-1.0) | `1.0` |
+| `--tracing-export-unsampled-spans` | Export spans whose upstream service chose not to sample them | `false` |
 
 ## Request Flow Graphs
 

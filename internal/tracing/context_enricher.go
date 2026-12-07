@@ -44,6 +44,7 @@ func (c *ContextEnricher) Enrich(event *events.Event) bool {
 					spanID:       event.SpanID,
 					flags:        event.TraceFlags,
 					state:        event.TraceState,
+					cgroup:       event.CgroupID,
 				})
 			} else {
 				event.SpanID = deriveSpanID(event.TraceID + event.ParentSpanID)

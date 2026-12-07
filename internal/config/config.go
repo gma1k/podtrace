@@ -24,6 +24,7 @@ const (
 	DefaultLogLevel                 = "info"
 	DefaultTracingEnabled           = false
 	DefaultSynthesizeSpans          = false
+	DefaultExportUnsampledSpans     = false
 	DefaultTracingSampleRate        = 1.0
 	DefaultOTLPEndpoint             = "http://localhost:4318"
 	DefaultJaegerEndpoint           = "http://localhost:14268/api/traces"
@@ -63,6 +64,7 @@ var (
 	TracingEnabled            = getBoolEnvOrDefault("PODTRACE_TRACING_ENABLED", false)
 	TracingSampleRate         = getFloatEnvInRange("PODTRACE_TRACING_SAMPLE_RATE", DefaultTracingSampleRate, 0, 1)
 	SynthesizeSpans           = getBoolEnvOrDefault("PODTRACE_TRACING_SYNTHESIZE_SPANS", DefaultSynthesizeSpans)
+	ExportUnsampledSpans      = getBoolEnvOrDefault("PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS", DefaultExportUnsampledSpans)
 	OTLPEndpoint              = getEnvOrDefault("PODTRACE_OTLP_ENDPOINT", DefaultOTLPEndpoint)
 	OTLPHeaders               map[string]string
 	JaegerEndpoint            = os.Getenv("PODTRACE_JAEGER_ENDPOINT")

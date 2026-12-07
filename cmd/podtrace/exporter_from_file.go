@@ -213,5 +213,8 @@ func applyPayloadToConfig(p *bundle.Payload) error {
 	if p.SynthesizeSpans {
 		config.SynthesizeSpans = true
 	}
+	if p.ExportUnsampledSpans {
+		config.ExportUnsampledSpans = true
+	}
 	return nil
 }

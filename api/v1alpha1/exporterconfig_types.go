@@ -168,6 +168,13 @@ type ExporterConfigSpec struct {
 
 	// +optional
 	SynthesizeSpans bool `json:"synthesizeSpans,omitempty"`
+
+	// ExportUnsampledSpans exports the spans of requests whose upstream
+	// service chose not to sample them (W3C traceparent flags 00, B3
+	// X-B3-Sampled: 0). By default podtrace follows that decision: those
+	// spans have no recorded parent in the backend.
+	// +optional
+	ExportUnsampledSpans bool `json:"exportUnsampledSpans,omitempty"`
 }
 
 // ExporterConfigStatus reports the observed state of an ExporterConfig.

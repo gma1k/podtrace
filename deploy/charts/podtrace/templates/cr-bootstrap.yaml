@@ -275,6 +275,9 @@ data:
       {{- if .Values.examples.exporterconfig.synthesizeSpans }}
       synthesizeSpans: true
       {{- end }}
+      {{- if .Values.examples.exporterconfig.exportUnsampledSpans }}
+      exportUnsampledSpans: true
+      {{- end }}
   {{- end }}
 ---
 apiVersion: v1

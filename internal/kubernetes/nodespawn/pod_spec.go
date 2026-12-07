@@ -148,6 +148,12 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 		"PODTRACE_ALERT_EMERG_PCT",
 		"PODTRACE_MANAGEMENT_PORT",
 		"PODTRACE_PROFILING_PPROF_PORTS",
+		"PODTRACE_TRACING_ENABLED",
+		"PODTRACE_TRACING_SAMPLE_RATE",
+		"PODTRACE_TRACING_SYNTHESIZE_SPANS",
+		"PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS",
+		"PODTRACE_TRACING_EXPORTER_TIMEOUT",
+		"PODTRACE_CAPTURE_HEADERS",
 	}
 	for _, name := range passthrough {
 		if v := os.Getenv(name); v != "" {
@@ -166,8 +172,6 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 				HostPath: &corev1.HostPathVolumeSource{Path: opts.BTFFile, Type: &fileType},
 			},
 		})
-		// Mounted as the file itself rather than its directory: the blob may
-		// sit beside unrelated files and this pod is privileged already.
 		mounts = append(mounts, corev1.VolumeMount{
 			Name: "btf-file", MountPath: mountPath, ReadOnly: true,
 		})
@@ -175,7 +179,7 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 
 	if opts.SplunkToken != "" {
 		env = append(env, corev1.EnvVar{
-			Name: "PODTRACE_SPLUNK_TOKEN", // contract read by internal/config.SplunkToken
+			Name: "PODTRACE_SPLUNK_TOKEN",
 			ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: SpawnSecretName(name)},

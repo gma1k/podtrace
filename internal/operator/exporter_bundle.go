@@ -70,6 +70,9 @@ func renderBundlePayload(policy *bundlePolicyInputs, ec *podtracev1alpha1.Export
 	if ec.Spec.SynthesizeSpans {
 		data["synthesize_spans"] = "true"
 	}
+	if ec.Spec.ExportUnsampledSpans {
+		data["export_unsampled_spans"] = "true"
+	}
 	if targetNamespaces != nil {
 		sorted := make([]string, len(targetNamespaces))
 		copy(sorted, targetNamespaces)

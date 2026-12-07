@@ -47,3 +47,15 @@ func (s *keyedRatioSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace
 }
 
 func (s *keyedRatioSampler) Description() string { return s.description }
+
+// followingUpstreamDecision drops the spans whose remote parent says "not
+// sampled" (W3C flags 00, X-B3-Sampled: 0): the service that started the
+// trace chose not to record it, so the parent never reaches the backend.
+func followingUpstreamDecision(sampler sdktrace.Sampler) sdktrace.Sampler {
+	return sdktrace.ParentBased(sampler,
+		sdktrace.WithRemoteParentSampled(sampler),
+		sdktrace.WithRemoteParentNotSampled(sdktrace.NeverSample()),
+		sdktrace.WithLocalParentSampled(sampler),
+		sdktrace.WithLocalParentNotSampled(sampler),
+	)
+}

@@ -50,10 +50,28 @@ var credentialFlagEnv = map[string]string{
 	"tracing-splunk-endpoint": "PODTRACE_SPLUNK_ENDPOINT",
 }
 
-// credentialFlags returns the changed exporter endpoint flags as the
-// environment the spawn pod reads them from.
+// credentialEnv names the exporter settings that may carry a credential
+// (an API key, or a token embedded in an endpoint URL) and that the CLI
+// takes from its environment. The spawn pod gets them through its Secret.
+var credentialEnv = []string{
+	"PODTRACE_OTLP_ENDPOINT",
+	"PODTRACE_JAEGER_ENDPOINT",
+	"PODTRACE_SPLUNK_ENDPOINT",
+	"PODTRACE_DATADOG_ENDPOINT",
+	"PODTRACE_DATADOG_API_KEY",
+	"PODTRACE_ZIPKIN_ENDPOINT",
+}
+
+// credentialFlags returns the exporter endpoints and keys the spawn pod
+// reads from its environment: the ones set in the CLI's environment, then
+// the changed endpoint flags, which win over them.
 func credentialFlags(cmd *cobra.Command) map[string]string {
 	out := map[string]string{}
+	for _, name := range credentialEnv {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+			out[name] = v
+		}
+	}
 	cmd.Flags().Visit(func(f *pflag.Flag) {
 		envName, ok := credentialFlagEnv[f.Name]
 		if ok && strings.TrimSpace(f.Value.String()) != "" {

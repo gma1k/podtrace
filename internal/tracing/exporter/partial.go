@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/gma1k/podtrace/internal/netguard"
+	"github.com/gma1k/podtrace/internal/sanitize"
 )
 
 // PartialExportError reports an export that did not deliver a whole batch.
@@ -98,9 +100,7 @@ func (e *httpStatusError) Error() string {
 func (e *httpStatusError) Unwrap() error { return e.detail }
 
 // isServerError reports whether the collector answered with a 5xx that may
-// be caused by one payload rather than by the collector as a whole. 502,
-// 503 and 504 are left out: a gateway or an overloaded collector answers
-// them whatever the payload, so they are retried like a 429.
+// be caused by one payload rather than by the collector as a whole.
 func isServerError(err error) bool {
 	if isGRPCServerError(err) {
 		return true
@@ -146,13 +146,60 @@ func statusErrorDetail(code int, detail error) error {
 	return err
 }
 
+// An export records at most maxRecordedErrors errors, each cut to
+// maxRecordedErrorBytes, and counts the rest.
+const (
+	maxRecordedErrors     = 8
+	maxRecordedErrorBytes = 512
+)
+
+// recordedError is an export error with its text cut to
+// maxRecordedErrorBytes. It still unwraps to the error it came from.
+type recordedError struct {
+	text string
+	err  error
+}
+
+func newRecordedError(err error) *recordedError {
+	text := sanitize.Truncate(err.Error(), maxRecordedErrorBytes)
+	return &recordedError{text: strings.Clone(strings.ToValidUTF8(text, "")), err: err}
+}
+
+func (e *recordedError) Error() string { return e.text }
+
+func (e *recordedError) Unwrap() error { return e.err }
+
+// recordedErrors is the error of an export that failed some requests: the
+// errors it kept, one per line, and how many more there were.
+type recordedErrors struct {
+	errs    []error
+	omitted int
+}
+
+func (e *recordedErrors) Error() string {
+	var b strings.Builder
+	for i, err := range e.errs {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(err.Error())
+	}
+	if e.omitted > 0 {
+		fmt.Fprintf(&b, "\n(%d more errors)", e.omitted)
+	}
+	return b.String()
+}
+
+func (e *recordedErrors) Unwrap() []error { return e.errs }
+
 // exportOutcome accumulates per-trace results of one ExportTraces call.
 type exportOutcome struct {
-	failed    map[string]struct{}
-	settled   map[string]int
-	errs      []error
-	rejected  int64
-	rejection error
+	failed        map[string]struct{}
+	settled       map[string]int
+	errs          []error
+	omittedErrors int
+	rejected      int64
+	rejection     error
 }
 
 // record notes err against the given traces; transient errors schedule
@@ -161,7 +208,11 @@ func (o *exportOutcome) record(err error, traceIDs ...string) {
 	if err == nil {
 		return
 	}
-	o.errs = append(o.errs, err)
+	if len(o.errs) < maxRecordedErrors {
+		o.errs = append(o.errs, newRecordedError(err))
+	} else {
+		o.omittedErrors++
+	}
 	if isPermanent(err) {
 		return
 	}
@@ -188,13 +239,16 @@ func (o *exportOutcome) settle(traceID string, spans int) {
 	o.settled[traceID] += spans
 }
 
-// reject notes spans the collector rejected in a request it accepted.
+// reject notes spans the collector rejected in a request it accepted. The
+// collector's message about them is kept, cut like any recorded error.
 func (o *exportOutcome) reject(spans int64, err error) {
 	if spans <= 0 {
 		return
 	}
 	o.rejected += spans
-	o.rejection = err
+	if err != nil {
+		o.rejection = newRecordedError(err)
+	}
 }
 
 func (o *exportOutcome) err() error {
@@ -204,5 +258,6 @@ func (o *exportOutcome) err() error {
 		}
 		return nil
 	}
-	return &PartialExportError{FailedTraces: o.failed, SettledSpans: o.settled, RejectedSpans: o.rejected, Err: errors.Join(o.errs...)}
+	return &PartialExportError{FailedTraces: o.failed, SettledSpans: o.settled, RejectedSpans: o.rejected,
+		Err: &recordedErrors{errs: o.errs, omitted: o.omittedErrors}}
 }

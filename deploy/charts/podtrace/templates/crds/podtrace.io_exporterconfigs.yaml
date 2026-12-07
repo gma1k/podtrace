@@ -95,6 +95,13 @@ spec:
                 required:
                 - apiKeySecretRef
                 type: object
+              exportUnsampledSpans:
+                description: |-
+                  ExportUnsampledSpans exports the spans of requests whose upstream
+                  service chose not to sample them (W3C traceparent flags 00, B3
+                  X-B3-Sampled: 0). By default podtrace follows that decision: those
+                  spans have no recorded parent in the backend.
+                type: boolean
               jaeger:
                 description: |-
                   JaegerExporter configures the Jaeger exporter.

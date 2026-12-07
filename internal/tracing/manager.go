@@ -34,6 +34,7 @@ type Manager struct {
 	exportInterval  time.Duration
 	cleanupInterval time.Duration
 	synthesize      bool
+	exportUnsampled bool
 	corr            *correlationCache
 	stopCh          chan struct{}
 	stopOnce        sync.Once
@@ -120,6 +121,7 @@ func NewManager() (*Manager, error) {
 		exportInterval:  5 * time.Second,
 		cleanupInterval: 1 * time.Minute,
 		synthesize:      config.SynthesizeSpans,
+		exportUnsampled: config.ExportUnsampledSpans,
 		corr:            newCorrelationCache(config.MaxTraceContextCacheSize),
 		stopCh:          make(chan struct{}),
 	}, nil
@@ -159,6 +161,7 @@ func (m *Manager) assignSpanIdentity(event *events.Event, haveContext bool) bool
 				spanID:       event.SpanID,
 				flags:        event.TraceFlags,
 				state:        event.TraceState,
+				cgroup:       event.CgroupID,
 			})
 		} else {
 			event.SpanID = deriveSpanID(event.TraceID + event.ParentSpanID)
@@ -324,7 +327,7 @@ func (m *Manager) exportTraces(ctx context.Context, force bool) {
 }
 
 func (m *Manager) exportTo(ctx context.Context, target exporterTarget, force bool) {
-	traces := m.traceTracker.SnapshotForExport(m.exportInterval, force, target.name)
+	traces := m.withoutDeclinedTraces(m.traceTracker.SnapshotForExport(m.exportInterval, force, target.name), target.name)
 	if len(traces) == 0 {
 		return
 	}
@@ -346,6 +349,28 @@ func (m *Manager) exportTo(ctx context.Context, target exporterTarget, force boo
 	if done := settledTraces(traces, err); len(done) > 0 {
 		m.traceTracker.CommitExport(done, target.name)
 	}
+}
+
+// withoutDeclinedTraces drops the traces whose upstream service chose not to
+// sample them, unless exportUnsampled is set, and marks them handed to the
+// exporter so they are not offered again.
+func (m *Manager) withoutDeclinedTraces(traces []*tracker.Trace, exporter string) []*tracker.Trace {
+	if m.exportUnsampled {
+		return traces
+	}
+	kept := traces[:0]
+	var declined []*tracker.Trace
+	for _, t := range traces {
+		if t.UpstreamDeclined() {
+			declined = append(declined, t)
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(declined) > 0 {
+		m.traceTracker.CommitExport(declined, exporter)
+	}
+	return kept
 }
 
 // settledTraces returns the spans of a batch that must not be re-offered:

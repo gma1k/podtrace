@@ -57,6 +57,7 @@ type correlationEntry struct {
 	spanID       string
 	flags        uint8
 	state        string
+	cgroup       uint64
 	storedNS     int64
 }
 
@@ -66,23 +67,33 @@ type correlationCache struct {
 	mu         sync.Mutex
 	m          map[string]*list.Element
 	order      *list.List
+	groups     map[uint64]*list.List
 	maxEntries int
 	evicted    uint64
 }
 
+// correlationItem is one cached context. order holds it in store order;
+// groupElement is its place in its cgroup's own store-order list, whose
+// values are the elements of order.
 type correlationItem struct {
-	key   string
-	entry correlationEntry
+	key          string
+	entry        correlationEntry
+	groupElement *list.Element
 }
 
 func newCorrelationCache(maxEntries int) *correlationCache {
-	return &correlationCache{m: make(map[string]*list.Element), order: list.New(), maxEntries: maxEntries}
+	return &correlationCache{
+		m:          make(map[string]*list.Element),
+		order:      list.New(),
+		groups:     make(map[uint64]*list.List),
+		maxEntries: maxEntries,
+	}
 }
 
 // store records a request's trace context. It first drops the entries that
 // outlived correlationMaxAge, so a cache nobody sweeps on a timer (the
-// agent's) does not hold contexts of abandoned requests until LRU pressure
-// evicts the pending ones instead.
+// agent's) does not hold contexts of abandoned requests until eviction
+// takes pending ones instead.
 func (c *correlationCache) store(key string, e correlationEntry) {
 	now := time.Now().UnixNano()
 	c.mu.Lock()
@@ -90,15 +101,43 @@ func (c *correlationCache) store(key string, e correlationEntry) {
 	c.sweepLocked(now - int64(correlationMaxAge))
 	e.storedNS = now
 	if el, ok := c.m[key]; ok {
-		el.Value.(*correlationItem).entry = e
-		c.order.MoveToFront(el)
-		return
+		c.removeLocked(el)
 	}
 	for len(c.m) > 0 && len(c.m) >= c.maxEntries {
-		c.removeLocked(c.order.Back())
+		c.removeLocked(c.evictionVictimLocked())
 		c.evicted++
 	}
-	c.m[key] = c.order.PushFront(&correlationItem{key: key, entry: e})
+	group, ok := c.groups[e.cgroup]
+	if !ok {
+		group = list.New()
+		c.groups[e.cgroup] = group
+	}
+	item := &correlationItem{key: key, entry: e}
+	el := c.order.PushFront(item)
+	item.groupElement = group.PushFront(el)
+	c.m[key] = el
+}
+
+// evictionVictimLocked returns the oldest entry of the cgroup holding the
+// most entries.
+func (c *correlationCache) evictionVictimLocked() *list.Element {
+	var victim *list.Element
+	largest := 0
+	for _, group := range c.groups {
+		oldest := group.Back().Value.(*list.Element)
+		switch {
+		case group.Len() > largest:
+		case group.Len() == largest && storedBefore(oldest, victim):
+		default:
+			continue
+		}
+		victim, largest = oldest, group.Len()
+	}
+	return victim
+}
+
+func storedBefore(a, b *list.Element) bool {
+	return a.Value.(*correlationItem).entry.storedNS < b.Value.(*correlationItem).entry.storedNS
 }
 
 func (c *correlationCache) loadDelete(key string) (correlationEntry, bool) {
@@ -131,7 +170,14 @@ func (c *correlationCache) sweepLocked(cutoff int64) {
 }
 
 func (c *correlationCache) removeLocked(el *list.Element) {
-	delete(c.m, el.Value.(*correlationItem).key)
+	item := el.Value.(*correlationItem)
+	if group := c.groups[item.entry.cgroup]; group != nil {
+		group.Remove(item.groupElement)
+		if group.Len() == 0 {
+			delete(c.groups, item.entry.cgroup)
+		}
+	}
+	delete(c.m, item.key)
 	c.order.Remove(el)
 }
 
