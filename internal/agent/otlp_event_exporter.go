@@ -13,6 +13,7 @@ import (
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/netguard"
+	"github.com/gma1k/podtrace/internal/otlpresponse"
 	"github.com/gma1k/podtrace/pkg/tracer"
 )
 
@@ -72,9 +73,11 @@ func newOTLPSpanExporter(b *BundlePayload) (*otlptrace.Exporter, error) {
 		return newOTLPGRPCSpanExporter(b, endpoint)
 	}
 
+	httpClient := netguard.HardenedClient(config.TracingExporterTimeout)
+	httpClient.Transport = otlpresponse.Transport(httpClient.Transport)
 	opts := []otlptracehttp.Option{
 		otlptracehttp.WithEndpoint(endpoint.host),
-		otlptracehttp.WithHTTPClient(netguard.HardenedClient(config.TracingExporterTimeout)),
+		otlptracehttp.WithHTTPClient(httpClient),
 	}
 	if endpoint.path != "" && endpoint.path != "/" {
 		opts = append(opts, otlptracehttp.WithURLPath(endpoint.path))

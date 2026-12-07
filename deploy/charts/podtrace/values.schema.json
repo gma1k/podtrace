@@ -349,6 +349,9 @@
             },
             "synthesizeSpans": {
               "type": "boolean"
+            },
+            "exportUnsampledSpans": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false

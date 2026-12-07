@@ -124,3 +124,20 @@ func TestUnparseableYAMLIsReported(t *testing.T) {
 		t.Errorf("error %q does not report a YAML parse failure", err)
 	}
 }
+
+func TestExportUnsampledSpansRoundTrips(t *testing.T) {
+	data := ToConfigMapData(&Payload{Type: TypeOTLP, Endpoint: "c:4318", ExportUnsampledSpans: true})
+	if data["export_unsampled_spans"] != "true" {
+		t.Fatalf("export_unsampled_spans = %q, want true", data["export_unsampled_spans"])
+	}
+	out, err := FromConfigMapData(data)
+	if err != nil {
+		t.Fatalf("FromConfigMapData: %v", err)
+	}
+	if !out.ExportUnsampledSpans {
+		t.Fatal("ExportUnsampledSpans did not survive the round trip")
+	}
+	if _, ok := ToConfigMapData(&Payload{Type: TypeOTLP, Endpoint: "c:4318"})["export_unsampled_spans"]; ok {
+		t.Fatal("export_unsampled_spans must be absent when off")
+	}
+}

@@ -6,6 +6,7 @@ package storagemigrate
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -125,11 +126,31 @@ func Migrate(ctx context.Context, crds CRDClient, dyn dynamic.Interface, crdName
 	if err != nil {
 		return res, fmt.Errorf("re-read CRD %s: %w", crdName, err)
 	}
-	fresh.Status.StoredVersions = []string{storageVersion}
+	freshStorage, err := StorageVersionOf(fresh)
+	if err != nil {
+		return res, err
+	}
+	if freshStorage != storageVersion {
+		res.Unpinned = nil
+		return res, fmt.Errorf("%s: storage version changed from %s to %s during the migration; re-run it",
+			crdName, storageVersion, freshStorage)
+	}
+	fresh.Status.StoredVersions = withoutVersions(fresh.Status.StoredVersions, stale)
 	if _, err := crds.UpdateStatus(ctx, fresh, metav1.UpdateOptions{}); err != nil {
 		return res, fmt.Errorf("update storedVersions on %s: %w", crdName, err)
 	}
 	return res, nil
+}
+
+// withoutVersions returns stored without the versions in drop.
+func withoutVersions(stored, drop []string) []string {
+	out := make([]string, 0, len(stored))
+	for _, v := range stored {
+		if !slices.Contains(drop, v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func listAll(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, scope apiextensionsv1.ResourceScope) ([]unstructured.Unstructured, error) {

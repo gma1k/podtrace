@@ -36,6 +36,11 @@ type ExporterConfigSpecApplyConfiguration struct {
 	DataDog         *DataDogExporterApplyConfiguration `json:"datadog,omitempty"`
 	SamplePercent   *int32                             `json:"samplePercent,omitempty"`
 	SynthesizeSpans *bool                              `json:"synthesizeSpans,omitempty"`
+	// ExportUnsampledSpans exports the spans of requests whose upstream
+	// service chose not to sample them (W3C traceparent flags 00, B3
+	// X-B3-Sampled: 0). By default podtrace follows that decision: those
+	// spans have no recorded parent in the backend.
+	ExportUnsampledSpans *bool `json:"exportUnsampledSpans,omitempty"`
 }
 
 // ExporterConfigSpecApplyConfiguration constructs a declarative configuration of the ExporterConfigSpec type for use with
@@ -105,5 +110,13 @@ func (b *ExporterConfigSpecApplyConfiguration) WithSamplePercent(value int32) *E
 // If called multiple times, the SynthesizeSpans field is set to the value of the last call.
 func (b *ExporterConfigSpecApplyConfiguration) WithSynthesizeSpans(value bool) *ExporterConfigSpecApplyConfiguration {
 	b.SynthesizeSpans = &value
+	return b
+}
+
+// WithExportUnsampledSpans sets the ExportUnsampledSpans field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ExportUnsampledSpans field is set to the value of the last call.
+func (b *ExporterConfigSpecApplyConfiguration) WithExportUnsampledSpans(value bool) *ExporterConfigSpecApplyConfiguration {
+	b.ExportUnsampledSpans = &value
 	return b
 }

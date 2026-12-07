@@ -362,3 +362,4 @@ examples:
     insecure: true
     samplePercent: null
     synthesizeSpans: false
+    exportUnsampledSpans: false

@@ -153,6 +153,20 @@ read pods for peer enrichment. `--report-to` uploads from inside the pod, so
 it needs a ServiceAccount that may write the named ConfigMap or Secret.
 Kubernetes `Event` correlation runs on the workstation with your kubeconfig.
 
+## Settings the spawned pod receives
+
+The spawned pod runs with the CLI's tracing configuration. Flags are passed
+as arguments. Exporter endpoints and keys, from a flag or from the
+environment (`PODTRACE_OTLP_ENDPOINT`, `PODTRACE_JAEGER_ENDPOINT`,
+`PODTRACE_SPLUNK_ENDPOINT`, `PODTRACE_SPLUNK_TOKEN`,
+`PODTRACE_DATADOG_ENDPOINT`, `PODTRACE_DATADOG_API_KEY`,
+`PODTRACE_ZIPKIN_ENDPOINT`), reach it through its credential Secret, so
+they never appear in the pod spec; a flag wins over the environment. The
+tracing switches `PODTRACE_TRACING_ENABLED`, `PODTRACE_TRACING_SAMPLE_RATE`,
+`PODTRACE_TRACING_SYNTHESIZE_SPANS`, `PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS`,
+`PODTRACE_TRACING_EXPORTER_TIMEOUT` and `PODTRACE_CAPTURE_HEADERS` are set
+on it as plain environment.
+
 ## PodSecurity
 
 The spawn pod is privileged: `hostPID=true`, capabilities `BPF`,

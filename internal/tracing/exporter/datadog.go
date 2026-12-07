@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/diagnose/tracker"
@@ -118,6 +119,9 @@ func datadogSpans(t *tracker.Trace) []datadogSpan {
 		for k, v := range span.Attributes {
 			ddSpan.Meta[k] = v
 		}
+		if high, ok := traceIDHighBits(span.TraceID); ok {
+			ddSpan.Meta[datadogTraceIDHighTag] = high
+		}
 
 		for _, event := range span.Events {
 			ddSpan.Meta["event."+event.TypeString()] = event.Target
@@ -159,6 +163,22 @@ func (e *DataDogExporter) post(ctx context.Context, payload []byte) error {
 
 func (e *DataDogExporter) Shutdown(ctx context.Context) error {
 	return nil
+}
+
+// datadogTraceIDHighTag carries the upper 64 bits of a 128-bit trace id.
+const datadogTraceIDHighTag = "_dd.p.tid"
+
+// traceIDHighBits returns the upper 16 hex digits of a 128-bit trace id when
+// they are not all zero. A 64-bit id widened with zeros (B3) has none.
+func traceIDHighBits(traceID string) (string, bool) {
+	if len(traceID) != 32 {
+		return "", false
+	}
+	high := strings.ToLower(traceID[:16])
+	if _, err := strconv.ParseUint(high, 16, 64); err != nil || strings.Trim(high, "0") == "" {
+		return "", false
+	}
+	return high, true
 }
 
 // hexToUint64 converts a hex trace/span ID string to uint64 (takes lower 64 bits for 128-bit IDs).

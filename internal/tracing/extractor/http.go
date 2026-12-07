@@ -118,13 +118,34 @@ func (e *HTTPExtractor) ExtractFromHTTPResponse(resp *http.Response) *context.Tr
 	return e.ExtractFromHeaders(headers)
 }
 
+// ExtractFromRawHeaders reads the trace context from a block of captured
+// header lines.
 func (e *HTTPExtractor) ExtractFromRawHeaders(rawHeaders string) *context.TraceContext {
 	if rawHeaders == "" {
 		return nil
 	}
 
 	headers := parseRawHeaders(rawHeaders)
-	return e.ExtractFromHeaders(headers)
+	return detach(e.ExtractFromHeaders(headers))
+}
+
+// detach copies the strings of tc into one allocation of their own.
+func detach(tc *context.TraceContext) *context.TraceContext {
+	if tc == nil {
+		return nil
+	}
+	var b strings.Builder
+	b.Grow(len(tc.TraceID) + len(tc.SpanID) + len(tc.ParentSpanID) + len(tc.State))
+	fields := []*string{&tc.TraceID, &tc.SpanID, &tc.ParentSpanID, &tc.State}
+	for _, f := range fields {
+		b.WriteString(*f)
+	}
+	copied := b.String()
+	for _, f := range fields {
+		n := len(*f)
+		*f, copied = copied[:n], copied[n:]
+	}
+	return tc
 }
 
 func parseRawHeaders(raw string) map[string]string {

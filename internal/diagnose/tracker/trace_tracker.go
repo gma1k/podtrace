@@ -35,8 +35,38 @@ type Trace struct {
 	lastUpdate    time.Time
 	recency       *list.Element
 	bytes         int64
+	upstream      upstreamDecision
 
 	source *Trace
+}
+
+// upstreamDecision is what the trace context of a trace's events said about
+// sampling: the bits of the decisions seen.
+type upstreamDecision uint8
+
+const (
+	upstreamSampled upstreamDecision = 1 << iota
+	upstreamNotSampled
+)
+
+// noteUpstreamDecision records the sampling decision e carries, when it
+// carries the context of an upstream span.
+func (t *Trace) noteUpstreamDecision(e *events.Event) {
+	if e.ParentSpanID == "" {
+		return
+	}
+	if e.TraceFlags&0x01 != 0 {
+		t.upstream |= upstreamSampled
+		return
+	}
+	t.upstream |= upstreamNotSampled
+}
+
+// UpstreamDeclined reports whether the service that called into this trace
+// chose not to sample it: every event with an upstream parent carried the
+// "not sampled" flag. Call it on a snapshot.
+func (t *Trace) UpstreamDeclined() bool {
+	return t.upstream == upstreamNotSampled
 }
 
 type Span struct {
@@ -130,6 +160,7 @@ func (tt *TraceTracker) ProcessEvent(event *events.Event, k8sContext interface{}
 	defer trace.mu.Unlock()
 
 	trace.lastUpdate = time.Now()
+	trace.noteUpstreamDecision(event)
 	if event.TimestampTime().Before(trace.StartTime) {
 		trace.StartTime = event.TimestampTime()
 	}
@@ -395,6 +426,7 @@ func (t *Trace) Prefix(n int) *Trace {
 		EndTime:   t.EndTime,
 		Services:  t.Services,
 		Spans:     t.Spans[:n:n],
+		upstream:  t.upstream,
 	}
 }
 
@@ -440,6 +472,7 @@ func cloneTraceLocked(trace *Trace, fromSpan, toSpan int) *Trace {
 		EndTime:   trace.EndTime,
 		Services:  make(map[string]*ServiceInfo, len(trace.Services)),
 		Spans:     make([]*Span, 0, toSpan-fromSpan),
+		upstream:  trace.upstream,
 	}
 	for k, v := range trace.Services {
 		info := *v
