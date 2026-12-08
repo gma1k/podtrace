@@ -76,6 +76,8 @@ spec:
               value: {{ (.Values.operator.objectStore).crossNamespaceAmbientCredentials | default false | quote }}
             - name: PODTRACE_OBJECTSTORE_ENDPOINT_ALLOWLIST
               value: {{ (.Values.operator.objectStore).endpointAllowlist | default list | join "," | quote }}
+            - name: PODTRACE_AGENT_NETWORK_POLICY
+              value: {{ include "podtrace.agentNetworkPolicy" . | quote }}
             {{- with .Values.operator.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

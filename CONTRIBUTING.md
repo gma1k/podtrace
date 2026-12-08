@@ -369,6 +369,23 @@ lands on `main`:
 Zero manual clicks per release. All artifacts are cosign-signed keyless
 and recorded in the [Sigstore Rekor transparency log](https://search.sigstore.dev/).
 
+### Release secrets
+
+`RELEASE_PLEASE_PAT` and `OPERATORHUB_PAT` are secrets of the `release`
+environment, not repository secrets. The jobs that use them (release-please,
+Release-As and the OLM bundle submission) declare `environment: release`, and
+the environment's deployment rules admit only the `main` branch and `v*` tags.
+A workflow run from any other branch, including a pushed branch that edits a
+workflow, gets neither token. To set it up, in **Settings → Environments**:
+
+1. Create `release` with **Deployment branches and tags** set to *Selected*,
+   then add the branch rule `main` and the tag rule `v*`.
+2. Add both PATs as environment secrets, then delete the repository secrets of
+   the same name.
+
+The checkouts do not keep the PAT in `.git/config`; a step that pushes runs
+`gh auth setup-git`, so git asks `gh` for the token only when it needs it.
+
 ### Cutting a minor or major release
 
 The flow above describes patch releases, where release-please reacts to

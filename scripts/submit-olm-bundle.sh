@@ -26,8 +26,10 @@
 #   UPSTREAM           Upstream repo (default: k8s-operatorhub/community-operators)
 #   BOT_NAME           Commit author name (default: podtrace-release-bot)
 #   BOT_EMAIL          Commit author email (default: ghassan+podtrace@malke.nl)
-#   DRY_RUN            If "true", stop before push/PR-open. For local
-#                      testing.
+#   DRY_RUN            If "true", change nothing on GitHub: the fork is
+#                      not synced, the branch is cut from upstream main
+#                      and kept in a local clone, and nothing is pushed
+#                      or opened. For local testing.
 #
 # Required tools on PATH: gh, git, helm, python3, jq.
 # gh authentication: `gh auth login` or `GH_TOKEN`/`GITHUB_TOKEN` env var
@@ -93,46 +95,59 @@ branch_head_sha() {
 	gh api "repos/$1/branches/main" --jq .commit.sha
 }
 
-log_info "syncing fork ${FORK_OWNER}/${FORK_REPO}:main with ${UPSTREAM}:main"
-if ! gh api --method POST "repos/${FORK_OWNER}/${FORK_REPO}/merge-upstream" \
-	-f branch=main; then
-	log_info "fast-forward sync failed — force-resetting fork main to upstream main"
-	gh repo sync "${FORK_OWNER}/${FORK_REPO}" --source "${UPSTREAM}" --branch main --force
-fi
-
-in_sync=false
-for attempt in 1 2 3 4 5; do
-	fork_sha="$(branch_head_sha "${FORK_OWNER}/${FORK_REPO}")"
-	upstream_sha="$(branch_head_sha "${UPSTREAM}")"
-	if [[ "${fork_sha}" == "${upstream_sha}" ]]; then
-		in_sync=true
-		break
+sync_fork() {
+	log_info "syncing fork ${FORK_OWNER}/${FORK_REPO}:main with ${UPSTREAM}:main"
+	if ! gh api --method POST "repos/${FORK_OWNER}/${FORK_REPO}/merge-upstream" \
+		-f branch=main; then
+		log_info "fast-forward sync failed — force-resetting fork main to upstream main"
+		gh repo sync "${FORK_OWNER}/${FORK_REPO}" --source "${UPSTREAM}" --branch main --force
 	fi
-	log_info "fork main ${fork_sha:0:7} != upstream main ${upstream_sha:0:7} (attempt ${attempt}/5); force-syncing"
-	gh repo sync "${FORK_OWNER}/${FORK_REPO}" --source "${UPSTREAM}" --branch main --force >/dev/null 2>&1 || true
-	sleep "$((attempt * 2))"
-done
 
-if [[ "${in_sync}" != "true" ]]; then
-	log_err "fork main HEAD (${fork_sha}) does not match ${UPSTREAM}:main HEAD (${upstream_sha})"
-	log_err "after a forced sync; refusing to open a PR that would fail the"
-	log_err "community-operators rebase check. Investigate the fork manually."
-	exit 1
+	local in_sync=false fork_sha="" upstream_sha="" attempt
+	for attempt in 1 2 3 4 5; do
+		fork_sha="$(branch_head_sha "${FORK_OWNER}/${FORK_REPO}")"
+		upstream_sha="$(branch_head_sha "${UPSTREAM}")"
+		if [[ "${fork_sha}" == "${upstream_sha}" ]]; then
+			in_sync=true
+			break
+		fi
+		log_info "fork main ${fork_sha:0:7} != upstream main ${upstream_sha:0:7} (attempt ${attempt}/5); force-syncing"
+		gh repo sync "${FORK_OWNER}/${FORK_REPO}" --source "${UPSTREAM}" --branch main --force >/dev/null 2>&1 || true
+		sleep "$((attempt * 2))"
+	done
+
+	if [[ "${in_sync}" != "true" ]]; then
+		log_err "fork main HEAD (${fork_sha}) does not match ${UPSTREAM}:main HEAD (${upstream_sha})"
+		log_err "after a forced sync; refusing to open a PR that would fail the"
+		log_err "community-operators rebase check. Investigate the fork manually."
+		exit 1
+	fi
+}
+
+if [[ "${DRY_RUN}" == "true" ]]; then
+	log_info "DRY_RUN=true: leaving fork ${FORK_OWNER}/${FORK_REPO} as it is"
+else
+	sync_fork
 fi
 
 log_info "cloning fork ${FORK_OWNER}/${FORK_REPO}"
 gh repo clone "${FORK_OWNER}/${FORK_REPO}" "${WORK_DIR}/fork" -- --depth=1
 cd "${WORK_DIR}/fork"
 
-if [[ -n "${GH_TOKEN:-}" ]]; then
-	git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${FORK_OWNER}/${FORK_REPO}.git"
-else
-	gh auth setup-git
-fi
+# git asks gh for the token when it pushes, so neither .git/config nor the
+# remote URL holds it, and the global git config is left alone.
+git config --local credential.helper ''
+git config --local --add credential.helper '!gh auth git-credential'
 
 local_branch="add-podtrace-${VERSION}"
-log_info "creating branch ${local_branch} from fork main"
-git checkout -b "${local_branch}"
+if [[ "${DRY_RUN}" == "true" ]]; then
+	log_info "creating branch ${local_branch} from ${UPSTREAM} main"
+	git fetch --depth=1 "https://github.com/${UPSTREAM}.git" main
+	git checkout -b "${local_branch}" FETCH_HEAD
+else
+	log_info "creating branch ${local_branch} from fork main"
+	git checkout -b "${local_branch}"
+fi
 
 target="operators/podtrace/${VERSION}"
 mkdir -p "${target}"
@@ -149,7 +164,6 @@ git commit -s -m "operator podtrace (${VERSION})"
 
 if [[ "${DRY_RUN}" == "true" ]]; then
 	log_info "DRY_RUN=true — stopping before push. Branch ${local_branch} prepared in ${WORK_DIR}/fork"
-	echo "${WORK_DIR}/fork" >/tmp/olm-bundle-dry-run-path.txt
 	trap - EXIT
 	exit 0
 fi

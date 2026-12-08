@@ -7,8 +7,11 @@ independently runnable.
 
 ## Prerequisites
 
-- A running Kubernetes cluster reachable via the current `KUBECONFIG`
-  (kind is the expected target).
+- A kind cluster as the current kube context. `make chainsaw` refuses any
+  context whose name does not start with `kind-`, and runs the suite with
+  `KUBECONFIG` pinned to that one context, so switching contexts in another
+  shell mid-run cannot redirect it. Set `PODTRACE_E2E_CONTEXT=<context>` to
+  run against a context that is not kind.
 - Image `ghcr.io/gma1k/podtrace:dev` loaded into the cluster
   (`make docker-build IMAGE_TAG=dev && kind load docker-image …`).
 - The operator already installed via Helm with the chart-rendered
@@ -25,11 +28,13 @@ independently runnable.
 # Run the full suite
 make chainsaw
 
-# Run one test
-chainsaw test --test-dir test/chainsaw/tests/session-cr-lifecycle
+# Run one test, with the same kind-only guard
+test/e2e/with-kind-context.sh \
+  chainsaw test --test-dir test/chainsaw/tests/session-cr-lifecycle
 
 # Pass-through args
-chainsaw test --test-dir test/chainsaw/tests --include-test-regex 'session.*'
+test/e2e/with-kind-context.sh \
+  chainsaw test --test-dir test/chainsaw/tests --include-test-regex 'session.*'
 ```
 
 Each test starts from a clean state by creating its own namespace.

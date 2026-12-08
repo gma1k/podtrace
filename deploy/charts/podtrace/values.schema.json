@@ -483,6 +483,9 @@
         },
         "allowAPIServerProxy": {
           "type": "boolean"
+        },
+        "allowRemoteNodes": {
+          "type": "boolean"
         }
       }
     },

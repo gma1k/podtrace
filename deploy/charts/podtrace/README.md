@@ -195,10 +195,20 @@ helm uninstall podtrace --namespace podtrace-system
 ```
 
 CRDs are kept by default (`crds.keep=true`) so that your podtrace resources are
-not cascade-deleted. Remove them once you are sure:
+not cascade-deleted. Remove them once you are sure; this deletes every
+podtrace resource in the cluster with them:
 
 ```bash
 kubectl delete crd -l app.kubernetes.io/name=podtrace
+```
+
+CRDs kept by an earlier chart release may carry no labels, so the selector
+misses them. Name them instead:
+
+```bash
+kubectl delete crd applicationtraces.podtrace.io exporterconfigs.podtrace.io \
+  podtraces.podtrace.io podtraceschedules.podtrace.io \
+  podtracesessions.podtrace.io tracerconfigs.podtrace.io
 ```
 
 ## Stability

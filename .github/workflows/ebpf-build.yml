@@ -108,7 +108,7 @@ jobs:
           cp internal/ebpf/embedded/podtrace.amd64.bpf.o verifier/
           CGO_ENABLED=0 GOTOOLCHAIN=auto go test -c -tags bpf_loadtest \
             -o verifier/tracer-load.test ./internal/ebpf/tracer/
-          CGO_ENABLED=0 GOBIN="${PWD}/verifier" GOTOOLCHAIN=auto go install lmb.io/vimto@v0.4.0
+          CGO_ENABLED=0 GOBIN="${PWD}/verifier" GOTOOLCHAIN=auto go install github.com/go-vimto/vimto@v0.5.0
 
       - name: Upload the verifier bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

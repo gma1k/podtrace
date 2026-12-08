@@ -66,6 +66,16 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The agent NetworkPolicy of a fleet outside this namespace. Granted with
+  # networkPolicy off as well, so the operator can remove the ones it made.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  {{- end }}
   {{- if and .Values.webhook.enabled (eq .Values.webhook.certSource "operator") }}
   # The operator issues its own webhook certificate and keeps the CA in its
   # own ValidatingWebhookConfiguration current; no other one.

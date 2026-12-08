@@ -78,8 +78,8 @@ spec:
     eventBufferSize: 10000
     statusReportInterval: 30s
     resources:
-      requests: { cpu: 100m, memory: 128Mi }
-      limits:   { cpu: 1,    memory: 512Mi }
+      requests: { cpu: 100m, memory: 256Mi }
+      limits:   { cpu: 1,    memory: 1Gi }
 
   session:
     ttlSecondsAfterFinished: 300

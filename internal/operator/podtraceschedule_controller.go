@@ -102,6 +102,10 @@ func (r *PodTraceScheduleReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 
 	if sch.Spec.Trigger != nil {
+		if sch.Spec.Schedule != "" {
+			logger.Info("spec sets both schedule and trigger; running the trigger and ignoring schedule. "+
+				"The API server refuses this on the next edit: set exactly one", "schedule", sch.Spec.Schedule)
+		}
 		return r.reconcileTrigger(ctx, &sch, active, succeeded, failed, now)
 	}
 

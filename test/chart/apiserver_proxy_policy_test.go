@@ -23,11 +23,13 @@ func TestTheAPIServerProxyPolicyIsRenderedOnlyWhenAskedForOnCilium(t *testing.T)
 				t.Errorf("CiliumNetworkPolicy rendered = %v, want %v", got, tt.want)
 			}
 			if tt.want {
-				for _, needed := range []string{"- kube-apiserver", "- remote-node", `port: "9090"`, "podtrace.io/component: agent"} {
+				for _, needed := range []string{"- kube-apiserver", `port: "9090"`, "podtrace.io/component: agent"} {
 					if !strings.Contains(out, needed) {
-						t.Errorf("the policy lacks %q; verified on kind, both entities are needed for "+
-							"the API server to reach agents on other nodes", needed)
+						t.Errorf("the policy lacks %q", needed)
 					}
+				}
+				if !strings.Contains(out, "- remote-node") {
+					t.Error("the default drops remote-node, so status loses agents on other nodes")
 				}
 			}
 		})
@@ -56,7 +58,10 @@ func TestTheAPIServerReachesTheInspectPortOnCiliumOnceThePolicyIsOn(t *testing.T
 				return
 			}
 			body := string(o.raw)
-			for _, needed := range []string{"- kube-apiserver", "- remote-node", `port: "9092"`, "podtrace.io/component: agent"} {
+			if !strings.Contains(body, "- remote-node") {
+				t.Error("the default drops remote-node, so status loses agents on other nodes")
+			}
+			for _, needed := range []string{"- kube-apiserver", `port: "9092"`, "podtrace.io/component: agent"} {
 				if !strings.Contains(body, needed) {
 					t.Errorf("the policy lacks %q", needed)
 				}
@@ -65,5 +70,23 @@ func TestTheAPIServerReachesTheInspectPortOnCiliumOnceThePolicyIsOn(t *testing.T
 				t.Error("the inspect policy widens the metrics port too")
 			}
 		})
+	}
+}
+
+func TestRemoteNodesStayInEveryAPIServerPolicyUntilTurnedOff(t *testing.T) {
+	cilium := []string{"cilium.io/v2"}
+	policies := []string{"podtrace-agent-apiserver-inspect", "podtrace-agent-apiserver-proxy", "podtrace-operator-apiserver-proxy"}
+	for _, allow := range []bool{true, false} {
+		set := []string{"networkPolicy.enabled=true", "networkPolicy.allowAPIServerProxy=true"}
+		if !allow {
+			set = append(set, "networkPolicy.allowRemoteNodes=false")
+		}
+		out := renderChartWithAPIVersions(t, cilium, set...)
+		for _, name := range policies {
+			o := mustFindObject(t, out, "CiliumNetworkPolicy", name)
+			if got := strings.Contains(string(o.raw), "- remote-node"); got != allow {
+				t.Errorf("allowRemoteNodes=%v: %s admits remote-node = %v", allow, name, got)
+			}
+		}
 	}
 }

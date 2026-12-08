@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -71,7 +72,21 @@ func TestManagerOptions_AppliesOptionalSettings(t *testing.T) {
 	if got.WebhookServer == nil {
 		t.Error("a webhook cert dir must start the webhook server")
 	}
-	if len(got.Cache.ByObject) != 4 {
-		t.Errorf("cache.ByObject has %d entries, want the 4 trimmed or filtered kinds", len(got.Cache.ByObject))
+	if len(got.Cache.ByObject) != 5 {
+		t.Errorf("cache.ByObject has %d entries, want the 5 trimmed or filtered kinds", len(got.Cache.ByObject))
 	}
+}
+
+func TestManagerOptions_CachesOnlyTheOperatorsNetworkPolicies(t *testing.T) {
+	got := managerOptions(DefaultOptions(), newOperatorScheme(t), http.NotFoundHandler())
+	for obj, by := range got.Cache.ByObject {
+		if _, ok := obj.(*networkingv1.NetworkPolicy); !ok {
+			continue
+		}
+		if by.Label == nil || by.Label.String() != LabelManagedBy+"="+ManagedByValue {
+			t.Errorf("NetworkPolicy cache selector = %v, want %s=%s", by.Label, LabelManagedBy, ManagedByValue)
+		}
+		return
+	}
+	t.Error("the NetworkPolicy cache is not limited to the operator's own policies")
 }

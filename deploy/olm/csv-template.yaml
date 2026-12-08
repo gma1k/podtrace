@@ -395,6 +395,9 @@ spec:
             - apiGroups: ["coordination.k8s.io"]
               resources: ["leases"]
               verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            - apiGroups: ["networking.k8s.io"]
+              resources: ["networkpolicies"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
       permissions:
         - serviceAccountName: podtrace-operator
           rules:
@@ -454,6 +457,8 @@ spec:
                         value: "false"
                       - name: PODTRACE_OBJECTSTORE_ENDPOINT_ALLOWLIST
                         value: ""
+                      - name: PODTRACE_AGENT_NETWORK_POLICY
+                        value: '{"allowAPIServerProxy":false,"allowAPIServerToInspect":true,"allowRemoteNodes":true,"cilium":false,"enabled":false,"inspectFrom":[],"metricsFrom":[],"operatorNamespace":"podtrace-system","operatorPodLabels":{"app.kubernetes.io/component":"operator","app.kubernetes.io/instance":"podtrace","app.kubernetes.io/name":"podtrace"}}'
                     ports:
                       - name: metrics
                         containerPort: 8080

@@ -10,8 +10,12 @@
 #     was documented in values.yaml but wired to nothing: the annotation
 #     was hardcoded, so setting keep=false silently did nothing.
 #
-# Safe to re-run on already-annotated files: each annotation is a no-op
-# if already present.
+#   app.kubernetes.io/name: podtrace   (label)
+#     Lets `kubectl delete crd -l app.kubernetes.io/name=podtrace` find
+#     every podtrace CRD after an uninstall that kept them.
+#
+# Safe to re-run on already-processed files: each change is a no-op if
+# already present.
 #
 # Usage:
 #   hack/inject-crd-annotations.sh <crd-directory>
@@ -59,6 +63,7 @@ main() {
 	local file
 	for file in "${files[@]}"; do
 		inject_annotations "${file}"
+		inject_labels "${file}"
 		wrap_in_install_toggle "${file}"
 	done
 
@@ -119,6 +124,34 @@ block = "\n".join([
 
 replacement = match.group(0) + "\n" + block
 path.write_text(text.replace(match.group(0), replacement, 1))
+PY
+}
+
+inject_labels() {
+	local file="$1"
+	python3 - "${file}" <<'PY'
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+
+label = "app.kubernetes.io/name: podtrace"
+if label in text:
+    sys.exit(0)
+
+match = re.search(r"^metadata:\n((?:[ \t]+.*\n)*?)(\s+)name: ", text, re.MULTILINE)
+if not match:
+    sys.exit(f"inject-crd-annotations: metadata.name not found in {path}")
+
+if re.search(r"^\s+labels:", match.group(1), re.MULTILINE):
+    sys.exit(f"inject-crd-annotations: {path} already has labels; extend this script")
+
+indent = match.group(2).lstrip("\n")
+block = f"{indent}labels:\n{indent}  {label}\n"
+insert_at = match.start(2) + match.group(2).index(indent)
+path.write_text(text[:insert_at] + block + text[insert_at:])
 PY
 }
 

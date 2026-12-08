@@ -296,9 +296,10 @@ kubectl krew upgrade podtrace
 >   Skip-the-spawn means eBPF loads on your workstation directly, no
 >   privileged pod, no PSA label, no image to load. Same UX as pre-PR
 >   podtrace on a single-node setup. Needs `CAP_BPF` / `CAP_SYS_ADMIN`
->   (and the rest of the set below) on the local binary — the release tarball ships these via setcap, and
->   `make build` + `./scripts/setup-capabilities.sh` does the same for
->   source builds.
+>   (and the rest of the set below) on the local binary. A tarball cannot
+>   carry file capabilities, so run `sudo ./scripts/setup-capabilities.sh
+>   <path-to-podtrace>` once on the binary you run, whether it came from a
+>   release tarball, Krew or `make build`.
 
 #### Verify the tarball
 
@@ -487,6 +488,20 @@ The script sets the same capabilities the agent and spawn pods run with:
 - `CAP_SYS_PTRACE`: reading `/proc/<pid>/root`, `exe` and `maps` of container
   processes that do not run as root, without which their library uprobes
   (TLS, HTTP/2, database) attach to nothing
+
+File capabilities apply to whoever runs the file, so the script first makes
+the binary executable by its owner only (mode 0700). To let a group of users
+run it, name the group; the binary then becomes mode 0750 with that group:
+
+```bash
+sudo PODTRACE_GROUP=podtrace ./scripts/setup-capabilities.sh
+```
+
+The script refuses a binary that other users can write to, or that sits in a
+directory they can write to without the sticky bit, since another user could
+then swap in their own program. Group write is fine when the group is your
+own private group (the Debian and Ubuntu default with umask 002), because no
+one else is in it.
 
 `cp` does not preserve file capabilities. For a copy elsewhere, such as
 `~/.krew/bin/podtrace`, pass its path:

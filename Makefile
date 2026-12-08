@@ -460,9 +460,9 @@ chainsaw: chainsaw-tools
 	    exit 1; \
 	  fi; \
 	  echo "shard $(CHAINSAW_SHARD):$$(echo "$$dirs" | sed 's| --test-dir test/chainsaw/tests/| |g')"; \
-	  "$$CHAINSAW_BIN" test $$dirs --parallel $(CHAINSAW_PARALLEL); \
+	  ./test/e2e/with-kind-context.sh "$$CHAINSAW_BIN" test $$dirs --parallel $(CHAINSAW_PARALLEL); \
 	else \
-	  "$$CHAINSAW_BIN" test --test-dir test/chainsaw/tests --parallel $(CHAINSAW_PARALLEL); \
+	  ./test/e2e/with-kind-context.sh "$$CHAINSAW_BIN" test --test-dir test/chainsaw/tests --parallel $(CHAINSAW_PARALLEL); \
 	fi
 
 helm-template:
