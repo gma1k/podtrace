@@ -71,7 +71,7 @@ func makeChildCgroup(t *testing.T, parent, name string) uint64 {
 func verifierFixture(t *testing.T, getPod podGetter) (*inheritedContainerVerifier, string) {
 	t.Helper()
 	parent := t.TempDir()
-	v := newInheritedContainerVerifier("app", staticParents{namespace: "ns", pod: "web", path: parent, parent: 7}, getPod)
+	v := newInheritedContainerVerifier("app", staticParents{namespace: "ns", pod: "web", path: parent, parent: 7}, nil, getPod)
 	return v, parent
 }
 
@@ -124,11 +124,11 @@ func TestTheVerifierRefusesWhatCannotBeAContainerOfTheTarget(t *testing.T) {
 	if got := v.check(context.Background(), inheritedCheck{child: notAContainer + 99999, parent: 7}); got != tracerpkg.InheritedCgroupRefuse {
 		t.Errorf("a cgroup already gone: verdict %d", got)
 	}
-	gone := newInheritedContainerVerifier("app", staticParents{namespace: "ns", pod: "web", path: filepath.Join(parent, "missing"), parent: 7}, staticPod(verifierPod()))
+	gone := newInheritedContainerVerifier("app", staticParents{namespace: "ns", pod: "web", path: filepath.Join(parent, "missing"), parent: 7}, nil, staticPod(verifierPod()))
 	if got := gone.check(context.Background(), inheritedCheck{child: notAContainer, parent: 7}); got != tracerpkg.InheritedCgroupRefuse {
 		t.Errorf("a parent directory that is gone: verdict %d", got)
 	}
-	nilPod := newInheritedContainerVerifier("app", staticParents{namespace: "ns", pod: "web", path: parent, parent: 7}, staticPod(nil))
+	nilPod := newInheritedContainerVerifier("app", staticParents{namespace: "ns", pod: "web", path: parent, parent: 7}, nil, staticPod(nil))
 	child := makeChildCgroup(t, parent, "cri-containerd-"+selectedID+".scope")
 	if got := nilPod.check(context.Background(), inheritedCheck{child: child, parent: 7}); got != tracerpkg.InheritedCgroupUndecided {
 		t.Errorf("a nil pod: verdict %d", got)
@@ -311,24 +311,24 @@ func TestRestartInheritanceIsNarrowedOnlyWhenAContainerIsSelected(t *testing.T) 
 	parents := staticParents{parent: 7}
 
 	whole := &filterRecordingTracer{}
-	narrowRestartInheritance(ctx, whole, "", parents, staticPod(verifierPod()))
+	narrowRestartInheritance(ctx, whole, "", parents, nil, staticPod(verifierPod()))
 	if whole.filter != nil {
 		t.Error("tracing whole pods installed an inheritance filter")
 	}
 
 	narrowed := &filterRecordingTracer{}
-	narrowRestartInheritance(ctx, narrowed, "app", parents, staticPod(verifierPod()))
+	narrowRestartInheritance(ctx, narrowed, "app", parents, nil, staticPod(verifierPod()))
 	if narrowed.filter == nil {
 		t.Fatal("--container did not install an inheritance filter")
 	}
 
 	offline := &filterRecordingTracer{}
-	narrowRestartInheritance(ctx, offline, "app", parents, nil)
+	narrowRestartInheritance(ctx, offline, "app", parents, nil, nil)
 	if offline.filter == nil || offline.filter(1, 7) != tracerpkg.InheritedCgroupRefuse {
 		t.Error("without API access a narrowed target must refuse new containers")
 	}
 
-	narrowRestartInheritance(ctx, &plainTracer{}, "app", parents, nil)
+	narrowRestartInheritance(ctx, &plainTracer{}, "app", parents, nil, nil)
 }
 
 func TestTheSourceIndexReportsEachTargetedPodCgroup(t *testing.T) {

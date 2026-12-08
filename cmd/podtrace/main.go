@@ -341,6 +341,9 @@ func runPodtrace(cmd *cobra.Command, args []string) error {
 	if err := validateBTFFileFlag(spawnBTFFile); err != nil {
 		return err
 	}
+	if err := resolveArtifactPathFlags(); err != nil {
+		return err
+	}
 
 	if exporterFromFile != "" {
 		if err := applyExporterFromFile(exporterFromFile); err != nil {
@@ -419,7 +422,11 @@ func runPodtrace(cmd *cobra.Command, args []string) error {
 	}
 
 	if diagnoseDuration != "" {
-		if _, err := time.ParseDuration(diagnoseDuration); err != nil {
+		d, err := time.ParseDuration(diagnoseDuration)
+		if err != nil {
+			return fmt.Errorf("invalid --diagnose duration %q: %w", diagnoseDuration, err)
+		}
+		if err := validation.ValidateDiagnoseDuration(d); err != nil {
 			return fmt.Errorf("invalid --diagnose duration %q: %w", diagnoseDuration, err)
 		}
 	}
@@ -613,7 +620,7 @@ func runPodtrace(cmd *cobra.Command, args []string) error {
 		countProcessCPU(tracer)
 	}
 
-	narrowRestartInheritance(ctx, tracer, containerName, sourceIndex, resolverPodGetter(resolver))
+	narrowRestartInheritance(ctx, tracer, containerName, sourceIndex, nodeContainerRuntime(), resolverPodGetter(resolver))
 	cgroupPaths, containerIDs := targetAttachSets(targetInfos)
 	setTracerCgroupOwners(tracer, targetCgroupOwners(targetInfos))
 	if err := attachTracerToCgroups(tracer, cgroupPaths); err != nil {

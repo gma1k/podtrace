@@ -52,6 +52,23 @@ so the CLI loads eBPF *on that node* by way of an ephemeral pod with
 | `--image` | linker default `ghcr.io/gma1k/podtrace:<CLI version>` | Override the image the spawn pod runs. Also settable via `PODTRACE_IMAGE` env. |
 | `--spawn-namespace` | `podtrace-cli` (created on first use) | Namespace where the spawn pod and its credential Secret live. Also settable via `PODTRACE_SPAWN_NAMESPACE`. |
 
+### Settings the spawn pod receives
+
+The trace in the spawn pod runs with the flags you passed and with these
+settings from your environment:
+
+- Logging and BPF logging: `PODTRACE_LOG_LEVEL`, `PODTRACE_BPF_LOG_LEVEL`, `PODTRACE_BPF_LOG_SIZE`.
+- Tracing: `PODTRACE_TRACING_ENABLED`, `_SAMPLE_RATE`, `_SYNTHESIZE_SPANS`, `_EXPORT_UNSAMPLED_SPANS`, `_EXPORTER_TIMEOUT`, and `PODTRACE_CAPTURE_HEADERS`.
+- Exporter endpoints and keys: `PODTRACE_OTLP_ENDPOINT`, `PODTRACE_JAEGER_ENDPOINT`, `PODTRACE_ZIPKIN_ENDPOINT`, `PODTRACE_SPLUNK_ENDPOINT`, `PODTRACE_SPLUNK_TOKEN`, `PODTRACE_DATADOG_ENDPOINT` and `PODTRACE_DATADOG_API_KEY`, delivered through the spawn pod's Secret.
+- Redaction: `PODTRACE_REDACT_PII` and `PODTRACE_REDACT_DNS_NAMES`, plus `PODTRACE_REDACT_CUSTOM_RULES` through the Secret.
+- Egress: `PODTRACE_OTLP_INSECURE`, `PODTRACE_EXPORTER_INSECURE`, `PODTRACE_EXPORTER_BLOCK_PRIVATE` and the `PODTRACE_EGRESS_*` proxies.
+- Cgroup overrides: `PODTRACE_ALLOW_BROAD_CGROUP`, `PODTRACE_ALLOW_ROOT_CGROUP`.
+- Alert thresholds and the management API: `PODTRACE_ALERT_{WARN,CRIT,EMERG}_PCT`, `PODTRACE_MANAGEMENT_PORT`, `PODTRACE_PROFILING_PPROF_PORTS`.
+
+When it spawns, the CLI names any other `PODTRACE_*` setting you have set,
+because the trace in the pod runs without it. To trace with such a
+setting, run with `--local` on the target's node.
+
 ### Required cluster setup
 
 The spawn pod is privileged (`hostPID`, `CAP_BPF`, `CAP_SYS_ADMIN`,

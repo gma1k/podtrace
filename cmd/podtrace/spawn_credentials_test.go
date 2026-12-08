@@ -11,7 +11,7 @@ import (
 
 func spawnFlagsCommand(t *testing.T, set map[string]string) *cobra.Command {
 	t.Helper()
-	for _, name := range credentialEnv {
+	for _, name := range secretForwardedEnv {
 		t.Setenv(name, "")
 	}
 	cmd := &cobra.Command{Use: "podtrace"}
