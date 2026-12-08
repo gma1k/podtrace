@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -50,24 +51,69 @@ var credentialFlagEnv = map[string]string{
 	"tracing-splunk-endpoint": "PODTRACE_SPLUNK_ENDPOINT",
 }
 
-// credentialEnv names the exporter settings that may carry a credential
-// (an API key, or a token embedded in an endpoint URL) and that the CLI
-// takes from its environment. The spawn pod gets them through its Secret.
-var credentialEnv = []string{
+// secretForwardedEnv names the settings the CLI takes from its environment
+// that may carry a secret: an API key, a token embedded in an endpoint URL,
+// or redaction rules that spell out the values to hide.
+var secretForwardedEnv = []string{
 	"PODTRACE_OTLP_ENDPOINT",
 	"PODTRACE_JAEGER_ENDPOINT",
 	"PODTRACE_SPLUNK_ENDPOINT",
 	"PODTRACE_DATADOG_ENDPOINT",
 	"PODTRACE_DATADOG_API_KEY",
 	"PODTRACE_ZIPKIN_ENDPOINT",
+	"PODTRACE_REDACT_CUSTOM_RULES",
 }
 
-// credentialFlags returns the exporter endpoints and keys the spawn pod
+// spawnHandledEnv names PODTRACE_* settings that reach the spawn pod by
+// another route, or that only this CLI reads.
+var spawnHandledEnv = map[string]struct{}{
+	"PODTRACE_SPLUNK_TOKEN":     {},
+	"PODTRACE_SPAWN_NAMESPACE":  {},
+	"PODTRACE_SPAWN_SA":         {},
+	"PODTRACE_IMAGE":            {},
+	"PODTRACE_BTF_FILE":         {},
+	"PODTRACE_PROC_BASE":        {},
+	"PODTRACE_CGROUP_BASE":      {},
+	"PODTRACE_NODE_LOCAL":       {},
+	"PODTRACE_ATTACH_HANDSHAKE": {},
+}
+
+// unforwardedEnv returns the names of the PODTRACE_* settings set in
+// environ that the spawn pod does not receive, sorted.
+func unforwardedEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || value == "" || !strings.HasPrefix(name, "PODTRACE_") {
+			continue
+		}
+		if _, handled := spawnHandledEnv[name]; handled {
+			continue
+		}
+		if nodespawn.ForwardsEnv(name) || slices.Contains(secretForwardedEnv, name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// warnUnforwardedEnv names the settings the trace in the spawn pod will not
+// see, so a knob set on the workstation is never dropped silently.
+func warnUnforwardedEnv(environ []string) {
+	if names := unforwardedEnv(environ); len(names) > 0 {
+		logger.Warn("These settings are not passed to the spawned trace pod, so the trace runs without them; to apply them, run with --local on the target's node",
+			zap.Strings("env", names))
+	}
+}
+
+// credentialFlags returns the exporter endpoints, keys and redaction rules the spawn pod
 // reads from its environment: the ones set in the CLI's environment, then
 // the changed endpoint flags, which win over them.
 func credentialFlags(cmd *cobra.Command) map[string]string {
 	out := map[string]string{}
-	for _, name := range credentialEnv {
+	for _, name := range secretForwardedEnv {
 		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 			out[name] = v
 		}
@@ -150,6 +196,7 @@ func maybeSpawnOnNode(ctx context.Context, stop <-chan struct{}, cmd *cobra.Comm
 		logger.Warn("--metrics ignored: spawn covers multiple nodes; auto-port-forward only single-node spawns. Pass --local for workstation metrics.")
 	}
 
+	warnUnforwardedEnv(os.Environ())
 	secretEnv := credentialFlags(cmd)
 	build := newChildArgsBuilder(cmd, metricsPassThrough, secretEnv)
 	streams := genericiooptions.IOStreams{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,6 +36,42 @@ const (
 
 	ReaperMaxAge = 2 * time.Hour
 )
+
+// passthroughEnv names the workstation settings a spawn pod copies verbatim
+// from the CLI's environment, so the trace in the pod behaves as it would
+// locally.
+var passthroughEnv = []string{
+	"PODTRACE_LOG_LEVEL",
+	"PODTRACE_BPF_LOG_LEVEL",
+	"PODTRACE_BPF_LOG_SIZE",
+	"PODTRACE_OTLP_INSECURE",
+	"PODTRACE_EXPORTER_INSECURE",
+	"PODTRACE_EXPORTER_BLOCK_PRIVATE",
+	"PODTRACE_EGRESS_HTTP_PROXY",
+	"PODTRACE_EGRESS_HTTPS_PROXY",
+	"PODTRACE_EGRESS_NO_PROXY",
+	"PODTRACE_ALERT_WARN_PCT",
+	"PODTRACE_ALERT_CRIT_PCT",
+	"PODTRACE_ALERT_EMERG_PCT",
+	"PODTRACE_MANAGEMENT_PORT",
+	"PODTRACE_PROFILING_PPROF_PORTS",
+	"PODTRACE_TRACING_ENABLED",
+	"PODTRACE_TRACING_SAMPLE_RATE",
+	"PODTRACE_TRACING_SYNTHESIZE_SPANS",
+	"PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS",
+	"PODTRACE_TRACING_EXPORTER_TIMEOUT",
+	"PODTRACE_CAPTURE_HEADERS",
+	"PODTRACE_REDACT_PII",
+	"PODTRACE_REDACT_DNS_NAMES",
+	"PODTRACE_ALLOW_BROAD_CGROUP",
+	"PODTRACE_ALLOW_ROOT_CGROUP",
+}
+
+// ForwardsEnv reports whether a spawn pod copies the named setting from the
+// CLI's environment.
+func ForwardsEnv(name string) bool {
+	return slices.Contains(passthroughEnv, name)
+}
 
 // SpawnSecretName names the Secret carrying a spawn pod's credentials: the
 // Splunk token and any credential-bearing endpoints.
@@ -134,28 +171,7 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 	if opts.AttachHandshake {
 		env = append(env, corev1.EnvVar{Name: EnvAttachHandshake, Value: "1"})
 	}
-	passthrough := []string{
-		"PODTRACE_BPF_LOG_LEVEL",
-		"PODTRACE_BPF_LOG_SIZE",
-		"PODTRACE_OTLP_INSECURE",
-		"PODTRACE_EXPORTER_INSECURE",
-		"PODTRACE_EXPORTER_BLOCK_PRIVATE",
-		"PODTRACE_EGRESS_HTTP_PROXY",
-		"PODTRACE_EGRESS_HTTPS_PROXY",
-		"PODTRACE_EGRESS_NO_PROXY",
-		"PODTRACE_ALERT_WARN_PCT",
-		"PODTRACE_ALERT_CRIT_PCT",
-		"PODTRACE_ALERT_EMERG_PCT",
-		"PODTRACE_MANAGEMENT_PORT",
-		"PODTRACE_PROFILING_PPROF_PORTS",
-		"PODTRACE_TRACING_ENABLED",
-		"PODTRACE_TRACING_SAMPLE_RATE",
-		"PODTRACE_TRACING_SYNTHESIZE_SPANS",
-		"PODTRACE_TRACING_EXPORT_UNSAMPLED_SPANS",
-		"PODTRACE_TRACING_EXPORTER_TIMEOUT",
-		"PODTRACE_CAPTURE_HEADERS",
-	}
-	for _, name := range passthrough {
+	for _, name := range passthroughEnv {
 		if v := os.Getenv(name); v != "" {
 			env = append(env, corev1.EnvVar{Name: name, Value: v})
 		}

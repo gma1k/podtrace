@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
@@ -348,4 +350,57 @@ func extractLooseCgroupsPath(s string) string {
 		return ""
 	}
 	return val
+}
+
+// ContainerIdentity is who the runtime says a container is: its name in the
+// pod spec and the pod the kubelet created it for.
+type ContainerIdentity struct {
+	Name         string
+	PodNamespace string
+	PodName      string
+}
+
+// ErrContainerNotFound reports that the runtime does not know the container.
+var ErrContainerNotFound = errors.New("podtrace: container runtime does not know the container")
+
+// ErrRuntimeUnusable reports that asking the runtime again cannot succeed:
+// it does not implement the call or refuses this caller.
+var ErrRuntimeUnusable = errors.New("podtrace: container runtime cannot be asked about containers")
+
+const (
+	labelPodNamespace = "io.kubernetes.pod.namespace"
+	labelPodName      = "io.kubernetes.pod.name"
+	labelContainer    = "io.kubernetes.container.name"
+)
+
+// ContainerIdentity asks the runtime which container of which pod
+// containerID is, from the metadata and labels the kubelet created it with.
+func (r *Resolver) ContainerIdentity(ctx context.Context, containerID string) (ContainerIdentity, error) {
+	if r == nil || r.client == nil {
+		return ContainerIdentity{}, fmt.Errorf("%w: CRI resolver not initialized", ErrRuntimeUnusable)
+	}
+	resp, err := r.client.ContainerStatus(ctx, &runtimeapi.ContainerStatusRequest{ContainerId: containerID})
+	if err != nil {
+		switch status.Code(err) {
+		case codes.NotFound:
+			return ContainerIdentity{}, fmt.Errorf("%w: %v", ErrContainerNotFound, err)
+		case codes.Unimplemented, codes.PermissionDenied, codes.Unauthenticated:
+			return ContainerIdentity{}, fmt.Errorf("%w: %v", ErrRuntimeUnusable, err)
+		}
+		return ContainerIdentity{}, fmt.Errorf("podtrace: CRI ContainerStatus failed: %w", err)
+	}
+	st := resp.GetStatus()
+	if st == nil {
+		return ContainerIdentity{}, ErrContainerNotFound
+	}
+	labels := st.GetLabels()
+	name := st.GetMetadata().GetName()
+	if name == "" {
+		name = labels[labelContainer]
+	}
+	return ContainerIdentity{
+		Name:         name,
+		PodNamespace: labels[labelPodNamespace],
+		PodName:      labels[labelPodName],
+	}, nil
 }
