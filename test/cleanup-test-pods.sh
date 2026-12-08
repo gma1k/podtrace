@@ -5,6 +5,8 @@ set -e
 
 NAMESPACE="podtrace-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=e2e/kube-context-guard.sh
+source "${SCRIPT_DIR}/e2e/kube-context-guard.sh"
 
 GREEN='\033[0;32m'
 # YELLOW='\033[1;33m'
@@ -42,6 +44,8 @@ print_success() {
 main() {
 	print_header
 	check_kubectl
+	require_kind_context
+	trap remove_e2e_kubeconfig EXIT
 	delete_resources
 	wait_for_namespace_deletion
 	print_success

@@ -8,6 +8,8 @@ metadata:
     {{- if .Values.crds.keep }}
     helm.sh/resource-policy: keep
     {{- end }}
+  labels:
+    app.kubernetes.io/name: podtrace
   name: podtraceschedules.podtrace.io
 spec:
   group: podtrace.io
@@ -68,7 +70,7 @@ spec:
             description: |-
               PodTraceScheduleSpec describes a PodTraceSession source. Exactly one of
               Schedule (recurring, cron-driven) or Trigger (event-driven, fired by an
-              agent-detected alert) must be set; the validating webhook enforces this.
+              agent-detected alert) must be set; the API server enforces this.
             properties:
               concurrencyPolicy:
                 default: Allow
@@ -628,6 +630,9 @@ spec:
             required:
             - sessionTemplate
             type: object
+            x-kubernetes-validations:
+            - message: set exactly one of schedule or trigger
+              rule: (has(self.schedule) && size(self.schedule) > 0) != has(self.trigger)
           status:
             description: |-
               PodTraceScheduleStatus reflects the observed state of a

@@ -8,6 +8,8 @@ metadata:
     {{- if .Values.crds.keep }}
     helm.sh/resource-policy: keep
     {{- end }}
+  labels:
+    app.kubernetes.io/name: podtrace
   name: tracerconfigs.podtrace.io
 spec:
   group: podtrace.io

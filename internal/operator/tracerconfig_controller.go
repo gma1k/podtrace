@@ -12,6 +12,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +45,7 @@ type TracerConfigReconciler struct {
 	APIReader       client.Reader
 	Scheme          *runtime.Scheme
 	SystemNamespace string
+	NetworkPolicy   *AgentNetworkPolicy
 }
 
 // +kubebuilder:rbac:groups=podtrace.io,resources=tracerconfigs,verbs=get;list;watch;update;patch
@@ -95,6 +97,15 @@ func (r *TracerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		r.setCondition(&tc, ConditionDegraded, metav1.ConditionTrue, "RBACError", err.Error())
 		if uerr := r.Status().Update(ctx, &tc); uerr != nil && !apierrors.IsConflict(uerr) {
 			logger.Error(uerr, "update Degraded status after RBAC error")
+		}
+		return ctrl.Result{}, err
+	}
+
+	if err := r.ensureAgentNetworkPolicies(ctx, &tc, systemNS); err != nil {
+		logger.Error(err, "ensure agent network policies")
+		r.setCondition(&tc, ConditionDegraded, metav1.ConditionTrue, "NetworkPolicyError", err.Error())
+		if uerr := r.Status().Update(ctx, &tc); uerr != nil && !apierrors.IsConflict(uerr) {
+			logger.Error(uerr, "update Degraded status after NetworkPolicy error")
 		}
 		return ctrl.Result{}, err
 	}
@@ -275,7 +286,11 @@ const btfBlobRecheckInterval = 15 * time.Second
 // so controller-runtime requeues the TracerConfig whenever an owned
 // resource's status changes.
 func (r *TracerConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.NetworkPolicy != nil {
+		b = b.Owns(&networkingv1.NetworkPolicy{})
+	}
+	return b.
 		Named("tracerconfig").
 		For(&podtracev1alpha1.TracerConfig{}, builder.WithPredicates(predicate.Or(
 			predicate.GenerationChangedPredicate{},

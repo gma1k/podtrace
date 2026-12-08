@@ -17,14 +17,16 @@ permissions:
 jobs:
   open-release-as-pr:
     runs-on: ubuntu-26.04
+    environment: release
     permissions:
       contents: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:  # zizmor: ignore[artipacked]
+        with:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLEASE_PAT }}
+          persist-credentials: false
 
       - name: Validate version format
         env:
@@ -60,6 +62,7 @@ jobs:
             -m "chore: release ${VERSION}" \
             -m "Forces release-please to cut v${VERSION} on its next run." \
             -m "Release-As: ${VERSION}"
+          gh auth setup-git
           git push -u origin "${BRANCH}"
           gh pr create \
             --base main \

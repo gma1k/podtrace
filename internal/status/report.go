@@ -246,7 +246,8 @@ func warnings(total, forbidden, unreachable int) []string {
 	if unreachable > 0 {
 		out = append(out, fmt.Sprintf("%d of %d agents could not be reached through the API server; "+
 			"if the chart's networkPolicy is enabled with metricsFrom, the API server needs to be "+
-			"allowed to the agents' metrics port: on Cilium set networkPolicy.allowAPIServerProxy, "+
+			"allowed to the agents' metrics port: on Cilium set networkPolicy.allowAPIServerProxy "+
+			"(and keep networkPolicy.allowRemoteNodes on when the API server runs on the nodes), "+
 			"elsewhere add the control-plane node addresses to networkPolicy.metricsFrom", unreachable, total))
 	}
 	return out

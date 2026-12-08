@@ -170,8 +170,7 @@ jobs:
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
             REQUIRE_BTF=1
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          no-cache: true
           provenance: mode=max
           sbom: true
 
@@ -474,6 +473,7 @@ jobs:
         || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !startsWith(github.ref_name, 'test'))
       )
     runs-on: ubuntu-26.04
+    environment: release
     permissions:
       contents: read
     env:

@@ -81,6 +81,9 @@ spec:
 # kubectl podtrace status reads /issues and /profile through the API
 # server's pod proxy, which RBAC already gates (pods/proxy). The API server
 # is not a pod, so the policy above cannot name it; on Cilium it can.
+# The operator renders the same policies for fleets in other namespaces from
+# PODTRACE_AGENT_NETWORK_POLICY; keep internal/operator/agent_network_policy.go
+# in step with this file.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -97,7 +100,9 @@ spec:
   ingress:
     - fromEntities:
         - kube-apiserver
+        {{- if .Values.networkPolicy.allowRemoteNodes }}
         - remote-node
+        {{- end }}
       toPorts:
         - ports:
             - port: "9092"
@@ -121,7 +126,9 @@ spec:
   ingress:
     - fromEntities:
         - kube-apiserver
+        {{- if .Values.networkPolicy.allowRemoteNodes }}
         - remote-node
+        {{- end }}
       toPorts:
         - ports:
             - port: "9090"
@@ -143,7 +150,9 @@ spec:
   ingress:
     - fromEntities:
         - kube-apiserver
+        {{- if .Values.networkPolicy.allowRemoteNodes }}
         - remote-node
+        {{- end }}
       toPorts:
         - ports:
             - port: "8080"

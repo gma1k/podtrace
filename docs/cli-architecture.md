@@ -88,9 +88,11 @@ PodSecurity labelling, RBAC bootstrap, all of it skippable.
 `--local` needs the agent's capability set on the local binary: `CAP_BPF`,
 `CAP_PERFMON`, `CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `CAP_SYS_RESOURCE` and
 `CAP_SYS_PTRACE` (for uprobes in containers that do not run as root).
-The release tarball ships these via setcap; for source builds,
-`./scripts/build-and-setup.sh` runs setcap automatically as the last
-step of `make build`. **`cp` does NOT preserve file capabilities** — if
+A tarball cannot carry file capabilities, so set them once with
+`sudo ./scripts/setup-capabilities.sh /path/to/podtrace`; for source
+builds, `make build-setup` and `./scripts/build-and-setup.sh` run it as
+their last step. The script leaves the binary executable by its owner
+only, or by `PODTRACE_GROUP` when set. **`cp` does NOT preserve file capabilities** — if
 you copy the binary somewhere else (like `~/.krew/bin/`), re-run
 `sudo ./scripts/setup-capabilities.sh /path/to/copy` or just invoke the
 original `./bin/podtrace` directly.

@@ -5,6 +5,8 @@ set -e
 
 NAMESPACE="podtrace-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=e2e/kube-context-guard.sh
+source "${SCRIPT_DIR}/e2e/kube-context-guard.sh"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 GREEN='\033[0;32m'
@@ -70,7 +72,9 @@ test_cpu_usage_display() {
 
 	echo -e "${BLUE}Testing CPU usage display for ${pod_name} (${duration})...${NC}"
 
-	output=$(sudo "${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" "${pod_name}" --diagnose "${duration}" 2>&1)
+	output=$(sudo env "KUBECONFIG=${KUBECONFIG}" \
+		"${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" \
+		"${pod_name}" --diagnose "${duration}" 2>&1)
 
 	if echo "${output}" | grep -q "CPU Usage per Process"; then
 		echo -e "${GREEN}✓ CPU Usage section found${NC}"
@@ -102,7 +106,9 @@ test_cpu_usage_display() {
 test_multiple_processes() {
 	echo -e "${BLUE}Testing multiple process tracking...${NC}"
 
-	output=$(sudo "${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" "busybox-test" --diagnose "15s" 2>&1)
+	output=$(sudo env "KUBECONFIG=${KUBECONFIG}" \
+		"${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" \
+		"busybox-test" --diagnose "15s" 2>&1)
 
 	# Count process entries
 	process_count=$(echo "${output}" | grep -cE "PID [0-9]+ \(.*\): [0-9]+\.[0-9]+% CPU" || echo "0")
@@ -119,7 +125,9 @@ test_multiple_processes() {
 test_cpu_percentage_validity() {
 	echo -e "${BLUE}Testing CPU percentage validity...${NC}"
 
-	output=$(sudo "${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" "nginx-test" --diagnose "10s" 2>&1)
+	output=$(sudo env "KUBECONFIG=${KUBECONFIG}" \
+		"${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" \
+		"nginx-test" --diagnose "10s" 2>&1)
 
 	# Extract CPU percentages
 	temp_percentages=$(echo "${output}" | grep -oE "[0-9]+\.[0-9]+% CPU" || true)
@@ -166,6 +174,8 @@ print_summary() {
 main() {
 	print_header
 	check_dependencies
+	require_kind_context
+	trap remove_e2e_kubeconfig EXIT
 	setup_test_environment
 	wait_for_pods
 	wait_result=$?

@@ -283,6 +283,10 @@ networkPolicy:
   # NetworkPolicy cannot name: on Cilium allowAPIServerToInspect covers it,
   # on other CNIs add the control-plane node addresses to inspectFrom.
   # kubectl port-forward is not subject to these policies.
+  # The operator applies the same policies to an agent fleet that a
+  # TracerConfig's spec.systemNamespace places in another namespace. There
+  # the operator peer names its namespace, and a metricsFrom or inspectFrom
+  # peer without a namespaceSelector selects pods in the fleet's namespace.
   enabled: false
   # Sources allowed to reach the agent's and the operator's metrics ports, as
   # NetworkPolicy `from` peers. Left empty, every source is allowed: the
@@ -305,7 +309,8 @@ networkPolicy:
   inspectFrom: []
   # On Cilium, allow the API server's pod proxy to the agent's inspect port.
   # The proxy is gated by RBAC (pods/proxy), so this admits users you
-  # authorised, not other pods.
+  # authorised, not other pods. It admits the kube-apiserver identity only;
+  # see allowRemoteNodes for an API server that runs on the nodes.
   allowAPIServerToInspect: true
   # With metricsFrom set, `kubectl podtrace status` cannot reach the agents'
   # or the operator's metrics, because it reads them through the API server.
@@ -314,6 +319,16 @@ networkPolicy:
   # On other CNIs, add the control-plane node addresses to metricsFrom
   # instead.
   allowAPIServerProxy: false
+  # On Cilium, also admit the remote-node identity in the two API server
+  # policies above. Needed when the API server runs on the cluster's own
+  # nodes (kubeadm, kind, k3s, Talos): Cilium then sees its connections to
+  # agents on other nodes as remote-node, not kube-apiserver, and
+  # `kubectl podtrace status` cannot read their /issues and /profile. On by
+  # default so status reaches every node's agent. remote-node is every other
+  # node's host, so hostNetwork pods and node processes there can reach those
+  # ports too; set false to tighten when the API server runs off the nodes
+  # (managed control planes such as GKE, EKS, AKS).
+  allowRemoteNodes: true
 
 tracerConfig:
   create: true

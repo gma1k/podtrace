@@ -84,3 +84,25 @@ with another digest) behave exactly as they would without it.
 {{- printf "%s:%s" $repo .Chart.AppVersion -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+podtrace.agentNetworkPolicy is the networkPolicy values the operator applies to
+agent fleets outside this namespace, as JSON for PODTRACE_AGENT_NETWORK_POLICY.
+Rendered with enabled false too, so the operator removes the policies it made.
+*/}}
+{{- define "podtrace.agentNetworkPolicy" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $labels := include "podtrace.selectorLabels" . | fromYaml -}}
+{{- $_ := set $labels "app.kubernetes.io/component" "operator" -}}
+{{- dict
+    "enabled" ($np.enabled | default false)
+    "cilium" (.Capabilities.APIVersions.Has "cilium.io/v2")
+    "operatorNamespace" (include "podtrace.systemNamespace" .)
+    "operatorPodLabels" $labels
+    "metricsFrom" ($np.metricsFrom | default list)
+    "inspectFrom" ($np.inspectFrom | default list)
+    "allowAPIServerToInspect" ($np.allowAPIServerToInspect | default false)
+    "allowAPIServerProxy" ($np.allowAPIServerProxy | default false)
+    "allowRemoteNodes" ($np.allowRemoteNodes | default false)
+  | toJson -}}
+{{- end }}

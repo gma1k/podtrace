@@ -18,6 +18,7 @@ func registerReconcilers(mgr ctrl.Manager, opts Options) error {
 		APIReader:       mgr.GetAPIReader(),
 		Scheme:          mgr.GetScheme(),
 		SystemNamespace: opts.SystemNamespace,
+		NetworkPolicy:   opts.AgentNetworkPolicy,
 	}
 	if err := tcr.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("TracerConfigReconciler: %w", err)

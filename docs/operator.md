@@ -254,7 +254,13 @@ server is not a pod, so a NetworkPolicy cannot name it:
 
 - On Cilium, `networkPolicy.allowAPIServerToInspect` (on by default once the
   policy is enabled) adds a CiliumNetworkPolicy that lets it reach the inspect
-  port.
+  port. It admits the `kube-apiserver` identity. When the API server runs on
+  the cluster's own nodes (kubeadm, kind, k3s, Talos), Cilium sees its
+  connections to agents on other nodes as `remote-node`, so
+  `networkPolicy.allowRemoteNodes` admits that identity too and is on by
+  default. It is every other node's host, so hostNetwork pods and node
+  processes on those nodes can reach the port as well; on a managed control
+  plane that runs off the nodes, set it to `false` to tighten the policy.
 - On other CNIs that enforce NetworkPolicy, add the control-plane node
   addresses to `networkPolicy.inspectFrom` as `ipBlock`s. Without them,
   `status` falls back to the issues' Events and cannot show profiles.
@@ -282,9 +288,15 @@ Once `metricsFrom` is set, `status` needs the API server allowed to the
 metrics ports too: on Cilium with `allowAPIServerProxy: true`, on other CNIs
 by adding the control-plane node addresses to `metricsFrom` as `ipBlock`s.
 
-The policies cover the agents in the chart's system namespace. A fleet that a
-TracerConfig places in another namespace with `spec.systemNamespace` needs a
-policy of its own there. `networkPolicy.enabled: false` removes them all.
+The chart's policies cover the agents in its system namespace. When a
+TracerConfig places a fleet in another namespace with `spec.systemNamespace`,
+the operator gives that fleet the same NetworkPolicy, and on Cilium the same
+API server policies, in its namespace, owned by the TracerConfig. There the
+operator peer names the operator's namespace, and a `metricsFrom` or
+`inspectFrom` peer without a `namespaceSelector` selects pods in the fleet's
+namespace. The policies move with the fleet when `spec.systemNamespace`
+changes. `networkPolicy.enabled: false` removes them all, the operator's
+included.
 
 Both [PodTrace](crd-podtrace.md) (continuous) and
 [PodTraceSession](crd-podtracesession.md) (bounded) drive the real eBPF

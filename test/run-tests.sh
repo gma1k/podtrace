@@ -5,6 +5,8 @@ set -e
 
 NAMESPACE="podtrace-test"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=e2e/kube-context-guard.sh
+source "${SCRIPT_DIR}/e2e/kube-context-guard.sh"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 GREEN='\033[0;32m'
@@ -58,7 +60,9 @@ run_test() {
 	local test_output
 	local test_exit_code
 	set +e
-	test_output=$(sudo "${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" "${pod_name}" --diagnose "${duration}" 2>&1)
+	test_output=$(sudo env "KUBECONFIG=${KUBECONFIG}" \
+		"${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" \
+		"${pod_name}" --diagnose "${duration}" 2>&1)
 	test_exit_code=$?
 	set -e
 	test_output=$(printf '%s\n' "${test_output}" | head -30)
@@ -85,6 +89,8 @@ print_footer() {
 main() {
 	print_header
 	check_dependencies
+	require_kind_context
+	trap remove_e2e_kubeconfig EXIT
 	setup_test_environment
 	wait_for_pods
 

@@ -472,7 +472,8 @@ The diagnose mode generates a comprehensive report including:
 
 ## Running without sudo
 
-After building, set capabilities to run without sudo:
+After building, set capabilities to run without sudo. The binary becomes
+executable by its owner only; set `PODTRACE_GROUP` to share it with a group:
 
 ```bash
 sudo ./scripts/setup-capabilities.sh

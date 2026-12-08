@@ -39,7 +39,8 @@ type PodTraceSessionTemplateMetadata struct {
 
 // PodTraceScheduleSpec describes a PodTraceSession source. Exactly one of
 // Schedule (recurring, cron-driven) or Trigger (event-driven, fired by an
-// agent-detected alert) must be set; the validating webhook enforces this.
+// agent-detected alert) must be set; the API server enforces this.
+// +kubebuilder:validation:XValidation:rule="(has(self.schedule) && size(self.schedule) > 0) != has(self.trigger)",message="set exactly one of schedule or trigger"
 type PodTraceScheduleSpec struct {
 	// Schedule is the cron expression that triggers session creation.
 	// Accepts the standard 5-field form ("*/5 * * * *") and the 6-field

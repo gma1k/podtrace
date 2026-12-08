@@ -9,8 +9,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -53,6 +55,8 @@ type Options struct {
 	BootstrapTracerConfigName string
 
 	CorrelationInterval time.Duration
+
+	AgentNetworkPolicy *AgentNetworkPolicy
 }
 
 func DefaultOptions() Options {
@@ -87,6 +91,11 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	ctrl.SetLogger(zap.New(zap.UseDevMode(false)))
+
+	opts, err := withAgentNetworkPolicy(opts)
+	if err != nil {
+		return err
+	}
 
 	scheme, err := NewScheme()
 	if err != nil {
@@ -153,6 +162,20 @@ func Run(ctx context.Context, opts Options) error {
 	return mgr.Start(ctx)
 }
 
+// withAgentNetworkPolicy fills opts.AgentNetworkPolicy from
+// AgentNetworkPolicyEnv unless the caller set it.
+func withAgentNetworkPolicy(opts Options) (Options, error) {
+	if opts.AgentNetworkPolicy != nil {
+		return opts, nil
+	}
+	policy, err := AgentNetworkPolicyFromEnv()
+	if err != nil {
+		return opts, err
+	}
+	opts.AgentNetworkPolicy = policy
+	return opts, nil
+}
+
 // managerOptions assembles the controller manager's options: metrics and
 // health endpoints, leader election, the webhook server, and the cache
 // shape (trimmed or filtered informers, and kinds read uncached).
@@ -184,6 +207,8 @@ func managerOptions(opts Options, scheme *runtime.Scheme, correlations http.Hand
 		&corev1.Event{}:  {Field: alertEventFieldSelector(), Transform: stripAlertEvent},
 
 		&discoveryv1.EndpointSlice{}: {Transform: trimEndpointSlice},
+
+		&networkingv1.NetworkPolicy{}: {Label: managedByOperatorSelector()},
 	}
 	managerOpts.Client = uncachedClientOptions()
 	if opts.SyncPeriod > 0 {
@@ -202,6 +227,12 @@ func uncachedClientOptions() client.Options {
 			DisableFor: []client.Object{&corev1.ConfigMap{}},
 		},
 	}
+}
+
+// managedByOperatorSelector limits the NetworkPolicy cache to the ones the
+// operator made, rather than every policy in the cluster.
+func managedByOperatorSelector() labels.Selector {
+	return labels.SelectorFromSet(labels.Set{LabelManagedBy: ManagedByValue})
 }
 
 func alertEventFieldSelector() fields.Selector {

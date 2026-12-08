@@ -101,6 +101,16 @@ func (r *PodTraceScheduleReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, nil
 	}
 
+	if sch.Spec.Trigger != nil && sch.Spec.Schedule != "" {
+		r.setCondition(&sch, ConditionDegraded, metav1.ConditionTrue, "ScheduleAndTrigger",
+			"spec sets both schedule and trigger; set exactly one")
+		r.refreshStatus(&sch, active, nil)
+		if perr := r.patchStatus(ctx, &sch); perr != nil {
+			return ctrl.Result{}, perr
+		}
+		return ctrl.Result{}, nil
+	}
+
 	if sch.Spec.Trigger != nil {
 		return r.reconcileTrigger(ctx, &sch, active, succeeded, failed, now)
 	}
