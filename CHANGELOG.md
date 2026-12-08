@@ -9,6 +9,19 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.8](https://github.com/gma1k/podtrace/compare/v0.15.7...v0.15.8) (2026-12-08)
+
+
+### Bug Fixes
+
+* bound agent span queues and harden exporter egress checks ([#615](https://github.com/gma1k/podtrace/issues/615)) ([d635d3b](https://github.com/gma1k/podtrace/commit/d635d3b52f6bcc5b49029a3d247e75d1ac101baa))
+* bound profiling budgets and keep frame names by build id ([#619](https://github.com/gma1k/podtrace/issues/619)) ([535db41](https://github.com/gma1k/podtrace/commit/535db41c28bbc721c664be750fa57cdcc935ab85))
+* bound trace export errors and honour upstream sampling decisions ([#621](https://github.com/gma1k/podtrace/issues/621)) ([97d46e9](https://github.com/gma1k/podtrace/commit/97d46e9597a5ffa9917861cbdc750daa61703b79))
+* count diagnose signals before sampling and verify frame origins ([#618](https://github.com/gma1k/podtrace/issues/618)) ([7012766](https://github.com/gma1k/podtrace/commit/7012766cce5704ad7583ccbb623bff906a79e03e))
+* forward spawn settings and follow restarted containers via cri ([#622](https://github.com/gma1k/podtrace/issues/622)) ([17df29b](https://github.com/gma1k/podtrace/commit/17df29b33a3ca269a2c7a72f0516ccc8d076544d))
+* harden release pipeline and manage agent network policies ([#623](https://github.com/gma1k/podtrace/issues/623)) ([178cafd](https://github.com/gma1k/podtrace/commit/178cafdc1ca2a6374a673565de586245063a6148))
+* protect trigger events and issue alerts from alert rate limits ([#617](https://github.com/gma1k/podtrace/issues/617)) ([57a22ee](https://github.com/gma1k/podtrace/commit/57a22ee64c0dc7e0a0994cc8180bd7d5fc96829b))
+
 ## [0.15.7](https://github.com/gma1k/podtrace/compare/v0.15.6...v0.15.7) (2026-12-03)
 
 
