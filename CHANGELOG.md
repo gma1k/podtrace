@@ -9,6 +9,13 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.9](https://github.com/gma1k/podtrace/compare/v0.15.8...v0.15.9) (2026-12-09)
+
+
+### Maintenance
+
+* **deps:** update go modules, go 1.27.5, kubernetes 0.37.4, golangci-lint 2.16.0, test images and github actions ([#624](https://github.com/gma1k/podtrace/issues/624)) ([c4135f8](https://github.com/gma1k/podtrace/commit/c4135f837e824536e8b6e13d80828f6a050ed286))
+
 ## [0.15.8](https://github.com/gma1k/podtrace/compare/v0.15.7...v0.15.8) (2026-12-08)
 
 
