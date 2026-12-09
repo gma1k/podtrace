@@ -326,7 +326,7 @@ operator-tools:
 generate: operator-tools
 	$(CONTROLLER_GEN) object:headerFile=$(BOILERPLATE) paths=./api/v1alpha1/...
 
-CLIENT_GEN_VERSION ?= v0.37.3
+CLIENT_GEN_VERSION ?= v0.37.4
 CLIENT_GEN ?= $(shell go env GOPATH 2>/dev/null)/bin/client-gen
 APPLYCONFIGURATION_GEN ?= $(shell go env GOPATH 2>/dev/null)/bin/applyconfiguration-gen
 
@@ -384,7 +384,7 @@ envtest:
 	  $(GO) test -tags=envtest -count=1 -timeout 300s \
 	    ./api/v1alpha1/... ./internal/operator/... ./internal/agent/...
 
-GOLANGCI_LINT_VERSION ?= 2.15.0
+GOLANGCI_LINT_VERSION ?= 2.16.0
 GOLANGCI_LINT ?= bin/golangci-lint
 
 GOLANGCI_LINT_STAMP := bin/.golangci-lint-$(GOLANGCI_LINT_VERSION).stamp
