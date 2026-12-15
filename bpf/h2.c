@@ -215,7 +215,8 @@ static __always_inline u64 h2_hdr_charge(u64 cgroup_id, u32 n)
 		b->bytes = n;
 		return n;
 	}
-	return __sync_fetch_and_add(&b->bytes, n) + n;
+	__sync_fetch_and_add(&b->bytes, n);
+	return b->bytes;
 }
 
 static __always_inline int h2_hdr_admit(struct h2_frame_state *fs, u64 cgroup_id, u32 frag)

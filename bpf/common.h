@@ -321,6 +321,9 @@ struct podtrace_sockaddr_alg {
 #ifndef BPF_F_USER_STACK
 #define BPF_F_USER_STACK 256
 #endif
+#ifndef BPF_RB_AVAIL_DATA
+#define BPF_RB_AVAIL_DATA 0
+#endif
 _Static_assert(BPF_F_USER_STACK == (1U << 8), "BPF_F_USER_STACK must be 1<<8; 8 selects BPF_F_REUSE_STACKID and yields kernel frames");
 
 #endif
