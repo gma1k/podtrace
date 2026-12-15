@@ -16,7 +16,7 @@ func TestSSLReadExUsesByteCountFromOutParameter(t *testing.T) {
 		"s64 rc = PT_REGS_RC_INT(ctx);",
 		"if (rc != 1)",
 		"bpf_probe_read_user(&n, sizeof(n), (void *)out_len)",
-		"ssl_read_complete(ctx, base, conn, n)",
+		"ssl_read_complete(ctx, base, conn, n, since)",
 	} {
 		if !strings.Contains(ret, want) {
 			t.Errorf("uretprobe_SSL_read_ex lacks %q", want)
@@ -51,8 +51,8 @@ func TestTLSWritesAreCapturedOnReturn(t *testing.T) {
 		}
 	}
 	cases := map[string]string{
-		"uretprobe_SSL_write":          "ssl_write_dispatch(ctx, conn, base, (u64)ret)",
-		"uretprobe_SSL_write_ex":       "ssl_write_dispatch(ctx, conn, base, n)",
+		"uretprobe_SSL_write":          "ssl_write_dispatch(ctx, conn, base, (u64)ret, since)",
+		"uretprobe_SSL_write_ex":       "ssl_write_dispatch(ctx, conn, base, n, since)",
 		"uretprobe_gnutls_record_send": "(u64)ret",
 	}
 	for fn, want := range cases {

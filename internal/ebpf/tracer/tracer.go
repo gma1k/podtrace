@@ -3056,6 +3056,8 @@ func (t *Tracer) publishL7DecoderStats() {
 		metricsexporter.RecordL7DecoderDrops("h2", "sequence_restart", s.SequenceRestarts-last.h2.SequenceRestarts)
 		metricsexporter.RecordL7DecoderDrops("h2", "budget_shed", s.BudgetSheds-last.h2.BudgetSheds)
 		metricsexporter.RecordL7DecoderDrops("h2", "stream_evicted", s.StreamEvictions-last.h2.StreamEvictions)
+		metricsexporter.RecordL7DecoderDrops("h2", "kernel_shed", s.KernelSheds-last.h2.KernelSheds)
+		metricsexporter.RecordL7DecoderDrops("h2", "role_conflict", s.RoleConflicts-last.h2.RoleConflicts)
 		metricsexporter.RecordL7DecoderRetainedBytes("h2", s.RetainedBytes)
 		last.h2 = s
 	}

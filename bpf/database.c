@@ -84,6 +84,8 @@ static inline void handle_pool_release(u32 pid, u32 tid, u64 key) {
 
 SEC("uprobe/sqlite3_prepare_v2")
 int uprobe_sqlite3_prepare_v2(struct pt_regs *ctx) {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);
@@ -94,6 +96,8 @@ int uprobe_sqlite3_prepare_v2(struct pt_regs *ctx) {
 
 SEC("uprobe/sqlite3_prepare")
 int uprobe_sqlite3_prepare(struct pt_regs *ctx) {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);
@@ -104,6 +108,8 @@ int uprobe_sqlite3_prepare(struct pt_regs *ctx) {
 
 SEC("uprobe/sqlite3_prepare16")
 int uprobe_sqlite3_prepare16(struct pt_regs *ctx) {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);
@@ -114,6 +120,8 @@ int uprobe_sqlite3_prepare16(struct pt_regs *ctx) {
 
 SEC("uprobe/sqlite3_prepare16_v2")
 int uprobe_sqlite3_prepare16_v2(struct pt_regs *ctx) {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);
@@ -133,6 +141,8 @@ int uretprobe_sqlite3_finalize(struct pt_regs *ctx) {
 
 SEC("uprobe/PQconnectStart")
 int uprobe_PQconnectStart(struct pt_regs *ctx) {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);
@@ -152,6 +162,8 @@ int uretprobe_PQfinish(struct pt_regs *ctx) {
 
 SEC("uprobe/mysql_real_connect")
 int uprobe_mysql_real_connect(struct pt_regs *ctx) {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_pool_key(pid, tid);

@@ -25,6 +25,9 @@ const (
 	flagContinuation = 0x2
 	flagClose        = 0x4
 	flagMidFrame     = 0x8
+	flagSkipped      = 0x10
+	flagRequestSide  = 0x20
+	flagResponseSide = 0x40
 )
 
 // Direction values mirror H2_DIR_* in bpf/events.h.
@@ -126,6 +129,21 @@ func (r *RawRecord) pendingCost() int {
 func (r *RawRecord) endHeaders() bool { return r.Flags&flagEndHeaders != 0 }
 
 func (r *RawRecord) IsClose() bool { return r.Flags&flagClose != 0 }
+
+func (r *RawRecord) skipped() bool { return r.Flags&flagSkipped != 0 }
+
+// side is the role the kernel pinned for the record's direction from the
+// connection preface: the side that sent the preface carries requests.
+func (r *RawRecord) side() uint8 {
+	switch {
+	case r.Flags&flagRequestSide != 0:
+		return roleRequest
+	case r.Flags&flagResponseSide != 0:
+		return roleResponse
+	default:
+		return roleUnknown
+	}
+}
 
 // ParseRecord decodes one ringbuf sample into a RawRecord.
 func ParseRecord(data []byte) (*RawRecord, bool) {
@@ -306,6 +324,8 @@ type Decoder struct {
 	budgetSheds       uint64
 	ownerChanges      uint64
 	streamEvictions   uint64
+	kernelSheds       uint64
+	roleConflicts     uint64
 }
 
 // New returns a Decoder with default tunables.
@@ -538,6 +558,13 @@ func (d *Decoder) drainLocked(st *dirState) []*events.Event {
 		st.nextSeq++
 		st.stalled = time.Time{}
 
+		if rec.skipped() {
+			d.kernelSheds++
+			st.asm = nil
+			st.dec.resetEpoch()
+			st.discarding = !rec.endHeaders()
+			continue
+		}
 		if !st.discarding && len(st.asm) == 0 && rec.Flags&(flagContinuation|flagMidFrame) != 0 {
 			st.discarding = true
 		}
@@ -621,8 +648,14 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		}
 	}
 
+	if side := rec.side(); side != roleUnknown {
+		st.role = side
+	}
 	switch {
 	case path != "":
+		if !d.roleAllowsLocked(st, rec, roleRequest) {
+			return nil
+		}
 		st.role = roleRequest
 		ev := d.buildRequestLocked(rec, method, path, traceparent, extra)
 		if req := d.streams[streamKey{conn: rec.ConnID, stream: rec.StreamID}]; req != nil && grpc {
@@ -630,6 +663,9 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		}
 		return ev
 	case status != "":
+		if !d.roleAllowsLocked(st, rec, roleResponse) {
+			return nil
+		}
 		st.role = roleResponse
 		if len(status) == 3 && status[0] == '1' {
 			return nil
@@ -649,6 +685,9 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		}
 		return ev
 	case grpcStatus != "":
+		if !d.roleAllowsLocked(st, rec, roleResponse) {
+			return nil
+		}
 		st.role = roleResponse
 		if ev := d.finishHeldGRPCLocked(rec, grpcStatus); ev != nil {
 			return ev
@@ -664,6 +703,40 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 	}
 }
 
+// roleAllowsLocked reports whether a block of role want fits the roles its
+// connection has shown.
+func (d *Decoder) roleAllowsLocked(st *dirState, rec *RawRecord, want uint8) bool {
+	if fitsRole(st.role, d.otherRoleLocked(rec), want) {
+		return true
+	}
+	d.roleConflicts++
+	return false
+}
+
+func (d *Decoder) otherRoleLocked(rec *RawRecord) uint8 {
+	if other := d.dirs[connKey{conn: rec.ConnID, dir: otherDirection(rec.Direction)}]; other != nil {
+		return other.role
+	}
+	return roleUnknown
+}
+
+func fitsRole(own, other, want uint8) bool {
+	if own != roleUnknown && own != want {
+		return false
+	}
+	return other == roleUnknown || other != want
+}
+
+// pairedRequestLocked returns the request a response block answers: the
+// stream's request when it travelled in the opposite direction.
+func (d *Decoder) pairedRequestLocked(rec *RawRecord) *pendingReq {
+	req := d.streams[streamKey{conn: rec.ConnID, stream: rec.StreamID}]
+	if req == nil || req.requestDir != otherDirection(rec.Direction) {
+		return nil
+	}
+	return req
+}
+
 // buildAnonymousRequestLocked handles a partially-decoded block carrying no
 // recognizable pseudo-header: on a late-joined connection this is the
 // steady-state shape of a request whose :path was indexed before capture
@@ -672,8 +745,7 @@ func (d *Decoder) buildAnonymousRequestLocked(st *dirState, rec *RawRecord, meth
 	traceparent string, extra []string) *events.Event {
 	requestDir := st.role == roleRequest
 	if !requestDir && st.role == roleUnknown {
-		other := d.dirs[connKey{conn: rec.ConnID, dir: otherDirection(rec.Direction)}]
-		requestDir = other != nil && other.role == roleResponse
+		requestDir = d.otherRoleLocked(rec) == roleResponse
 	}
 	if !requestDir {
 		return nil
@@ -769,15 +841,14 @@ func (d *Decoder) buildResponseLocked(rec *RawRecord, status, traceparent string
 		ev.Error = safeconv.IntToInt32(code)
 	}
 
-	sk := streamKey{conn: rec.ConnID, stream: rec.StreamID}
-	if req, ok := d.streams[sk]; ok {
+	if req := d.pairedRequestLocked(rec); req != nil {
 		ev.Target = req.method + " " + req.path
 		ev.HTTPMethod = events.NormalizeHTTPMethod(req.method)
 		ev.CorrelationID = req.startTS
 		if rec.Timestamp > req.startTS {
 			ev.LatencyNS = rec.Timestamp - req.startTS
 		}
-		d.deleteStreamLocked(sk)
+		d.deleteStreamLocked(req.key)
 	} else {
 		ev.Target = status
 	}
@@ -797,7 +868,7 @@ func (d *Decoder) isGRPCStreamLocked(rec *RawRecord, responseSaysGRPC bool) bool
 	if responseSaysGRPC {
 		return true
 	}
-	req := d.streams[streamKey{conn: rec.ConnID, stream: rec.StreamID}]
+	req := d.pairedRequestLocked(rec)
 	return req != nil && req.grpc
 }
 
@@ -805,8 +876,8 @@ func (d *Decoder) isGRPCStreamLocked(rec *RawRecord, responseSaysGRPC bool) bool
 // emitting it.
 func (d *Decoder) holdGRPCResponseLocked(rec *RawRecord, status, traceparent string, extra []string) {
 	sk := streamKey{conn: rec.ConnID, stream: rec.StreamID}
-	req, ok := d.streams[sk]
-	if !ok {
+	req := d.pairedRequestLocked(rec)
+	if req == nil {
 		req = &pendingReq{
 			transport:  rec.Transport,
 			requestDir: otherDirection(rec.Direction),
@@ -861,7 +932,7 @@ func (d *Decoder) isHeldTrailersLocked(rec *RawRecord) bool {
 func (d *Decoder) finishHeldGRPCLocked(rec *RawRecord, grpcStatus string) *events.Event {
 	sk := streamKey{conn: rec.ConnID, stream: rec.StreamID}
 	req, ok := d.streams[sk]
-	if !ok || req.held == nil {
+	if !ok || req.held == nil || req.heldDir != rec.Direction {
 		return nil
 	}
 	d.deleteStreamLocked(sk)
@@ -897,15 +968,14 @@ func (d *Decoder) buildGrpcTrailerLocked(rec *RawRecord, grpcStatus string) *eve
 		ev.Error = safeconv.IntToInt32(code)
 	}
 
-	sk := streamKey{conn: rec.ConnID, stream: rec.StreamID}
-	if req, ok := d.streams[sk]; ok {
+	if req := d.pairedRequestLocked(rec); req != nil {
 		ev.Target = req.method + " " + req.path
 		ev.HTTPMethod = events.NormalizeHTTPMethod(req.method)
 		ev.CorrelationID = req.startTS
 		if rec.Timestamp > req.startTS {
 			ev.LatencyNS = rec.Timestamp - req.startTS
 		}
-		d.deleteStreamLocked(sk)
+		d.deleteStreamLocked(req.key)
 	} else {
 		ev.Target = "grpc-status " + grpcStatus
 	}
@@ -1117,6 +1187,8 @@ type Stats struct {
 	BudgetSheds       uint64
 	OwnerChanges      uint64
 	StreamEvictions   uint64
+	KernelSheds       uint64
+	RoleConflicts     uint64
 }
 
 func (d *Decoder) Stats() Stats {
@@ -1136,6 +1208,8 @@ func (d *Decoder) Stats() Stats {
 		BudgetSheds:       d.budgetSheds,
 		OwnerChanges:      d.ownerChanges,
 		StreamEvictions:   d.streamEvictions,
+		KernelSheds:       d.kernelSheds,
+		RoleConflicts:     d.roleConflicts,
 	}
 }
 

@@ -130,22 +130,76 @@ static inline void fill_event_peer_pref(struct event *e, u32 prefer_pair) {
 		event_set_peer(e, p);
 }
 
-static inline void fill_event_peer(struct event *e) {
-	fill_event_peer_pref(e, PAIR_TCP_SENDMSG);
+#define SET_PEER_FROM_SK(dst, skaddr)							\
+	do {										\
+		struct sock *__sk = (struct sock *)(skaddr);				\
+		if (!__sk)								\
+			break;								\
+		u16 __dport = BPF_CORE_READ(__sk, __sk_common.skc_dport);		\
+		u16 __family = BPF_CORE_READ(__sk, __sk_common.skc_family);		\
+		if (!__dport || (__family != AF_INET && __family != AF_INET6))		\
+			break;								\
+		(dst)->peer_family = (u8)__family;					\
+		(dst)->peer_dport = __builtin_bswap16(__dport);				\
+		(dst)->peer_sport = BPF_CORE_READ(__sk, __sk_common.skc_num);		\
+		if (__family == AF_INET) {						\
+			(dst)->peer_daddr = __builtin_bswap32(				\
+				BPF_CORE_READ(__sk, __sk_common.skc_daddr));		\
+			(dst)->peer_saddr = __builtin_bswap32(				\
+				BPF_CORE_READ(__sk, __sk_common.skc_rcv_saddr));	\
+		} else {								\
+			BPF_CORE_READ_INTO(&(dst)->peer_daddr6, __sk,			\
+				__sk_common.skc_v6_daddr.in6_u.u6_addr8);		\
+			BPF_CORE_READ_INTO(&(dst)->peer_saddr6, __sk,			\
+				__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr8);		\
+		}									\
+	} while (0)
+
+static __always_inline void fill_event_peer_sk(struct event *e, u64 sk) {
+	SET_PEER_FROM_SK(e, sk);
 }
 
-static inline void fill_h2_record_peer(struct h2_hdr_record *rec, u32 dir) {
-	u32 prefer = (dir == H2_DIR_EGRESS) ? PAIR_TCP_SENDMSG : PAIR_TCP_RECVMSG;
-	struct tcp_peer *p = lookup_tcp_peer(prefer);
-	if (!p)
+static __always_inline void fill_h2_record_peer_sk(struct h2_hdr_record *rec, u64 sk) {
+	SET_PEER_FROM_SK(rec, sk);
+}
+
+static __always_inline u64 tls_peer_sk(u64 conn, u8 inbound, u64 since_ns) {
+	u32 pair = inbound ? PAIR_TCP_RECVMSG : PAIR_TCP_SENDMSG;
+	struct pair_key k = make_pair_key(pair);
+	struct tcp_peer *p = fresh_tcp_peer(&k, bpf_ktime_get_ns());
+	if (p && p->sk && since_ns && p->stash_ns >= since_ns) {
+		u64 sk = p->sk;
+		if (conn)
+			bpf_map_update_elem(&tls_conn_sk, &conn, &sk, BPF_ANY);
+		return sk;
+	}
+	if (conn) {
+		u64 *bound = bpf_map_lookup_elem(&tls_conn_sk, &conn);
+		if (bound)
+			return *bound;
+	}
+	p = lookup_tcp_peer(pair);
+	return p ? p->sk : 0;
+}
+
+static __always_inline void tls_bind_handshake_sk(u64 conn, u64 since_ns) {
+	if (!conn || !since_ns)
 		return;
-	rec->peer_family = (u8)p->family;
-	rec->peer_sport = p->sport;
-	rec->peer_dport = p->dport;
-	rec->peer_saddr = p->saddr;
-	rec->peer_daddr = p->daddr;
-	__builtin_memcpy(rec->peer_saddr6, p->saddr6, 16);
-	__builtin_memcpy(rec->peer_daddr6, p->daddr6, 16);
+	u64 now = bpf_ktime_get_ns();
+	struct pair_key k = make_pair_key(PAIR_TCP_RECVMSG);
+	struct tcp_peer *p = fresh_tcp_peer(&k, now);
+	u64 sk = 0;
+	u64 at = since_ns;
+	if (p && p->sk && p->stash_ns >= at) {
+		sk = p->sk;
+		at = p->stash_ns;
+	}
+	k.pair = PAIR_TCP_SENDMSG;
+	p = fresh_tcp_peer(&k, now);
+	if (p && p->sk && p->stash_ns >= at)
+		sk = p->sk;
+	if (sk)
+		bpf_map_update_elem(&tls_conn_sk, &conn, &sk, BPF_ANY);
 }
 
 static inline void record_start_time(const struct pair_key *key) {

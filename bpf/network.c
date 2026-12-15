@@ -1642,7 +1642,8 @@ static __always_inline int ssl_handshake_return(struct pt_regs *ctx, u32 pair, l
 		drop_pair_sidemaps(&key);
 		return 0;
 	}
-	u64 latency = calc_latency(*start_ts);
+	u64 began = *start_ts;
+	u64 latency = calc_latency(began);
 	if (ssl_handshake_nested()) {
 		drop_pair_sidemaps(&key);
 		return 0;
@@ -1657,6 +1658,8 @@ static __always_inline int ssl_handshake_return(struct pt_regs *ctx, u32 pair, l
 	}
 	ssl_forget_handshake();
 	drop_pair_sidemaps(&key);
+	if (ret == 1)
+		tls_bind_handshake_sk(process_scoped_id(ssl), began);
 	if (ssl_hs_decide(ssl, &latency))
 		ssl_emit_handshake(ctx, latency, openssl_handshake_error(ret));
 	return 0;
@@ -1730,19 +1733,30 @@ int uretprobe_SSL_get_error(struct pt_regs *ctx) {
 
 static __always_inline void h2_forget_conn(u64 conn);
 
-static __always_inline void ssl_forget_l7(u64 ssl)
+static __always_inline void l7_forget_conn_id(u64 conn)
 {
-	if (!ssl || !cgroup_allows(bpf_get_current_cgroup_id()))
-		return;
-	u64 conn = process_scoped_id(ssl);
 	bpf_map_delete_elem(&http_reqs, &conn);
+	bpf_map_delete_elem(&http_pipelines, &conn);
 	if (bpf_map_lookup_elem(&h2_conns, &conn))
 		h2_forget_conn(conn);
 }
 
+static __always_inline void tls_forget_conn(u64 conn)
+{
+	if (!conn || !cgroup_allows(bpf_get_current_cgroup_id()))
+		return;
+	l7_forget_conn_id(conn);
+	bpf_map_delete_elem(&tls_conn_sk, &conn);
+}
+
+static __always_inline void tls_forget_l7(u64 tls)
+{
+	tls_forget_conn(process_scoped_id(tls));
+}
+
 SEC("uprobe/SSL_free")
 int uprobe_SSL_free(struct pt_regs *ctx) {
-	ssl_forget_l7((u64)PT_REGS_PARM1(ctx));
+	tls_forget_l7((u64)PT_REGS_PARM1(ctx));
 	struct ssl_hs_key key = ssl_hs_key_of((u64)PT_REGS_PARM1(ctx));
 	struct ssl_hs_state *st = bpf_map_lookup_elem(&ssl_hs_states, &key);
 	if (!st)
@@ -1764,6 +1778,9 @@ int uprobe_gnutls_handshake(struct pt_regs *ctx) {
 	struct pair_key key = make_pair_key(PAIR_GNUTLS_HANDSHAKE);
 	u64 ts = bpf_ktime_get_ns();
 	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
+	u64 id = bpf_get_current_pid_tgid();
+	u64 session = (u64)PT_REGS_PARM1(ctx);
+	bpf_map_update_elem(&gnutls_hs_session, &id, &session, BPF_ANY);
 	return 0;
 }
 
@@ -1778,10 +1795,17 @@ int uretprobe_gnutls_handshake(struct pt_regs *ctx) {
 		return 0;
 	}
 	long ret = PT_REGS_RC_INT(ctx);
+	u64 id = bpf_get_current_pid_tgid();
+	u64 *session = bpf_map_lookup_elem(&gnutls_hs_session, &id);
+	u64 began = *start_ts;
+	u64 conn = session ? process_scoped_id(*session) : 0;
+	bpf_map_delete_elem(&gnutls_hs_session, &id);
 	if (gnutls_handshake_step(ret)) {
 		drop_pair_sidemaps(&key);
 		return 0;
 	}
+	if (ret == 0)
+		tls_bind_handshake_sk(conn, began);
 	struct event *e = get_event_buf();
 	if (!e) {
 		drop_pair_sidemaps(&key);

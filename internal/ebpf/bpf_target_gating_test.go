@@ -27,6 +27,20 @@ func TestNodeWideEntryProbesGateOnTargetCgroup(t *testing.T) {
 		{"network.c", "uprobe_gnutls_handshake"},
 		{"network.c", "uprobe_mbedtls_ssl_handshake"},
 		{"sqlite_lock.c", "uprobe_sqlite_lock_enter"},
+		{"database.c", "uprobe_sqlite3_prepare_v2"},
+		{"database.c", "uprobe_sqlite3_prepare"},
+		{"database.c", "uprobe_sqlite3_prepare16"},
+		{"database.c", "uprobe_sqlite3_prepare16_v2"},
+		{"database.c", "uprobe_PQconnectStart"},
+		{"database.c", "uprobe_mysql_real_connect"},
+		{"redis.c", "uprobe_redisCommand"},
+		{"redis.c", "uprobe_redisCommandArgv"},
+		{"memcached.c", "uprobe_memcached_get"},
+		{"memcached.c", "uprobe_memcached_set"},
+		{"memcached.c", "uprobe_memcached_delete"},
+		{"kafka.c", "uprobe_rd_kafka_topic_new"},
+		{"kafka.c", "uprobe_rd_kafka_produce"},
+		{"kafka.c", "uprobe_rd_kafka_consumer_poll"},
 	}
 	for _, tc := range cases {
 		body := functionBody(t, bpfSource(t, tc.file), tc.function)

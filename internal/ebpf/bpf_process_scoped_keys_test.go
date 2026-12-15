@@ -58,9 +58,9 @@ func TestH3StashKeySeparatesClientAndServer(t *testing.T) {
 }
 
 func TestRustlsConnKeyIsTheProcessScopedSocket(t *testing.T) {
-	body := functionBody(t, bpfSource(t, "rustls.c"), "rustls_conn_key")
-	if !strings.Contains(body, "process_scoped_id(p->sk)") {
-		t.Fatal("rustls_conn_key must name the kernel socket the bytes moved on, scoped to the process " +
+	body := functionBody(t, bpfSource(t, "rustls.c"), "rustls_dispatch")
+	if !strings.Contains(body, "u64 conn = process_scoped_id(sk);") {
+		t.Fatal("rustls state must be keyed by the kernel socket the bytes moved on, scoped to the process " +
 			"so it never collides with the plaintext path's raw socket keys")
 	}
 }

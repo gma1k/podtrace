@@ -114,18 +114,23 @@ func TestH2WalkerDesyncsWhenTheStepBudgetRunsOut(t *testing.T) {
 		t.Fatal("h2_walk_frames no longer walks frames with bpf_loop")
 	}
 	after := body[loop:]
-	if !strings.Contains(after, "if (fs && fs->walk_off != c.avail)") || !strings.Contains(after, "h2_mark_desync(fs, conn, dir)") {
+	finish := functionBody(t, bpfSource(t, "h2.c"), "h2_walk_finish")
+	if !strings.Contains(after, "h2_walk_finish(conn, dir, c.avail);") ||
+		!strings.Contains(finish, "if (fs && fs->walk_off != avail)") || !strings.Contains(finish, "h2_mark_desync(fs, conn, dir)") {
 		t.Fatal("a walk that stopped short of, or was signalled past, the buffer end must desync the direction; " +
 			"otherwise the next buffer is parsed from a non-boundary offset")
+	}
+	if !strings.Contains(bpfSource(t, "h2.c"), "static __noinline void h2_walk_finish(") {
+		t.Fatal("the post-walk check must stay out of h2_walk_frames' frame, which sits on the deepest pre-6.13 stack path")
 	}
 }
 
 func TestH2FrameWalkIsVerifiedOncePerProgram(t *testing.T) {
 	text := bpfSource(t, "h2.c")
-	if !strings.Contains(text, "__noinline int h2_walk_frames(u64 base_addr, u64 avail, u64 conn, u32 dir, u32 transport)") {
+	if !strings.Contains(text, "__noinline int h2_walk_frames(u64 base_addr, u64 avail, u64 conn, u32 dirtx, u64 peer_sk)") {
 		t.Fatal("the frame walk must be a global function; inlined once per iovec segment it exceeds the verifier's instruction limit")
 	}
-	if !strings.Contains(functionBody(t, text, "h2_emit_frames"), "h2_walk_frames((u64)base, avail, conn, dir, transport);") {
+	if !strings.Contains(functionBody(t, text, "h2_emit_frames"), "h2_walk_frames((u64)base, avail, conn, (dir & 0xff) | ((u32)transport << 8), peer_sk);") {
 		t.Fatal("h2_emit_frames must delegate to the global frame walk")
 	}
 }
@@ -146,7 +151,7 @@ func TestH2PartialFrameHeaderIsCopiedWithOneBoundedRead(t *testing.T) {
 
 func TestH2DesyncedDirectionResumesOnlyAtAFrameBoundary(t *testing.T) {
 	text := bpfSource(t, "h2.c")
-	if !strings.Contains(functionBody(t, text, "h2_walk_frames"), "if (h2_walk_prepare(base, avail, conn, dir) < 0)") {
+	if !strings.Contains(functionBody(t, text, "h2_walk_frames"), "if (h2_walk_prepare(base, avail, conn, dir, peer_sk) < 0)") {
 		t.Fatal("h2_walk_frames must stop when the per-direction setup rejects the buffer")
 	}
 	body := functionBody(t, text, "h2_walk_prepare")
@@ -191,13 +196,22 @@ func TestH2FrameHeaderSplitAcrossThreeBuffersIsKept(t *testing.T) {
 
 func TestTLSCloseForgetsHTTP2State(t *testing.T) {
 	text := bpfSource(t, "network.c")
-	if !strings.Contains(functionBody(t, text, "uprobe_SSL_free"), "ssl_forget_l7(") {
+	if !strings.Contains(functionBody(t, text, "uprobe_SSL_free"), "tls_forget_l7(") {
 		t.Fatal("SSL_free must drop the session's HTTP state; TLS connections never reach tcp_close's h2 cleanup")
 	}
-	forget := functionBody(t, text, "ssl_forget_l7")
-	for _, want := range []string{"process_scoped_id(ssl)", "bpf_map_delete_elem(&http_reqs, &conn)", "h2_forget_conn(conn)"} {
+	if !strings.Contains(functionBody(t, text, "tls_forget_l7"), "tls_forget_conn(process_scoped_id(tls));") {
+		t.Error("tls_forget_l7 must forget the process-scoped id every TLS path keys its state by")
+	}
+	forget := functionBody(t, text, "tls_forget_conn")
+	for _, want := range []string{"cgroup_allows(bpf_get_current_cgroup_id())", "l7_forget_conn_id(conn)", "bpf_map_delete_elem(&tls_conn_sk, &conn)"} {
 		if !strings.Contains(forget, want) {
-			t.Errorf("ssl_forget_l7 lacks %q", want)
+			t.Errorf("tls_forget_conn lacks %q", want)
+		}
+	}
+	ids := functionBody(t, text, "l7_forget_conn_id")
+	for _, want := range []string{"bpf_map_delete_elem(&http_reqs, &conn)", "bpf_map_delete_elem(&http_pipelines, &conn)", "h2_forget_conn(conn)"} {
+		if !strings.Contains(ids, want) {
+			t.Errorf("l7_forget_conn_id lacks %q", want)
 		}
 	}
 }

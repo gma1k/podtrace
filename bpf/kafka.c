@@ -8,6 +8,8 @@
 SEC("uprobe/rd_kafka_topic_new")
 int uprobe_rd_kafka_topic_new(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	struct pair_key key = make_pair_key(PAIR_KAFKA_TOPIC_NEW);
 
 	const char *topic = (const char *)PT_REGS_PARM2(ctx);
@@ -68,6 +70,8 @@ int uprobe_rd_kafka_topic_destroy(struct pt_regs *ctx)
 SEC("uprobe/rd_kafka_produce")
 int uprobe_rd_kafka_produce(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	struct pair_key key = make_pair_key(PAIR_KAFKA_PRODUCE);
 	u64 ts  = bpf_ktime_get_ns();
 
@@ -140,6 +144,8 @@ int uretprobe_rd_kafka_produce(struct pt_regs *ctx)
 SEC("uprobe/rd_kafka_consumer_poll")
 int uprobe_rd_kafka_consumer_poll(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	struct pair_key key = make_pair_key(PAIR_KAFKA_POLL);
 	u64 ts  = bpf_ktime_get_ns();
 	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);

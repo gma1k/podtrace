@@ -134,7 +134,7 @@ func TestDeferredRustlsWritesOnlyAttachToATLSRecordSend(t *testing.T) {
 	}
 	body := functionBody(t, text, "kprobe_rustls_tcp_sendmsg")
 	gate := strings.Index(body, "rustls_send_is_tls_record((struct msghdr *)PT_REGS_PARM2(ctx))")
-	dispatch := strings.Index(body, "rustls_dispatch_write(ctx, key, process_scoped_id(sk));")
+	dispatch := strings.Index(body, "rustls_dispatch_write(ctx, key, sk);")
 	if gate < 0 || dispatch < 0 || gate > dispatch {
 		t.Fatal("a pending rustls write must not attach to a plaintext send on another socket")
 	}

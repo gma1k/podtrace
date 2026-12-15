@@ -864,6 +864,7 @@ struct ssl_read_state {
 	u64 buf;
 	u64 conn;
 	u64 out_len;
+	u64 entry_ns;
 };
 struct tcp_recv_state {
 	u64 buf;
@@ -919,6 +920,34 @@ struct {
 	__type(key, u64);
 	__type(value, struct rustls_write_state);
 } rustls_write_args SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, u64);
+	__type(value, u64);
+} tls_conn_sk SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, u64);
+	__type(value, u64);
+} rustls_plain_conn SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u64);
+	__type(value, u64);
+} rustls_last_read SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, u64);
+} gnutls_hs_session SEC(".maps");
 
 struct h2_recv_info {
 	u64 base;
@@ -1008,6 +1037,7 @@ struct {
 struct go_tls_read_state {
 	u64 buf;
 	u64 conn;
+	u64 entry_ns;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -1280,6 +1310,11 @@ struct h2_frame_state {
 	u8  sliced;
 	u8  desync;
 	u32 walk_off;
+	u32 block_bytes;
+	u8  skip_block;
+	u8  role;
+	u8  _pad2[2];
+	u64 peer_sk;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -1287,6 +1322,21 @@ struct {
 	__type(key, struct h2_seq_key);
 	__type(value, struct h2_frame_state);
 } h2_frame_state SEC(".maps");
+
+#define H2_HDR_RING_PRESSURE_BYTES (1024 * 1024)
+#define H2_HDR_CGROUP_FAIR_BYTES   (1024 * 1024)
+#define H2_HDR_CGROUP_WINDOW_NS    1000000000ULL
+
+struct h2_hdr_budget {
+	u64 window_start;
+	u64 bytes;
+};
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, struct h2_hdr_budget);
+} h2_hdr_budgets SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);

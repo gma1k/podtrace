@@ -178,4 +178,41 @@ static __always_inline int h2_payload_consumed_with_header(unsigned char type, u
 	return type != HTTP2_HEADERS && type != HTTP2_CONTINUATION && flen <= left;
 }
 
+#define H2_HDR_BLOCK_MAX (64 * 1024)
+
+#define H2_CONN_SEEN        1
+#define H2_CONN_PEER_CLIENT 2
+#define H2_CONN_SELF_CLIENT 3
+
+#define H2_SIDE_UNKNOWN  0
+#define H2_SIDE_REQUEST  1
+#define H2_SIDE_RESPONSE 2
+
+static __always_inline int h2_adopt_allowed(int prefaced, int egress, int looks_h2, int http1_seen)
+{
+	if (prefaced)
+		return 1;
+	return egress && looks_h2 && !http1_seen;
+}
+
+static __always_inline int h2_conn_side(unsigned char conn_state, int egress)
+{
+	if (conn_state == H2_CONN_PEER_CLIENT)
+		return egress ? H2_SIDE_RESPONSE : H2_SIDE_REQUEST;
+	if (conn_state == H2_CONN_SELF_CLIENT)
+		return egress ? H2_SIDE_REQUEST : H2_SIDE_RESPONSE;
+	return H2_SIDE_UNKNOWN;
+}
+
+static __always_inline int h2_block_fits(unsigned int block_bytes, unsigned int frag)
+{
+	return block_bytes + frag <= H2_HDR_BLOCK_MAX;
+}
+
+static __always_inline int h2_cgroup_admits(unsigned long long used, unsigned long long fair,
+					    unsigned long long ring_used, unsigned long long pressure)
+{
+	return used <= fair || ring_used < pressure;
+}
+
 #endif

@@ -52,6 +52,18 @@ int main(int argc, char **argv)
 		case 'q':
 			r = go_pool_would_queue((long long)num(f[1]), (long long)num(f[2]), (long long)num(f[3]));
 			break;
+		case 'a':
+			r = h2_adopt_allowed(num(f[1]), num(f[2]), num(f[3]), num(f[4]));
+			break;
+		case 'd':
+			r = h2_conn_side(num(f[1]), num(f[2])) == (int)num(f[3]);
+			break;
+		case 'b':
+			r = h2_block_fits(num(f[1]), num(f[2]));
+			break;
+		case 'c':
+			r = h2_cgroup_admits(num(f[1]), num(f[2]), num(f[3]), num(f[4]));
+			break;
 		}
 		putchar(r ? '1' : '0');
 	}
@@ -185,8 +197,8 @@ func TestH2CheapFramesShareTheirHeaderStep(t *testing.T) {
 	if !strings.Contains(functionBody(t, text, "h2_frames_cb"), "if (h2_payload_consumed_with_header(type, flen, c->avail - off)) {") {
 		t.Fatal("a non-header frame whose payload is in the buffer must be consumed in its header step")
 	}
-	if !strings.Contains(text, "#define H2_MAX_FRAME_STEPS 2048") {
-		t.Fatal("the walk budget must cover a full 16 KiB TLS record of minimum-size frames")
+	if !strings.Contains(text, "#define H2_MAX_FRAME_STEPS 8192") {
+		t.Fatal("the walk budget must cover a full 64 KiB read of minimum-size frames")
 	}
 }
 
