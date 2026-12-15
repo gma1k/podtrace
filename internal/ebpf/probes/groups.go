@@ -106,11 +106,13 @@ var probeGroupMap = map[string]ProbeGroup{
 	"uretprobe_gnutls_record_send": GroupTLS,
 	"uprobe_gnutls_record_recv":    GroupTLS,
 	"uretprobe_gnutls_record_recv": GroupTLS,
+	"uprobe_gnutls_deinit":         GroupTLS,
 
 	// Go crypto/tls (statically-linked Go HTTPS)
 	"uprobe_go_tls_write":         GroupTLS,
 	"uprobe_go_tls_read":          GroupTLS,
 	"uprobe_go_tls_read_ret":      GroupTLS,
+	"uprobe_go_tls_close":         GroupTLS,
 	"uprobe_go_tls_handshake":     GroupTLS,
 	"uprobe_go_tls_handshake_ret": GroupTLS,
 

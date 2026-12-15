@@ -75,6 +75,23 @@ func TestPollPublishesH2StreamEvictions(t *testing.T) {
 	}
 }
 
+func TestPollPublishesH2KernelShedsAndRoleConflicts(t *testing.T) {
+	dec := h2decode.New()
+	tr := &Tracer{h2Decoder: dec}
+	shedBefore := l7DropsCounter(t, "h2", "kernel_shed")
+	conflictBefore := l7DropsCounter(t, "h2", "role_conflict")
+	dec.Ingest(&h2decode.RawRecord{ConnID: 21, Seq: 0, StreamID: 1, Flags: 0x10 | 0x1})
+	dec.Ingest(&h2decode.RawRecord{ConnID: 22, Seq: 0, StreamID: 1, Direction: h2decode.DirIngress, Flags: 0x1, Frag: []byte{0x82, 0x84}})
+	dec.Ingest(&h2decode.RawRecord{ConnID: 22, Seq: 1, StreamID: 1, Direction: h2decode.DirIngress, Flags: 0x1, Frag: []byte{0x88}})
+	tr.pollBPFMapUtilization()
+	if got := l7DropsCounter(t, "h2", "kernel_shed") - shedBefore; got != 1 {
+		t.Fatalf("h2 kernel_shed delta = %v, want 1", got)
+	}
+	if got := l7DropsCounter(t, "h2", "role_conflict") - conflictBefore; got != 1 {
+		t.Fatalf("h2 role_conflict delta = %v, want 1", got)
+	}
+}
+
 func TestPollWithoutDecodersPublishesNothing(t *testing.T) {
 	tr := &Tracer{}
 	tr.pollBPFMapUtilization()

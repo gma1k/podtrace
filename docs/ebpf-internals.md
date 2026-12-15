@@ -518,6 +518,31 @@ The framing rules live in `bpf/http1_framing.h`, which compiles natively as
 well, and `internal/ebpf/bpf_http1_framing_test.go` runs them against
 pipelined, malformed and forged messages.
 
+## L7 peer attribution
+
+Every HTTP/1, HTTP/2 and gRPC event names the peer of the socket it travelled
+on, so event-loop servers and Go programs, where one thread serves many
+connections, report each request against its own client.
+
+- On plaintext TCP the probe already holds the socket, and the peer is read
+  from its tuple (`skc_daddr`/`skc_dport`, or the IPv6 pair).
+- A TLS connection is bound to its socket in `tls_conn_sk` when its
+  handshake completes: Go `crypto/tls`, OpenSSL and GnuTLS handshakes bind
+  the connection to the socket they sent or received on inside the call. A
+  TLS read or write that reaches the socket inside its own call refreshes
+  the binding, and one served from buffered records, or a Go write that runs
+  before its send, uses the bound socket. Closing the connection
+  (`SSL_free`, `crypto/tls.(*Conn).Close`, `gnutls_deinit`) drops the
+  binding together with the connection's HTTP/1 and HTTP/2 state, so a TLS
+  object reused at the same address starts clean.
+- rustls connections are keyed by the socket that fed their plaintext
+  buffer, so requests and responses pair per connection on tokio servers.
+- HTTP/2 is recognised from the connection preface, or from an outbound
+  frame on a connection that has carried no HTTP/1. The side that sent the
+  preface is the client: its header blocks carry requests and the other
+  side's carry responses, and a response pairs only with a request that
+  travelled the opposite way.
+
 ## Kernel-side metric aggregation
 
 `bpf/agg.h` folds metric observations into a BPF map instead of shipping one

@@ -94,7 +94,7 @@ static __always_inline void h3_capture_tp(u64 goroutine, u64 name_ptr, u64 name_
 static const struct h3_pending_hdrs h3_pending_hdrs_zero = {};
 
 static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name_len,
-					   u64 val_ptr, u64 val_len)
+					   u64 val_ptr, u64 val_len, u8 keep_existing)
 {
 	if (!name_ptr || !val_ptr || val_len == 0)
 		return;
@@ -125,6 +125,8 @@ static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name
 			if (!p)
 				return;
 		}
+		if (keep_existing && p->vlen[slot])
+			return;
 		u32 vn = h3_userlen(val_len, H3_HDR_VAL_MAX);
 		if (vn && bpf_probe_read_user(p->val[slot], vn, (void *)val_ptr) == 0)
 			p->vlen[slot] = (u8)vn;
@@ -133,10 +135,11 @@ static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name
 }
 
 static __always_inline void h3_capture_field(u64 goroutine, u64 name_ptr, u64 name_len,
-					     u64 val_ptr, u64 val_len)
+					     u64 val_ptr, u64 val_len, u8 response)
 {
-	h3_capture_tp(goroutine, name_ptr, name_len, val_ptr, val_len);
-	h3_capture_hdr(goroutine, name_ptr, name_len, val_ptr, val_len);
+	if (!response)
+		h3_capture_tp(goroutine, name_ptr, name_len, val_ptr, val_len);
+	h3_capture_hdr(goroutine, name_ptr, name_len, val_ptr, val_len, response);
 }
 
 struct h3_peer {
@@ -381,7 +384,7 @@ int uprobe_h3_qpack_write_field(struct pt_regs *ctx)
 	u64 key = h3_client_inflight_key(process_scoped_id(GO_GOROUTINE(ctx)));
 	if (!key)
 		return 0;
-	h3_capture_field(key, GO_REG1(ctx), GO_REG2(ctx), GO_REG3(ctx), GO_REG4(ctx));
+	h3_capture_field(key, GO_REG1(ctx), GO_REG2(ctx), GO_REG3(ctx), GO_REG4(ctx), 0);
 	return 0;
 }
 
@@ -399,6 +402,7 @@ int uprobe_h3_parse_headers(struct pt_regs *ctx)
 struct h3_tp_iter_ctx {
 	u64 data;
 	u32 count;
+	u8  response;
 	u64 goroutine;
 };
 
@@ -411,7 +415,7 @@ static long h3_tp_field_cb(u32 idx, void *vctx)
 	void *addr = (void *)(c->data + (u64)idx * sizeof(struct go_header_field));
 	if (bpf_probe_read_user(&f, sizeof(f), addr) != 0)
 		return 1;
-	h3_capture_field(c->goroutine, f.name.ptr, f.name.len, f.value.ptr, f.value.len);
+	h3_capture_field(c->goroutine, f.name.ptr, f.name.len, f.value.ptr, f.value.len, c->response);
 	return 0;
 }
 
@@ -438,6 +442,7 @@ int uprobe_h3_parse_headers_ret(struct pt_regs *ctx)
 	struct h3_tp_iter_ctx c = {
 		.data = slice.ptr,
 		.count = count,
+		.response = key != 0,
 		.goroutine = key ? key : h3_stash_key(g, 0),
 	};
 	bpf_loop(count, h3_tp_field_cb, &c, 0);

@@ -49,14 +49,15 @@ int uprobe_go_tls_write(struct pt_regs *ctx)
 	if (bpf_probe_read_user(peek, plen, base) != 0)
 		return 0;
 
+	u64 peer = tls_peer_sk(conn, 0, 0);
 	if (http_method_len(peek) > 0) {
-		http_emit_request(ctx, base, avail, HTTP_TRANSPORT_TLS, conn);
+		http_emit_request(ctx, base, avail, HTTP_TRANSPORT_TLS, conn, peer);
 	} else if (go_tls_is_http1_response(peek)) {
-		http_emit_response(ctx, base, avail, HTTP_TRANSPORT_TLS, conn);
+		http_emit_response(ctx, base, avail, HTTP_TRANSPORT_TLS, conn, peer);
 	} else {
 		http_peer_spoke(conn, 0);
 		h2_emit_frames(base, avail, conn, H2_DIR_EGRESS,
-			       HTTP_TRANSPORT_H2_TLS);
+			       HTTP_TRANSPORT_H2_TLS, peer);
 	}
 	return 0;
 }
@@ -75,6 +76,7 @@ int uprobe_go_tls_read(struct pt_regs *ctx)
 	struct go_tls_read_state st = {
 		.buf = (u64)buf,
 		.conn = process_scoped_id(GO_ARG_RECV(ctx)),
+		.entry_ns = bpf_ktime_get_ns(),
 	};
 	bpf_map_update_elem(&go_tls_read_args, &key, &st, BPF_ANY);
 	return 0;
@@ -89,6 +91,7 @@ int uprobe_go_tls_read_ret(struct pt_regs *ctx)
 		return 0;
 	void *buf = (void *)st->buf;
 	u64 conn = st->conn;
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&go_tls_read_args, &key);
 
 	s64 n = (s64)PT_REGS_RC(ctx);
@@ -100,14 +103,22 @@ int uprobe_go_tls_read_ret(struct pt_regs *ctx)
 	if (bpf_probe_read_user(peek, plen, buf) != 0)
 		return 0;
 
+	u64 peer = tls_peer_sk(conn, 1, since);
 	if (go_tls_is_http1_response(peek))
-		http_emit_response(ctx, buf, (u64)n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
+		http_emit_response(ctx, buf, (u64)n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn, peer);
 	else if (http_method_len(peek) > 0)
-		http_emit_request(ctx, buf, (u64)n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
+		http_emit_request(ctx, buf, (u64)n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn, peer);
 	else {
 		http_peer_spoke(conn, 1);
-		h2_emit_frames(buf, (u64)n, conn, H2_DIR_INGRESS, HTTP_TRANSPORT_H2_TLS);
+		h2_emit_frames(buf, (u64)n, conn, H2_DIR_INGRESS, HTTP_TRANSPORT_H2_TLS, peer);
 	}
+	return 0;
+}
+
+SEC("uprobe/go_tls_close")
+int uprobe_go_tls_close(struct pt_regs *ctx)
+{
+	tls_forget_conn(process_scoped_id(GO_ARG_RECV(ctx)));
 	return 0;
 }
 
@@ -121,5 +132,8 @@ int uprobe_go_tls_read(struct pt_regs *ctx) { return 0; }
 
 SEC("uprobe/go_tls_read_ret")
 int uprobe_go_tls_read_ret(struct pt_regs *ctx) { return 0; }
+
+SEC("uprobe/go_tls_close")
+int uprobe_go_tls_close(struct pt_regs *ctx) { return 0; }
 
 #endif

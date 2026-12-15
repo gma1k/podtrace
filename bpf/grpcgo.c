@@ -207,7 +207,7 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 			bpf_probe_read_kernel_str(e->target, sizeof(e->target), s->path);
 			if (!scratch_held(SCRATCH_OWNER_GRPC_GO))
 				return;
-			fill_event_peer(e);
+			fill_event_peer_pref(e, inbound ? PAIR_TCP_RECVMSG : PAIR_TCP_SENDMSG);
 			capture_user_stack(ctx, pid, tid, e);
 			emit_event(e);
 		}
@@ -234,7 +234,7 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 					bpf_map_delete_elem(&grpc_go_pairs, &pk);
 				}
 			}
-			fill_event_peer(e);
+			fill_event_peer_pref(e, inbound ? PAIR_TCP_RECVMSG : PAIR_TCP_SENDMSG);
 			capture_user_stack(ctx, pid, tid, e);
 			emit_event(e);
 		}

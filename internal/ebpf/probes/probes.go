@@ -1892,6 +1892,7 @@ func AttachTLSProbesWithPID(coll *ebpf.Collection, containerID string, pid uint3
 		"SSL_read_ex":           {"uprobe_SSL_read_ex", "uretprobe_SSL_read_ex"},
 		"gnutls_record_send":    {"uprobe_gnutls_record_send", "uretprobe_gnutls_record_send"},
 		"gnutls_record_recv":    {"uprobe_gnutls_record_recv", "uretprobe_gnutls_record_recv"},
+		"gnutls_deinit":         {"uprobe_gnutls_deinit", ""},
 	}
 
 	logger.Debug("TLS probe attach: candidate libraries",
@@ -2035,7 +2036,31 @@ func AttachGoTLSProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 	logger.Debug("Go TLS uprobe attached", zap.Uint32("pid", pid))
 
 	links = append(links, attachGoTLSReadProbes(coll, exe, parsed, pid)...)
+	links = append(links, attachGoTLSCloseProbe(coll, exe, parsed, pid)...)
 	return links
+}
+
+// attachGoTLSCloseProbe attaches an entry uprobe on crypto/tls.(*Conn).Close
+// so the HTTP/1 and h2 state kept under a *tls.Conn is forgotten when the
+// connection ends, before the allocator hands the address to a new one.
+func attachGoTLSCloseProbe(coll *ebpf.Collection, exe uprobeTarget, exePath string, pid uint32) []link.Link {
+	prog := coll.Programs["uprobe_go_tls_close"]
+	if prog == nil {
+		return nil
+	}
+	const sym = "crypto/tls.(*Conn).Close"
+	l, err := exe.Uprobe(sym, prog, nil)
+	if err != nil {
+		if off, ok := goSymbolFileOffset(exePath, sym); ok {
+			l, err = exe.Uprobe("", prog, &link.UprobeOptions{Address: off})
+		}
+	}
+	if err != nil {
+		logger.Debug("Go TLS Close uprobe not attached",
+			zap.String("symbol", sym), zap.Uint32("pid", pid), zap.Error(err))
+		return nil
+	}
+	return []link.Link{l}
 }
 
 // goHandshakeFuncs are the crypto/tls functions that run a handshake that

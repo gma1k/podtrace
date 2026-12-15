@@ -89,6 +89,8 @@ static __always_inline int mc_emit(struct pt_regs *ctx)
 SEC("uprobe/memcached_get")
 int uprobe_memcached_get(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	if (!PT_REGS_PARM2(ctx))
 		return 0;
 	mc_store_op(MEMCACHED_OP_GET, (u64)PT_REGS_PARM6(ctx), (u64)PT_REGS_PARM4(ctx), 0);
@@ -104,6 +106,8 @@ int uretprobe_memcached_get(struct pt_regs *ctx)
 SEC("uprobe/memcached_set")
 int uprobe_memcached_set(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	if (!PT_REGS_PARM2(ctx))
 		return 0;
 	mc_store_op(MEMCACHED_OP_SET, 0, 0, (u64)PT_REGS_PARM5(ctx));
@@ -119,6 +123,8 @@ int uretprobe_memcached_set(struct pt_regs *ctx)
 SEC("uprobe/memcached_delete")
 int uprobe_memcached_delete(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	if (!PT_REGS_PARM2(ctx))
 		return 0;
 	mc_store_op(MEMCACHED_OP_DELETE, 0, 0, 0);

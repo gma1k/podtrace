@@ -168,35 +168,59 @@ type pairedResponse struct {
 	count  int
 }
 
-func (c *pipelineCapture) responses(t *testing.T, stamp string) (map[string]*pairedResponse, []string) {
+func (c *pipelineCapture) responses(t *testing.T, stamp string, want []string) (map[string]*pairedResponse, []string) {
 	t.Helper()
-	time.Sleep(time.Second)
 	got := map[string]*pairedResponse{}
 	var targets []string
+	record := func(ev *events.Event) {
+		if !strings.Contains(ev.Target, stamp) {
+			return
+		}
+		targets = append(targets, ev.Target)
+		if ev.Type != events.EventHTTPResp {
+			return
+		}
+		path := ev.Target[strings.Index(ev.Target, "/"):]
+		r, ok := got[path]
+		if !ok {
+			r = &pairedResponse{status: ev.Details}
+			got[path] = r
+		}
+		if r.status != ev.Details {
+			t.Errorf("%s answered with %s on one side and %s on the other", path, r.status, ev.Details)
+		}
+		r.count++
+	}
+	settle := time.After(time.Second)
+	deadline := time.After(10 * time.Second)
+	settled := false
+	for !settled || !bothSidesArrived(got, want) {
+		select {
+		case ev := <-c.ch:
+			record(ev)
+		case <-settle:
+			settled = true
+		case <-deadline:
+			return got, targets
+		}
+	}
 	for {
 		select {
 		case ev := <-c.ch:
-			if !strings.Contains(ev.Target, stamp) {
-				continue
-			}
-			targets = append(targets, ev.Target)
-			if ev.Type != events.EventHTTPResp {
-				continue
-			}
-			path := ev.Target[strings.Index(ev.Target, "/"):]
-			r, ok := got[path]
-			if !ok {
-				r = &pairedResponse{status: ev.Details}
-				got[path] = r
-			}
-			if r.status != ev.Details {
-				t.Errorf("%s answered with %s on one side and %s on the other", path, r.status, ev.Details)
-			}
-			r.count++
+			record(ev)
 		default:
 			return got, targets
 		}
 	}
+}
+
+func bothSidesArrived(got map[string]*pairedResponse, want []string) bool {
+	for _, p := range want {
+		if r, ok := got[p]; !ok || r.count < 2 {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *pipelineCapture) dropsOf(reason string) int {
@@ -262,7 +286,7 @@ func TestKernelPipelinedRequestsPairWithTheirOwnResponses(t *testing.T) {
 			requests: requests, responses: responses,
 			clientWrites: tc.writes(len(requests)), serverBatch: tc.batch,
 		})
-		got, _ := c.responses(t, stamp)
+		got, _ := c.responses(t, stamp, paths)
 		t.Run(tc.name, func(t *testing.T) { assertPairedInOrder(t, got, paths, statuses) })
 	}
 }
@@ -284,7 +308,7 @@ func TestKernelAPipelinedHEADResponseHasNoBody(t *testing.T) {
 	runPipelinedExchange(t, pipelinedExchange{
 		requests: requests, responses: responses, clientWrites: oneWrite(3), serverBatch: true,
 	})
-	got, _ := c.responses(t, stamp)
+	got, _ := c.responses(t, stamp, paths)
 	assertPairedInOrder(t, got, paths, []int{200, 201, 202})
 }
 
@@ -304,7 +328,7 @@ func TestKernelPipelinedBodiesCannotForgeMessages(t *testing.T) {
 	runPipelinedExchange(t, pipelinedExchange{
 		requests: requests, responses: responses, clientWrites: oneWrite(2), serverBatch: true,
 	})
-	got, targets := c.responses(t, stamp)
+	got, targets := c.responses(t, stamp, paths)
 	for _, target := range targets {
 		if strings.Contains(target, evil) {
 			t.Errorf("a request body was reported as request %q", target)
@@ -327,7 +351,7 @@ func TestKernelMessagesPastTheFramingCapAreCounted(t *testing.T) {
 	runPipelinedExchange(t, pipelinedExchange{
 		requests: requests, responses: responses, clientWrites: oneWrite(6), serverBatch: true,
 	})
-	got, _ := c.responses(t, stamp)
+	got, _ := c.responses(t, stamp, paths[:4])
 	assertPairedInOrder(t, got, paths[:4], statuses[:4])
 	for _, p := range paths[4:] {
 		if r, ok := got[p]; ok {
@@ -353,7 +377,7 @@ func TestKernelAFullPipelineQueueIsCounted(t *testing.T) {
 	runPipelinedExchange(t, pipelinedExchange{
 		requests: requests, responses: responses, clientWrites: separateWrites(10), exactReads: true,
 	})
-	got, _ := c.responses(t, stamp)
+	got, _ := c.responses(t, stamp, paths[:9])
 	assertPairedInOrder(t, got, paths[:9], statuses[:9])
 	if r, ok := got[paths[9]]; ok {
 		t.Errorf("%s did not fit the queue but was paired with status %s", paths[9], r.status)
@@ -460,7 +484,7 @@ func TestKernelARequestWhoseFirstByteWasReadAloneIsStillSeen(t *testing.T) {
 			responses = append(responses, pipelinedResponse(statuses[i], "ok\n"))
 		}
 		serveFirstByteSplit(t, requests, responses, pipelined)
-		got, _ := c.responses(t, stamp)
+		got, _ := c.responses(t, stamp, paths)
 		t.Run(name, func(t *testing.T) { assertPairedInOrder(t, got, paths, statuses) })
 	}
 }
@@ -531,7 +555,7 @@ func TestKernelPipelinedMessagesStartOnlyWhereThePreviousOneEnded(t *testing.T) 
 		},
 		[]string{pipelinedResponse(200, "ok\n"), pipelinedResponse(201, "ok\n")},
 	)
-	got, targets := c.responses(t, stamp)
+	got, targets := c.responses(t, stamp, bodyPaths)
 	t.Run("request-body", func(t *testing.T) {
 		for _, target := range targets {
 			if strings.Contains(target, evil) {
@@ -551,7 +575,7 @@ func TestKernelPipelinedMessagesStartOnlyWhereThePreviousOneEnded(t *testing.T) 
 			pipelinedResponse(201, "ok\n"),
 		},
 	)
-	got, _ = c.responses(t, stamp)
+	got, _ = c.responses(t, stamp, responsePaths)
 	t.Run("response-body", func(t *testing.T) { assertPairedInOrder(t, got, responsePaths, []int{200, 201}) })
 
 	resyncPaths := stampedPaths(stamp, "resync", 3)
@@ -564,7 +588,7 @@ func TestKernelPipelinedMessagesStartOnlyWhereThePreviousOneEnded(t *testing.T) 
 			first[len(first)-1000:] + pipelinedResponse(201, "ok\n") + pipelinedResponse(202, "ok\n"),
 		},
 	)
-	got, _ = c.responses(t, stamp)
+	got, _ = c.responses(t, stamp, resyncPaths)
 	t.Run("resync", func(t *testing.T) { assertPairedInOrder(t, got, resyncPaths, []int{200, 201, 202}) })
 }
 

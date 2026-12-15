@@ -101,6 +101,9 @@ struct event {
 #define H2_HDR_FLAG_CONTINUATION 0x2
 #define H2_HDR_FLAG_CLOSE        0x4
 #define H2_HDR_FLAG_MID_FRAME    0x8
+#define H2_HDR_FLAG_SKIPPED      0x10
+#define H2_HDR_FLAG_REQUEST_SIDE 0x20
+#define H2_HDR_FLAG_RESPONSE_SIDE 0x40
 
 struct h2_hdr_record {
 	u64 conn_id;

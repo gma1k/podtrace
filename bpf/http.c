@@ -399,7 +399,7 @@ static __always_inline void http_flush_event(void *ctx)
 	emit_event(&s->e);
 }
 
-__noinline s64 http_request_at(u64 base_addr, u64 span, u32 transport, u64 conn)
+__noinline s64 http_request_at(u64 base_addr, u64 span, u32 transport, u64 conn, u64 peer_sk)
 {
 	void *base = (void *)base_addr;
 	http_clear_emit_pending();
@@ -503,7 +503,7 @@ __noinline s64 http_request_at(u64 base_addr, u64 span, u32 transport, u64 conn)
 		bpf_probe_read_kernel_str(e->target, sizeof(e->target), endpoint);
 		if (!scratch_held(SCRATCH_OWNER_HTTP_SCAN))
 			e->details[0] = '\0';
-		fill_event_peer(e);
+		fill_event_peer_sk(e, peer_sk);
 		if (!http_event_absorbed(0))
 			http_mark_emit_pending();
 	}
@@ -537,13 +537,14 @@ static __always_inline u64 http_resume_offset(u64 conn, u8 inbound, int response
 }
 
 static __always_inline int http_emit_request_seq(void *ctx, void *base, u64 avail,
-						 u8 transport, u64 conn, u8 seq_known, u32 seq)
+						 u8 transport, u64 conn, u8 seq_known, u32 seq,
+						 u64 peer_sk)
 {
 	u64 skip = http_resume_offset(conn, (transport & HTTP_INBOUND) ? 1 : 0, 0, seq_known, seq, avail);
 	if (seq_known)
 		transport |= HTTP_SEQ_KNOWN;
 	s64 len = http_request_at((u64)base + skip, http_pack_span(avail - skip, seq + (u32)skip),
-				  transport, conn);
+				  transport, conn, peer_sk);
 	http_flush_event(ctx);
 	if (len < 0)
 		return 0;
@@ -554,7 +555,7 @@ static __always_inline int http_emit_request_seq(void *ctx, void *base, u64 avai
 		if (!off)
 			return 1;
 		len = http_request_at((u64)base + off, http_pack_span(avail - off, seq + (u32)off),
-				      transport | HTTP_IN_BUFFER, conn);
+				      transport | HTTP_IN_BUFFER, conn, peer_sk);
 		http_flush_event(0);
 		if (len < 0)
 			return 1;
@@ -566,15 +567,15 @@ static __always_inline int http_emit_request_seq(void *ctx, void *base, u64 avai
 }
 
 static __always_inline int http_emit_request(void *ctx, void *base, u64 avail,
-					     u8 transport, u64 conn)
+					     u8 transport, u64 conn, u64 peer_sk)
 {
-	return http_emit_request_seq(ctx, base, avail, transport, conn, 0, 0);
+	return http_emit_request_seq(ctx, base, avail, transport, conn, 0, 0, peer_sk);
 }
 
 #define HTTP_RESP_NONE     -1
 #define HTTP_RESP_UNPAIRED -2
 
-__noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn)
+__noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn, u64 peer_sk)
 {
 	void *base = (void *)base_addr;
 	http_clear_emit_pending();
@@ -665,7 +666,7 @@ __noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn
 		e->http_method = req->method;
 		bpf_probe_read_kernel_str(e->target, sizeof(e->target), req->endpoint);
 		bpf_probe_read_kernel_str(e->details, sizeof(e->details), status);
-		fill_event_peer(e);
+		fill_event_peer_sk(e, peer_sk);
 		if (!http_event_absorbed(status_num))
 			http_mark_emit_pending();
 	}
@@ -687,13 +688,14 @@ __noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn
 }
 
 static __always_inline int http_emit_response_seq(void *ctx, void *base, u64 len,
-						  u8 transport, u64 conn, u8 seq_known, u32 seq)
+						  u8 transport, u64 conn, u8 seq_known, u32 seq,
+						  u64 peer_sk)
 {
 	u64 skip = http_resume_offset(conn, (transport & HTTP_INBOUND) ? 1 : 0, 1, seq_known, seq, len);
 	if (seq_known)
 		transport |= HTTP_SEQ_KNOWN;
 	s64 flen = http_response_at((u64)base + skip, http_pack_span(len - skip, seq + (u32)skip),
-				    transport, conn);
+				    transport, conn, peer_sk);
 	http_flush_event(ctx);
 	if (flen < 0)
 		return 0;
@@ -704,7 +706,7 @@ static __always_inline int http_emit_response_seq(void *ctx, void *base, u64 len
 		if (!off)
 			return 1;
 		flen = http_response_at((u64)base + off, http_pack_span(len - off, seq + (u32)off),
-					transport | HTTP_IN_BUFFER, conn);
+					transport | HTTP_IN_BUFFER, conn, peer_sk);
 		http_flush_event(0);
 		if (flen < 0)
 			return 1;
@@ -716,9 +718,9 @@ static __always_inline int http_emit_response_seq(void *ctx, void *base, u64 len
 }
 
 static __always_inline int http_emit_response(void *ctx, void *base, u64 len,
-					      u8 transport, u64 conn)
+					      u8 transport, u64 conn, u64 peer_sk)
 {
-	return http_emit_response_seq(ctx, base, len, transport, conn, 0, 0);
+	return http_emit_response_seq(ctx, base, len, transport, conn, 0, 0, peer_sk);
 }
 
 SEC("kprobe/tcp_sendmsg")
@@ -733,8 +735,8 @@ int kprobe_http_tcp_sendmsg(struct pt_regs *ctx)
 	void *base = msghdr_user_base(msg, &avail);
 	u32 seq = 0;
 	u8 seq_known = tcp_write_seq(sk, &seq) ? 1 : 0;
-	if (!http_emit_request_seq(ctx, base, avail, HTTP_TRANSPORT_PLAINTEXT, sk, seq_known, seq))
-		http_emit_response_seq(ctx, base, avail, HTTP_TRANSPORT_PLAINTEXT, sk, seq_known, seq);
+	if (!http_emit_request_seq(ctx, base, avail, HTTP_TRANSPORT_PLAINTEXT, sk, seq_known, seq, sk))
+		http_emit_response_seq(ctx, base, avail, HTTP_TRANSPORT_PLAINTEXT, sk, seq_known, seq, sk);
 	return 0;
 }
 
@@ -794,9 +796,9 @@ static __always_inline int http_tcp_recvmsg_return(void *ctx, long rc)
 	oncpu_note_socket(sk);
 	u8 seq_valid = seq_known ? 1 : 0;
 	if (!http_emit_response_seq(ctx, base, n, HTTP_TRANSPORT_PLAINTEXT | HTTP_INBOUND, sk,
-				    seq_valid, copied_seq))
+				    seq_valid, copied_seq, sk))
 		http_emit_request_seq(ctx, base, n, HTTP_TRANSPORT_PLAINTEXT | HTTP_INBOUND, sk,
-				      seq_valid, copied_seq);
+				      seq_valid, copied_seq, sk);
 	return 0;
 }
 
@@ -816,15 +818,17 @@ int fexit_http_tcp_recvmsg(u64 *ctx)
 }
 
 static __always_inline void h2_emit_frames(void *base, u64 avail, u64 conn,
-					   u32 dir, u8 transport);
+					   u32 dir, u8 transport, u64 peer_sk);
 
 #define SSL_TLS_PEEK 16
 
-static __always_inline int ssl_write_dispatch(struct pt_regs *ctx, u64 ssl, void *base, u64 num)
+static __always_inline int ssl_write_dispatch(struct pt_regs *ctx, u64 ssl, void *base, u64 num,
+					      u64 since)
 {
 	if (!base || num == 0)
 		return 0;
 	ssl = process_scoped_id(ssl);
+	u64 peer = tls_peer_sk(ssl, 0, since);
 	if (oncpu_is_enabled())
 		oncpu_note_thread_conn(ssl);
 
@@ -834,14 +838,14 @@ static __always_inline int ssl_write_dispatch(struct pt_regs *ctx, u64 ssl, void
 		return 0;
 
 	if (http_method_len(peek) > 0)
-		http_emit_request(ctx, base, num, HTTP_TRANSPORT_TLS, ssl);
+		http_emit_request(ctx, base, num, HTTP_TRANSPORT_TLS, ssl, peer);
 	else if (peek[0] == 'H' && peek[1] == 'T' && peek[2] == 'T' && peek[3] == 'P' &&
 		 peek[4] == '/' && peek[5] == '1' && peek[6] == '.')
-		http_emit_response(ctx, base, num, HTTP_TRANSPORT_TLS, ssl);
+		http_emit_response(ctx, base, num, HTTP_TRANSPORT_TLS, ssl, peer);
 	else {
 		http_peer_spoke(ssl, 0);
 		h2_emit_frames(base, num, ssl, H2_DIR_EGRESS,
-			       HTTP_TRANSPORT_H2_TLS);
+			       HTTP_TRANSPORT_H2_TLS, peer);
 	}
 	return 0;
 }
@@ -857,6 +861,7 @@ static __always_inline int ssl_write_stash(u64 ssl, u64 buf, u64 out_len)
 		.buf = buf,
 		.conn = ssl,
 		.out_len = out_len,
+		.entry_ns = bpf_ktime_get_ns(),
 	};
 	bpf_map_update_elem(&ssl_write_args, &key, &st, BPF_ANY);
 	return 0;
@@ -892,10 +897,11 @@ int uretprobe_SSL_write(struct pt_regs *ctx)
 		return 0;
 	void *base = (void *)st->buf;
 	u64 conn = st->conn;
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_write_args, &key);
 	if (ret <= 0)
 		return 0;
-	return ssl_write_dispatch(ctx, conn, base, (u64)ret);
+	return ssl_write_dispatch(ctx, conn, base, (u64)ret, since);
 }
 
 SEC("uprobe/SSL_write_ex")
@@ -920,13 +926,14 @@ int uretprobe_SSL_write_ex(struct pt_regs *ctx)
 	void *base = (void *)st->buf;
 	u64 conn = st->conn;
 	u64 out_len = st->out_len;
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_write_args, &key);
 	if (rc != 1)
 		return 0;
 	u64 n = 0;
 	if (bpf_probe_read_user(&n, sizeof(n), (void *)out_len) != 0 || n >= MAX_BYTES_THRESHOLD)
 		return 0;
-	return ssl_write_dispatch(ctx, conn, base, n);
+	return ssl_write_dispatch(ctx, conn, base, n, since);
 }
 
 static __always_inline int ssl_read_stash(u64 ssl, u64 buf, u64 out_len)
@@ -940,12 +947,14 @@ static __always_inline int ssl_read_stash(u64 ssl, u64 buf, u64 out_len)
 		.buf = buf,
 		.conn = ssl,
 		.out_len = out_len,
+		.entry_ns = bpf_ktime_get_ns(),
 	};
 	bpf_map_update_elem(&ssl_read_args, &key, &st, BPF_ANY);
 	return 0;
 }
 
-static __always_inline int ssl_read_complete(struct pt_regs *ctx, void *base, u64 conn, u64 n)
+static __always_inline int ssl_read_complete(struct pt_regs *ctx, void *base, u64 conn, u64 n,
+					     u64 since)
 {
 	if (n == 0 || n >= MAX_BYTES_THRESHOLD)
 		return 0;
@@ -955,6 +964,7 @@ static __always_inline int ssl_read_complete(struct pt_regs *ctx, void *base, u6
 	conn = process_scoped_id(conn);
 	if (oncpu_is_enabled())
 		oncpu_note_thread_conn(conn);
+	u64 peer = tls_peer_sk(conn, 1, since);
 
 	u8 peek[SSL_TLS_PEEK] = {};
 	u32 plen = n < sizeof(peek) ? ((u32)n & (SSL_TLS_PEEK - 1)) : sizeof(peek);
@@ -963,13 +973,13 @@ static __always_inline int ssl_read_complete(struct pt_regs *ctx, void *base, u6
 
 	if (peek[0] == 'H' && peek[1] == 'T' && peek[2] == 'T' && peek[3] == 'P' &&
 	    peek[4] == '/' && peek[5] == '1' && peek[6] == '.')
-		http_emit_response(ctx, base, n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
+		http_emit_response(ctx, base, n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn, peer);
 	else if (http_method_len(peek) > 0)
-		http_emit_request(ctx, base, n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
+		http_emit_request(ctx, base, n, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn, peer);
 	else {
 		http_peer_spoke(conn, 1);
 		h2_emit_frames(base, n, conn, H2_DIR_INGRESS,
-			       HTTP_TRANSPORT_H2_TLS);
+			       HTTP_TRANSPORT_H2_TLS, peer);
 	}
 	return 0;
 }
@@ -1004,10 +1014,11 @@ int uretprobe_SSL_read(struct pt_regs *ctx)
 		return 0;
 	void *base = (void *)st->buf;
 	u64 conn = st->conn;
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_read_args, &key);
 	if (ret <= 0)
 		return 0;
-	return ssl_read_complete(ctx, base, conn, (u64)ret);
+	return ssl_read_complete(ctx, base, conn, (u64)ret, since);
 }
 
 SEC("uprobe/SSL_read_ex")
@@ -1032,13 +1043,14 @@ int uretprobe_SSL_read_ex(struct pt_regs *ctx)
 	void *base = (void *)st->buf;
 	u64 conn = st->conn;
 	u64 out_len = st->out_len;
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_read_args, &key);
 	if (rc != 1)
 		return 0;
 	u64 n = 0;
 	if (bpf_probe_read_user(&n, sizeof(n), (void *)out_len) != 0)
 		return 0;
-	return ssl_read_complete(ctx, base, conn, n);
+	return ssl_read_complete(ctx, base, conn, n, since);
 }
 
 SEC("uprobe/gnutls_record_send")
@@ -1059,13 +1071,15 @@ int uretprobe_gnutls_record_send(struct pt_regs *ctx)
 		return 0;
 	void *base = (void *)st->buf;
 	u64 session = process_scoped_id(st->conn);
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_write_args, &key);
 	if (ret <= 0 || (u64)ret >= MAX_BYTES_THRESHOLD)
 		return 0;
 	if (oncpu_is_enabled())
 		oncpu_note_thread_conn(session);
-	if (!http_emit_request(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS, session))
-		http_emit_response(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS, session);
+	u64 peer = tls_peer_sk(session, 0, since);
+	if (!http_emit_request(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS, session, peer))
+		http_emit_response(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS, session, peer);
 	return 0;
 }
 
@@ -1080,6 +1094,7 @@ int uprobe_gnutls_record_recv(struct pt_regs *ctx)
 	struct ssl_read_state st = {
 		.buf = (u64)PT_REGS_PARM2(ctx),
 		.conn = (u64)PT_REGS_PARM1(ctx),
+		.entry_ns = bpf_ktime_get_ns(),
 	};
 	bpf_map_update_elem(&ssl_read_args, &key, &st, BPF_ANY);
 	return 0;
@@ -1096,13 +1111,22 @@ int uretprobe_gnutls_record_recv(struct pt_regs *ctx)
 		return 0;
 	void *base = (void *)st->buf;
 	u64 conn = process_scoped_id(st->conn);
+	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_read_args, &key);
 	s64 ret = PT_REGS_RC(ctx);
 	if (ret <= 0)
 		return 0;
 	if (oncpu_is_enabled())
 		oncpu_note_thread_conn(conn);
-	if (!http_emit_response(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn))
-		http_emit_request(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn);
+	u64 peer = tls_peer_sk(conn, 1, since);
+	if (!http_emit_response(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn, peer))
+		http_emit_request(ctx, base, (u64)ret, HTTP_TRANSPORT_TLS | HTTP_INBOUND, conn, peer);
+	return 0;
+}
+
+SEC("uprobe/gnutls_deinit")
+int uprobe_gnutls_deinit(struct pt_regs *ctx)
+{
+	tls_forget_l7((u64)PT_REGS_PARM1(ctx));
 	return 0;
 }

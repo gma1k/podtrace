@@ -70,8 +70,8 @@ func TestHTTPParsersAreVerifiedOnce(t *testing.T) {
 		"__noinline int http_status_code(u32 read_len)",
 		"__noinline int http_event_absorbed(s32 status_num)",
 		"__noinline u64 http_frame_message(u64 base, u64 avail, u32 status, u32 flags)",
-		"__noinline s64 http_request_at(u64 base_addr, u64 span, u32 transport, u64 conn)",
-		"__noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn)",
+		"__noinline s64 http_request_at(u64 base_addr, u64 span, u32 transport, u64 conn, u64 peer_sk)",
+		"__noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn, u64 peer_sk)",
 	} {
 		if !strings.Contains(text, "\n"+fn) {
 			t.Errorf("%s must stay a global function: a static one is re-verified at every call site and the program exceeds the verifier's budget", fn)

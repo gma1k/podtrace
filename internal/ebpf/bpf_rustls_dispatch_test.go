@@ -23,8 +23,8 @@ func TestRustlsWritesAreKeyedByTheSocketTheyAreSentOn(t *testing.T) {
 	if !strings.Contains(text, "SEC(\"kprobe/tcp_sendmsg\")\nint kprobe_rustls_tcp_sendmsg(struct pt_regs *ctx)") {
 		t.Fatal("a pending rustls write must be parsed at the thread's next tcp_sendmsg, which names its socket")
 	}
-	if !strings.Contains(functionBody(t, text, "kprobe_rustls_tcp_sendmsg"), "rustls_dispatch_write(ctx, key, process_scoped_id(sk));") {
-		t.Fatal("kprobe_rustls_tcp_sendmsg must key the write by the process-scoped socket it is sent on")
+	if !strings.Contains(functionBody(t, text, "kprobe_rustls_tcp_sendmsg"), "rustls_dispatch_write(ctx, key, sk);") {
+		t.Fatal("kprobe_rustls_tcp_sendmsg must key the write by the socket it is sent on")
 	}
 	if strings.Contains(functionBody(t, bpfSource(t, "http.c"), "kprobe_http_tcp_sendmsg"), "rustls") {
 		t.Fatal("the rustls parse must stay out of kprobe_http_tcp_sendmsg; together they exceed the verifier's instruction limit")
@@ -33,7 +33,7 @@ func TestRustlsWritesAreKeyedByTheSocketTheyAreSentOn(t *testing.T) {
 	if !strings.Contains(dispatch, "RUSTLS_WRITE_STALE_NS") {
 		t.Error("a pending write whose socket send never came must expire rather than attach to a later send")
 	}
-	if !strings.Contains(functionBody(t, text, "uprobe_rustls_write"), "rustls_dispatch_write(ctx, key, rustls_conn_key(H2_DIR_EGRESS));") {
+	if !strings.Contains(functionBody(t, text, "uprobe_rustls_write"), "rustls_dispatch_write(ctx, key, rustls_last_sk(H2_DIR_EGRESS));") {
 		t.Error("a write still pending when the next one starts must be parsed, not overwritten")
 	}
 }
