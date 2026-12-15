@@ -138,19 +138,30 @@ func TestOnePodsLookupsCannotPushOutAnotherPodsHostnames(t *testing.T) {
 			t.Errorf("dns_name_next_slot lacks %q", want)
 		}
 	}
-	for _, fn := range []struct{ name, store string }{
-		{"dns_remember_v4", "&dns_resolved"},
-		{"dns_remember_v6", "&dns_resolved6"},
+	for _, fn := range []struct{ name, recycler, pressure, store string }{
+		{"dns_remember_v4", "dns_recycle_v4", "DNS_NAME_PRESSURE_V4", "&dns_resolved"},
+		{"dns_remember_v6", "dns_recycle_v6", "DNS_NAME_PRESSURE_V6", "&dns_resolved6"},
 	} {
+		if !strings.Contains(functionBody(t, dns, fn.recycler), "if (held && held->slot == sk->slot)\n\t\tbpf_map_delete_elem("+fn.store+", ok);") {
+			t.Errorf("%s must drop a hostname only if no newer write refreshed it", fn.recycler)
+		}
 		body := functionBody(t, dns, fn.name)
-		recycle := strings.Index(body, "if (held && held->slot == slot)\n\t\t\t\tbpf_map_delete_elem("+fn.store+", &ok);")
+		floor := strings.Index(body, ".slot = dns_name_floor_slot(slot),")
+		shrink := strings.Index(body, "if (dns_name_under_pressure("+fn.pressure+"))\n\t\t\t"+fn.recycler+"(&sk, &ok);")
+		recycle := strings.Index(body, "sk.slot = slot;\n\t\t"+fn.recycler+"(&sk, &ok);")
 		claim := strings.Index(body, "bpf_map_update_elem(&dns_name_slots, &sk, &addr, BPF_ANY);")
 		if recycle < 0 || claim < 0 || recycle > claim {
-			t.Errorf("%s must drop the cgroup's own oldest hostname, and only if no newer write refreshed it, before it claims the slot", fn.name)
+			t.Errorf("%s must drop the cgroup's own oldest hostname before it claims the slot", fn.name)
+		}
+		if floor < 0 || shrink < floor || shrink > recycle {
+			t.Errorf("%s must also drop the cgroup's own hostname from the floor back while the cache is nearly full", fn.name)
 		}
 		if !strings.Contains(body, "dns_name_value(name, slot)") {
 			t.Errorf("%s must stamp the stored hostname with its slot", fn.name)
 		}
+	}
+	if !strings.Contains(functionBody(t, dns, "dns_name_floor_slot"), "(slot - DNS_RESOLVED_CGROUP_FLOOR) & (DNS_RESOLVED_CGROUP_BUDGET - 1)") {
+		t.Error("the floor slot must stay inside the cgroup's own kernel ring")
 	}
 	walk := functionBody(t, dns, "dns_walk_answers")
 	for _, want := range []string{"dns_remember_v4(cgroup_id, ip, name);", "dns_remember_v6(&k6, name);"} {
@@ -168,11 +179,11 @@ func TestOnePodsLookupsCannotPushOutAnotherPodsHostnames(t *testing.T) {
 func TestAFullEventRingStillKeepsTheAnswersHostnames(t *testing.T) {
 	ingress := functionBody(t, bpfSource(t, "dns.c"), "dns_ingress")
 	walk := strings.Index(ingress, "dns_walk_answers(skb, dns_off, key.cgroup_id, q->name, &d);")
-	bail := strings.Index(ingress, "if (!e) {\n\t\tdns_drop_inc();")
+	bail := strings.Index(ingress, "if (!e) {\n\t\tevents_ring_drop_inc();\n\t\tdns_drop_inc();")
 	if walk < 0 || bail < 0 || walk > bail {
 		t.Error("dns_ingress must store the answer's hostnames before it gives up on a full event ring")
 	}
-	payload := strings.Index(ingress, "if (payload_on && *payload_on) {")
+	payload := strings.Index(ingress, "if (payload_on && *payload_on && dns_payload_budget_take(&key.cgroup_id)) {")
 	emit := strings.Index(ingress, "emit_dns_payload(skb, dns_off, q, &meta);")
 	if payload < 0 || emit < 0 || strings.Contains(ingress[payload:emit], "return") {
 		t.Error("with full answers on, a full event ring must not stop the payload record")

@@ -35,6 +35,8 @@ static __always_inline void sqlite_lock_emit(struct pt_regs *ctx, u64 now, u64 s
 SEC("uprobe/sqlite_lock_enter")
 int uprobe_sqlite_lock_enter(struct pt_regs *ctx)
 {
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
 	u64 id = bpf_get_current_pid_tgid();
 	u64 sp = (u64)PT_REGS_SP(ctx);
 	struct sqlite_call *call = bpf_map_lookup_elem(&sqlite_calls, &id);

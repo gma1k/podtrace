@@ -427,7 +427,7 @@ loads that only when the kernel rejects the preferred program (see
 
 1. **Create test pod**:
    ```bash
-   kubectl run test-pod --image=nginx:1.31@sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3 -n default
+   kubectl run test-pod --image=nginx:1.31@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d -n default
    ```
 
 2. **Run podtrace**:

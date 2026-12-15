@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"sync/atomic"
 
 	"github.com/cilium/ebpf"
 )
@@ -31,12 +32,32 @@ type dnsNameMap interface {
 // the same rule the kernel keeps: each cgroup owns a ring of slots, and a
 // new name of that cgroup replaces the oldest name of that same cgroup, so
 // a pod that resolves many names can never push out another pod's names.
-// The decoder uses its own ring (slots dnsResolvedCgroupBudget and up), so
-// it never races the kernel for a slot.
 type dnsNameCache struct {
-	v4, v6 dnsNameMap
-	slots  dnsNameMap
-	cursor dnsNameMap
+	v4, v6   dnsNameMap
+	slots    dnsNameMap
+	cursor   dnsNameMap
+	pressure [len(dnsNameStores)]atomic.Bool
+}
+
+// setPressure records whether the cache of one address family is nearly
+// full.
+func (c *dnsNameCache) setPressure(family int, under bool) {
+	if c != nil {
+		c.pressure[family].Store(under)
+	}
+}
+
+func (c *dnsNameCache) underPressure(family uint32) bool {
+	if family == dnsNameFamilyV4 {
+		return c.pressure[0].Load()
+	}
+	return c.pressure[1].Load()
+}
+
+// dnsNameFloorSlot is the decoder's slot dnsResolvedCgroupFloor names
+// before slot, in the same ring.
+func dnsNameFloorSlot(slot uint32) uint32 {
+	return dnsResolvedCgroupBudget + (slot-dnsResolvedCgroupBudget+dnsResolvedCgroupBudget-dnsResolvedCgroupFloor)%dnsResolvedCgroupBudget
 }
 
 func newDNSNameCache(coll *ebpf.Collection) *dnsNameCache {
@@ -117,6 +138,9 @@ func (c *dnsNameCache) remember(store dnsNameMap, key []byte, cgroupID uint64, f
 	slot := c.nextSlot(cgroupID, family)
 	if slot != dnsNameNoSlot {
 		c.recycle(store, cgroupID, family, slot)
+		if c.underPressure(family) {
+			c.recycle(store, cgroupID, family, dnsNameFloorSlot(slot))
+		}
 		sk := dnsNameSlotKey(cgroupID, slot, family)
 		if err := c.slots.Update(sk[:], addr[:], ebpf.UpdateAny); err != nil {
 			slot = dnsNameNoSlot

@@ -55,6 +55,13 @@ resolved addresses. Lookups are counted from queries; they are not double-counte
 - **UDP and TCP** on port 53 are parsed. TCP DNS is handled for single-segment
   messages; a DNS response split across TCP segments may be partially parsed.
 - **EDNS(0)** larger responses are parsed up to ~2 KB into the packet.
+- **Full answer decoding** (`PODTRACE_DNS_PAYLOAD_ENABLED`, on by default)
+  ships each response to userspace, which decodes every answer record. Each
+  container gets up to 256 of these per second. Responses beyond that are
+  parsed in the kernel instead, as with the setting off: the lookup, its
+  rcode and latency, the first answer and connect correlation stay, so a
+  container answering itself at high rate cannot crowd out other pods'
+  DNS on the node.
 - **IPv4 and IPv6 are at parity**: query names, rcode, AAAA-resolved addresses,
   the upstream-server field, resolved-IP↔connect correlation, and DoT/DoH
   detection all work over both. IPv6 extension headers (hop-by-hop, routing,

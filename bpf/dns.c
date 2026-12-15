@@ -210,10 +210,21 @@ static __always_inline void dns_drop_inc(void) {
 
 static __always_inline int dns_inflight_admits(u64 cgroup_id) {
 	s32 *live = bpf_map_lookup_elem(&dns_inflight_cgroup, &cgroup_id);
-	return !live || *live < DNS_INFLIGHT_CGROUP_BUDGET;
+	s32 own = live ? *live : 0;
+	if (own >= DNS_INFLIGHT_CGROUP_BUDGET)
+		return 0;
+	if (own < DNS_INFLIGHT_CGROUP_FLOOR)
+		return 1;
+	u32 zero = 0;
+	s32 *total = bpf_map_lookup_elem(&dns_inflight_total, &zero);
+	return !total || *total < DNS_INFLIGHT_PRESSURE;
 }
 
 static __always_inline void dns_inflight_count(u64 cgroup_id, s32 delta) {
+	u32 zero = 0;
+	s32 *total = bpf_map_lookup_elem(&dns_inflight_total, &zero);
+	if (total)
+		__sync_fetch_and_add(total, delta);
 	s32 *live = bpf_map_lookup_elem(&dns_inflight_cgroup, &cgroup_id);
 	if (!live && delta > 0) {
 		if (bpf_map_update_elem(&dns_inflight_cgroup, &cgroup_id, &delta, BPF_NOEXIST) == 0)
@@ -255,18 +266,44 @@ static __always_inline struct dns_resolved_name *dns_name_value(const char *name
 	return v;
 }
 
+static __always_inline int dns_name_under_pressure(u32 family) {
+	u32 *pressure = bpf_map_lookup_elem(&dns_name_pressure, &family);
+	return pressure && *pressure;
+}
+
+static __always_inline u32 dns_name_floor_slot(u32 slot) {
+	return (slot - DNS_RESOLVED_CGROUP_FLOOR) & (DNS_RESOLVED_CGROUP_BUDGET - 1);
+}
+
+static __always_inline void dns_recycle_v4(struct dns_name_slot_key *sk, struct dns_resolved_key *ok) {
+	struct dns_name_addr *old = bpf_map_lookup_elem(&dns_name_slots, sk);
+	if (!old)
+		return;
+	__builtin_memcpy(&ok->ip, old->addr, sizeof(ok->ip));
+	struct dns_resolved_name *held = bpf_map_lookup_elem(&dns_resolved, ok);
+	if (held && held->slot == sk->slot)
+		bpf_map_delete_elem(&dns_resolved, ok);
+}
+
+static __always_inline void dns_recycle_v6(struct dns_name_slot_key *sk, struct dns_v6key *ok) {
+	struct dns_name_addr *old = bpf_map_lookup_elem(&dns_name_slots, sk);
+	if (!old)
+		return;
+	__builtin_memcpy(ok->addr, old->addr, sizeof(ok->addr));
+	struct dns_resolved_name *held = bpf_map_lookup_elem(&dns_resolved6, ok);
+	if (held && held->slot == sk->slot)
+		bpf_map_delete_elem(&dns_resolved6, ok);
+}
+
 static __always_inline void dns_remember_v4(u64 cgroup_id, u32 ip, const char *name) {
 	u32 slot = dns_name_next_slot(cgroup_id, AF_INET);
 	if (slot != DNS_NAME_NO_SLOT) {
-		struct dns_name_slot_key sk = { .cgroup_id = cgroup_id, .slot = slot, .family = AF_INET };
-		struct dns_name_addr *old = bpf_map_lookup_elem(&dns_name_slots, &sk);
-		if (old) {
-			struct dns_resolved_key ok = { .cgroup_id = cgroup_id };
-			__builtin_memcpy(&ok.ip, old->addr, sizeof(ok.ip));
-			struct dns_resolved_name *held = bpf_map_lookup_elem(&dns_resolved, &ok);
-			if (held && held->slot == slot)
-				bpf_map_delete_elem(&dns_resolved, &ok);
-		}
+		struct dns_name_slot_key sk = { .cgroup_id = cgroup_id, .slot = dns_name_floor_slot(slot), .family = AF_INET };
+		struct dns_resolved_key ok = { .cgroup_id = cgroup_id };
+		if (dns_name_under_pressure(DNS_NAME_PRESSURE_V4))
+			dns_recycle_v4(&sk, &ok);
+		sk.slot = slot;
+		dns_recycle_v4(&sk, &ok);
 		struct dns_name_addr addr = {};
 		__builtin_memcpy(addr.addr, &ip, sizeof(ip));
 		bpf_map_update_elem(&dns_name_slots, &sk, &addr, BPF_ANY);
@@ -281,15 +318,12 @@ static __always_inline void dns_remember_v4(u64 cgroup_id, u32 ip, const char *n
 static __always_inline void dns_remember_v6(struct dns_v6key *k6, const char *name) {
 	u32 slot = dns_name_next_slot(k6->cgroup_id, AF_INET6);
 	if (slot != DNS_NAME_NO_SLOT) {
-		struct dns_name_slot_key sk = { .cgroup_id = k6->cgroup_id, .slot = slot, .family = AF_INET6 };
-		struct dns_name_addr *old = bpf_map_lookup_elem(&dns_name_slots, &sk);
-		if (old) {
-			struct dns_v6key ok = { .cgroup_id = k6->cgroup_id };
-			__builtin_memcpy(ok.addr, old->addr, sizeof(ok.addr));
-			struct dns_resolved_name *held = bpf_map_lookup_elem(&dns_resolved6, &ok);
-			if (held && held->slot == slot)
-				bpf_map_delete_elem(&dns_resolved6, &ok);
-		}
+		struct dns_name_slot_key sk = { .cgroup_id = k6->cgroup_id, .slot = dns_name_floor_slot(slot), .family = AF_INET6 };
+		struct dns_v6key ok = { .cgroup_id = k6->cgroup_id };
+		if (dns_name_under_pressure(DNS_NAME_PRESSURE_V6))
+			dns_recycle_v6(&sk, &ok);
+		sk.slot = slot;
+		dns_recycle_v6(&sk, &ok);
 		struct dns_name_addr addr = {};
 		__builtin_memcpy(addr.addr, k6->addr, sizeof(addr.addr));
 		bpf_map_update_elem(&dns_name_slots, &sk, &addr, BPF_ANY);
@@ -323,6 +357,7 @@ static __always_inline void emit_encrypted_dns(struct __sk_buff *skb, u8 is_v6, 
 		return;
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
+		events_ring_drop_inc();
 		dns_drop_inc();
 		return;
 	}
@@ -341,8 +376,6 @@ static __always_inline void emit_encrypted_dns(struct __sk_buff *skb, u8 is_v6, 
 	} else {
 		__u32 daddr = 0;
 		if (bpf_skb_load_bytes(skb, 16, &daddr, sizeof(daddr)) == 0) {
-			/* daddr is network order; format_ip_port expects host order.
-			 * The raw field stays network order for the Go consumers. */
 			format_ip_port(__builtin_bswap32(daddr), port, e->target);
 			e->dns_server_ip = daddr;
 		}
@@ -490,8 +523,10 @@ static __always_inline int dns_egress_run(struct __sk_buff *skb, int task_pid) {
 	}
 
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-	if (!e)
+	if (!e) {
+		events_ring_drop_inc();
 		return 1;
+	}
 	__builtin_memset(e, 0, sizeof(*e));
 	e->timestamp = q.ts_ns;
 	e->pid = q.pid;
@@ -528,6 +563,28 @@ struct dns_payload_meta {
 	u8 is_v6;
 	u8 agg_recorded;
 };
+
+static const struct dns_payload_budget dns_payload_budget_zero = {};
+
+static __always_inline int dns_payload_budget_take(const u64 *cgroup_id) {
+	u64 now = bpf_ktime_get_ns();
+	struct dns_payload_budget *b = bpf_map_lookup_elem(&dns_payload_budgets, cgroup_id);
+	if (b && now - b->window_start <= DNS_PAYLOAD_CGROUP_WINDOW_NS) {
+		if (b->count >= DNS_PAYLOAD_CGROUP_MAX_RECORDS)
+			return 0;
+		__sync_fetch_and_add(&b->count, 1);
+		return 1;
+	}
+	if (!b) {
+		bpf_map_update_elem(&dns_payload_budgets, cgroup_id, &dns_payload_budget_zero, BPF_ANY);
+		b = bpf_map_lookup_elem(&dns_payload_budgets, cgroup_id);
+		if (!b)
+			return 1;
+	}
+	b->window_start = now;
+	b->count = 1;
+	return 1;
+}
 
 static __noinline void emit_dns_payload(struct __sk_buff *skb, int dns_off,
 					struct dns_query_state *q,
@@ -697,7 +754,7 @@ int dns_ingress(struct __sk_buff *skb) {
 	u64 now = bpf_ktime_get_ns();
 	u32 pz = 0;
 	u32 *payload_on = bpf_map_lookup_elem(&dns_payload_enabled, &pz);
-	if (payload_on && *payload_on) {
+	if (payload_on && *payload_on && dns_payload_budget_take(&key.cgroup_id)) {
 		u64 latency = now - q->ts_ns;
 		int recorded = 0;
 		struct event *pe = bpf_ringbuf_reserve(&events, sizeof(*pe), 0);
@@ -724,6 +781,7 @@ int dns_ingress(struct __sk_buff *skb) {
 	dns_walk_answers(skb, dns_off, key.cgroup_id, q->name, &d);
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
+		events_ring_drop_inc();
 		dns_drop_inc();
 		dns_inflight_forget(&key);
 		return 1;

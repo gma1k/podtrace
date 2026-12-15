@@ -136,6 +136,8 @@ func SetMode(m *ebpf.Map, mode Mode) error {
 type Config struct {
 	CgroupRowBudget uint32
 	Generation      uint32
+	RowsPressure    uint32
+	CgroupRowFloor  uint32
 }
 
 // configMap is the part of *ebpf.Map the budget configuration uses.
@@ -145,8 +147,7 @@ type configMap interface {
 }
 
 // SetCgroupRowBudget sets how many rows one cgroup may create between two
-// drains before its new rows are folded onto a peer-less row. Zero turns the
-// budget off.
+// drains before its new rows are folded.
 func SetCgroupRowBudget(m configMap, budget uint32) error {
 	if m == nil {
 		return errors.New("kernelagg: config map is nil")
@@ -161,6 +162,33 @@ func SetCgroupRowBudget(m configMap, budget uint32) error {
 		return fmt.Errorf("kernelagg: set row budget: %w", err)
 	}
 	return nil
+}
+
+// SetRowPressure sets when the metrics map counts as nearly full.
+func SetRowPressure(m configMap, pressure, floor uint32) error {
+	if m == nil {
+		return errors.New("kernelagg: config map is nil")
+	}
+	key := uint32(0)
+	var cfg Config
+	if err := m.Lookup(&key, &cfg); err != nil {
+		return fmt.Errorf("kernelagg: read config: %w", err)
+	}
+	cfg.RowsPressure = pressure
+	cfg.CgroupRowFloor = floor
+	if err := m.Update(&key, &cfg, ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("kernelagg: set row pressure: %w", err)
+	}
+	return nil
+}
+
+// RowPressureFor returns the pressure point and per-cgroup floor for a
+// metrics map of capacity rows and a per-cgroup budget.
+func RowPressureFor(capacity, budget uint32) (pressure, floor uint32) {
+	if capacity == 0 || budget == 0 {
+		return 0, 0
+	}
+	return capacity - capacity/4, max(budget/8, 1)
 }
 
 // AdvanceGeneration starts a new budget interval: every cgroup's row count
@@ -184,13 +212,15 @@ func AdvanceGeneration(m configMap) error {
 // Stats are the kernel's running counters for the metrics map, mirroring
 // the AGG_STAT_* slots of agg_stats in bpf/agg.h.
 type Stats struct {
-	RowsCreated   uint64
-	PeerCollapsed uint64
+	RowsCreated     uint64
+	PeerCollapsed   uint64
+	BucketCoarsened uint64
 }
 
 const (
-	statRowsCreated   = uint32(0)
-	statPeerCollapsed = uint32(1)
+	statRowsCreated     = uint32(0)
+	statPeerCollapsed   = uint32(1)
+	statBucketCoarsened = uint32(2)
 )
 
 // statsMap is the part of *ebpf.Map reading the counters uses.
@@ -222,13 +252,18 @@ func ReadStats(m statsMap) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	return Stats{RowsCreated: created, PeerCollapsed: collapsed}, nil
+	coarsened, err := read(statBucketCoarsened)
+	if err != nil {
+		return Stats{}, err
+	}
+	return Stats{RowsCreated: created, PeerCollapsed: collapsed, BucketCoarsened: coarsened}, nil
 }
 
 // Pressure is what the metrics map lost or folded since the probes loaded.
 type Pressure struct {
-	RowsEvicted   uint64
-	PeerCollapsed uint64
+	RowsEvicted     uint64
+	PeerCollapsed   uint64
+	BucketCoarsened uint64
 }
 
 // PressureTracker turns the kernel's row-creation counter and the rows each
@@ -253,6 +288,9 @@ func (p *PressureTracker) Observe(before Stats, taken int) Pressure {
 	if before.PeerCollapsed > p.pressure.PeerCollapsed {
 		p.pressure.PeerCollapsed = before.PeerCollapsed
 	}
+	if before.BucketCoarsened > p.pressure.BucketCoarsened {
+		p.pressure.BucketCoarsened = before.BucketCoarsened
+	}
 	return p.pressure
 }
 
@@ -262,10 +300,6 @@ func (p *PressureTracker) Pressure() Pressure {
 }
 
 // Drain reads every row and removes it, returning the summed deltas.
-//
-// Each row is read and removed in one step. Reading every row first and
-// deleting them all afterwards loses whatever the probes add to a row in
-// between, an undercount that grows with the number of series.
 func Drain(m *ebpf.Map) ([]Row, error) {
 	rows, _, err := DrainCounted(m)
 	return rows, err

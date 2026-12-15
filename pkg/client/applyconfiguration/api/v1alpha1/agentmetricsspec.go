@@ -44,8 +44,11 @@ type AgentMetricsSpecApplyConfiguration struct {
 	// node's shared kernel aggregation map between two drains, so a container
 	// talking to thousands of distinct peers cannot evict every other
 	// container's rows. Past it, that container's new rows drop the peer
-	// address and port: counts, latency and bytes stay exact, only the
-	// service-map edge is lost. 0 turns the budget off.
+	// address and port, and their latency is kept at the resolution of its
+	// power of two: counts, errors, bytes and latency sums stay exact, only
+	// the service-map edge and finer latency buckets are lost. While the map
+	// is three quarters full, containers past an eighth of the budget are
+	// folded the same way. 0 turns the budget off.
 	ContainerRowBudget   *int32 `json:"containerRowBudget,omitempty"`
 	AttributeCardinality *int32 `json:"attributeCardinality,omitempty"`
 	// Inspections evaluate rules over this plane's own metrics and raise a

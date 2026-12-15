@@ -26,6 +26,7 @@ func TestNodeWideEntryProbesGateOnTargetCgroup(t *testing.T) {
 		{"network.c", "ssl_handshake_entry"},
 		{"network.c", "uprobe_gnutls_handshake"},
 		{"network.c", "uprobe_mbedtls_ssl_handshake"},
+		{"sqlite_lock.c", "uprobe_sqlite_lock_enter"},
 	}
 	for _, tc := range cases {
 		body := functionBody(t, bpfSource(t, tc.file), tc.function)

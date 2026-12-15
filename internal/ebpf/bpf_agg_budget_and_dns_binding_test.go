@@ -16,16 +16,48 @@ func TestOnlyTheSharedMetricsMapIsRowBudgeted(t *testing.T) {
 	}
 }
 
-func TestTheRowBudgetFoldsOnlyTheHitThatWouldCreateAPeerRow(t *testing.T) {
+func TestTheRowBudgetFoldsOnlyTheHitThatWouldCreateARow(t *testing.T) {
 	body := functionBody(t, bpfSource(t, "agg.h"), "agg_record_in")
 	miss := strings.Index(body, "if (!val) {")
-	check := strings.Index(body, "agg_key_has_peer(&key) && agg_cgroup_over_budget(cgroup_id, cfg)")
+	check := strings.Index(body, "if (agg_cgroup_over_budget(cgroup_id, cfg)) {")
 	create := strings.Index(body, "bpf_map_update_elem(map, &key, &agg_value_zero, BPF_NOEXIST) == 0 && budgeted")
 	if miss < 0 || check < miss || create < check {
 		t.Fatal("the budget must be checked only on a miss, before a new row is created, and only a created row may count against it")
 	}
 	if !strings.Contains(body, "agg_cgroup_row_created(cgroup_id, cfg)") {
 		t.Error("a created row is not counted against its cgroup's budget")
+	}
+	fold := body[check:create]
+	for _, want := range []string{
+		"if (agg_key_has_peer(&key)) {",
+		"agg_stat_inc(AGG_STAT_PEER_COLLAPSED);",
+		"key.bucket |= AGG_SCHEMA_STEPS - 1;",
+		"agg_stat_inc(AGG_STAT_BUCKET_COARSENED);",
+	} {
+		if !strings.Contains(fold, want) {
+			t.Errorf("an over-budget row must fold its peer and its latency bucket, lacks %q", want)
+		}
+	}
+	if !strings.Contains(fold, "key.bucket != AGG_BUCKET_NONE") {
+		t.Error("a counter-only row has no latency bucket to coarsen")
+	}
+}
+
+func TestTheNodeWideRowPressureOnlyFoldsCgroupsPastTheirFloor(t *testing.T) {
+	agg := bpfSource(t, "agg.h")
+	over := functionBody(t, agg, "agg_cgroup_over_budget")
+	budget := strings.Index(over, "if (own >= cfg->cgroup_row_budget)")
+	floor := strings.Index(over, "if (cfg->rows_pressure == 0 || own < cfg->cgroup_row_floor)")
+	total := strings.Index(over, "total->generation == cfg->generation && total->rows >= cfg->rows_pressure")
+	if budget < 0 || floor < budget || total < floor {
+		t.Fatal("a cgroup must be folded at its own budget, or under node-wide pressure only once past its floor")
+	}
+	created := functionBody(t, agg, "agg_cgroup_row_created")
+	if !strings.Contains(created, "agg_rows_total_created(cfg);") {
+		t.Error("every budgeted row must count towards the node-wide total")
+	}
+	if !strings.Contains(functionBody(t, agg, "agg_rows_total_created"), "total->generation == cfg->generation") {
+		t.Error("the node-wide total must restart with each drain generation")
 	}
 }
 

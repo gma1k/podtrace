@@ -2319,18 +2319,19 @@ func AttachGoHTTP3Probes(coll *ebpf.Collection, pid uint32) []link.Link {
 	return links
 }
 
-// AttachNghttp3Probes attaches uprobes on nghttp3's public C ABI
-// (nghttp3_conn_submit_request / nghttp3_conn_submit_response) in libraries
-// mapped by the target process.
+// nghttp3ProbeSymbols maps nghttp3's public C ABI to the uprobes on it.
+var nghttp3ProbeSymbols = map[string][2]string{
+	"nghttp3_conn_submit_request":  {"uprobe_nghttp3_submit_request", ""},
+	"nghttp3_conn_submit_response": {"uprobe_nghttp3_submit_response", ""},
+	"nghttp3_conn_read_stream":     {"uprobe_nghttp3_read_stream", ""},
+	"nghttp3_conn_close_stream":    {"uprobe_nghttp3_close_stream", ""},
+	"nghttp3_conn_del":             {"uprobe_nghttp3_conn_del", ""},
+}
+
+// AttachNghttp3Probes attaches uprobes on nghttp3's public C ABI in
+// libraries mapped by the target process.
 func AttachNghttp3Probes(coll *ebpf.Collection, pid uint32, af *AttachedFiles) []link.Link {
-	return attachCLibraryH3Probes(coll, pid, af, "nghttp3",
-		[]string{"libnghttp3"},
-		map[string][2]string{
-			"nghttp3_conn_submit_request":  {"uprobe_nghttp3_submit_request", ""},
-			"nghttp3_conn_submit_response": {"uprobe_nghttp3_submit_response", ""},
-			"nghttp3_conn_read_stream":     {"uprobe_nghttp3_read_stream", ""},
-			"nghttp3_conn_del":             {"uprobe_nghttp3_conn_del", ""},
-		})
+	return attachCLibraryH3Probes(coll, pid, af, "nghttp3", []string{"libnghttp3"}, nghttp3ProbeSymbols)
 }
 
 // AttachQuicheProbes attaches uprobes on Cloudflare quiche's C FFI

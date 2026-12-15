@@ -13,7 +13,7 @@ metadata:
 spec:
   containers:
   - name: nginx
-    image: nginx:1.31@sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3
+    image: nginx:1.31@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d
     resources:
       requests:
         cpu: "100m"
@@ -85,7 +85,7 @@ metadata:
 spec:
   containers:
   - name: memory
-    image: python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381
+    image: python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
     command:
     - python3
     - -c
@@ -108,7 +108,7 @@ metadata:
 spec:
   containers:
   - name: multithread
-    image: python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381
+    image: python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
     command:
     - python3
     - -c

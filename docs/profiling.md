@@ -311,7 +311,10 @@ everything since the agent started. A workload that was hot an hour ago should
 not still look hot.
 
 **It is bounded in both directions.** In the kernel: 8192 distinct stacks and
-32768 distinct (process, stack, request) counts between reads. Samples that
+32768 distinct (process, stack, request) counts between reads. On nodes with
+more than 44 online CPUs, the counts map grows to hold one read interval of
+samples from every CPU with half again as much headroom, up to 262144 counts.
+Samples that
 cannot be recorded are counted in
 `podtrace_agent_oncpu_samples_lost_total{reason}`. In the agent: at most 200
 workloads per node, 4096 distinct stacks per workload, and for requests, 8192

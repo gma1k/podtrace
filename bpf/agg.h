@@ -47,6 +47,8 @@ struct {
 struct agg_config {
 	u32 cgroup_row_budget;
 	u32 generation;
+	u32 rows_pressure;
+	u32 cgroup_row_floor;
 };
 
 struct {
@@ -68,9 +70,17 @@ struct {
 	__uint(max_entries, 16384);
 } agg_cgroup_rows SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__type(key, u32);
+	__type(value, struct agg_cgroup_rows_value);
+	__uint(max_entries, 1);
+} agg_rows_total SEC(".maps");
+
 #define AGG_STAT_ROWS_CREATED  0
 #define AGG_STAT_PEER_COLLAPSED 1
-#define AGG_STAT_COUNT         2
+#define AGG_STAT_BUCKET_COARSENED 2
+#define AGG_STAT_COUNT         3
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -180,14 +190,33 @@ static __always_inline void agg_stat_inc(u32 index)
 		*count += 1;
 }
 
+static const u32 agg_single_key = 0;
+
 static __always_inline int agg_cgroup_over_budget(u64 cgroup_id, const struct agg_config *cfg)
 {
 	if (!cfg || cfg->cgroup_row_budget == 0)
 		return 0;
 	struct agg_cgroup_rows_value *rows = bpf_map_lookup_elem(&agg_cgroup_rows, &cgroup_id);
-	if (!rows || rows->generation != cfg->generation)
+	u32 own = rows && rows->generation == cfg->generation ? rows->rows : 0;
+	if (own >= cfg->cgroup_row_budget)
+		return 1;
+	if (cfg->rows_pressure == 0 || own < cfg->cgroup_row_floor)
 		return 0;
-	return rows->rows >= cfg->cgroup_row_budget;
+	struct agg_cgroup_rows_value *total = bpf_map_lookup_elem(&agg_rows_total, &agg_single_key);
+	return total && total->generation == cfg->generation && total->rows >= cfg->rows_pressure;
+}
+
+static __always_inline void agg_rows_total_created(const struct agg_config *cfg)
+{
+	struct agg_cgroup_rows_value *total = bpf_map_lookup_elem(&agg_rows_total, &agg_single_key);
+	if (!total)
+		return;
+	if (total->generation == cfg->generation) {
+		__sync_fetch_and_add(&total->rows, 1);
+		return;
+	}
+	total->generation = cfg->generation;
+	total->rows = 1;
 }
 
 static __always_inline void agg_cgroup_row_created(u64 cgroup_id, const struct agg_config *cfg)
@@ -195,6 +224,7 @@ static __always_inline void agg_cgroup_row_created(u64 cgroup_id, const struct a
 	agg_stat_inc(AGG_STAT_ROWS_CREATED);
 	if (!cfg || cfg->cgroup_row_budget == 0)
 		return;
+	agg_rows_total_created(cfg);
 	struct agg_cgroup_rows_value *rows = bpf_map_lookup_elem(&agg_cgroup_rows, &cgroup_id);
 	if (rows && rows->generation == cfg->generation) {
 		__sync_fetch_and_add(&rows->rows, 1);
@@ -238,13 +268,23 @@ static __always_inline int agg_record_in(void *map, u64 cgroup_id, u8 event_type
 	if (!val) {
 		const struct agg_config *cfg = NULL;
 		if (budgeted) {
-			u32 zero = 0;
-			cfg = bpf_map_lookup_elem(&agg_config, &zero);
-			if (agg_key_has_peer(&key) && agg_cgroup_over_budget(cgroup_id, cfg)) {
-				__builtin_memset(key.peer_addr, 0, sizeof(key.peer_addr));
-				key.peer_port = 0;
-				agg_stat_inc(AGG_STAT_PEER_COLLAPSED);
-				val = bpf_map_lookup_elem(map, &key);
+			cfg = bpf_map_lookup_elem(&agg_config, &agg_single_key);
+			if (agg_cgroup_over_budget(cgroup_id, cfg)) {
+				int folded = 0;
+				if (agg_key_has_peer(&key)) {
+					__builtin_memset(key.peer_addr, 0, sizeof(key.peer_addr));
+					key.peer_port = 0;
+					agg_stat_inc(AGG_STAT_PEER_COLLAPSED);
+					folded = 1;
+				}
+				if (key.bucket != AGG_BUCKET_NONE &&
+				    (key.bucket & (AGG_SCHEMA_STEPS - 1)) != AGG_SCHEMA_STEPS - 1) {
+					key.bucket |= AGG_SCHEMA_STEPS - 1;
+					agg_stat_inc(AGG_STAT_BUCKET_COARSENED);
+					folded = 1;
+				}
+				if (folded)
+					val = bpf_map_lookup_elem(map, &key);
 			}
 		}
 		if (!val) {

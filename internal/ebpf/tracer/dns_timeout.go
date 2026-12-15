@@ -3,6 +3,7 @@ package tracer
 import (
 	"bytes"
 	"context"
+	"math"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -42,6 +43,7 @@ const (
 	dnsTimeoutThresholdNS   = 5 * uint64(time.Second)
 	dnsTimeoutSweepEvery    = 2 * time.Second
 	dnsInflightCountMapName = "dns_inflight_cgroup"
+	dnsInflightTotalMapName = "dns_inflight_total"
 )
 
 func monotonicNowNS() uint64 {
@@ -68,6 +70,7 @@ func (t *Tracer) runDNSTimeoutSweeper(ctx context.Context, eventChan chan<- *eve
 		case <-ticker.C:
 			t.sweepDNSTimeouts(ctx, eventChan)
 			t.recordDNSDrops()
+			t.refreshDNSNamePressure()
 		}
 	}
 }
@@ -171,11 +174,11 @@ type dnsInflightCountMap interface {
 }
 
 // syncDNSInflightCounts rewrites each cgroup's count of in-flight queries
-// from the walk the sweep just did. The probes keep the count as they add
-// and answer queries, but the entries the sweep removes and the ones the
-// map evicts are invisible to them, so without this the count would only
-// grow and eventually refuse every new query of that cgroup.
+// from the walk the sweep just did.
 func (t *Tracer) syncDNSInflightCounts(live map[uint64]int32) {
+	if total := t.collection.Maps[dnsInflightTotalMapName]; total != nil {
+		writeDNSInflightTotal(total, live)
+	}
 	m := t.collection.Maps[dnsInflightCountMapName]
 	if m == nil {
 		return
@@ -183,10 +186,19 @@ func (t *Tracer) syncDNSInflightCounts(live map[uint64]int32) {
 	syncDNSInflightCountsFrom(m.Iterate(), m, live)
 }
 
+// writeDNSInflightTotal stores the node-wide number of queries in flight.
+func writeDNSInflightTotal(m dnsInflightCountMap, live map[uint64]int32) {
+	var total int64
+	for _, count := range live {
+		if count > 0 {
+			total += int64(count)
+		}
+	}
+	_ = m.Put(uint32(0), int32(min(total, math.MaxInt32)))
+}
+
 // syncDNSInflightCountsFrom rewrites the counts from live, removing the
-// cgroups iter lists that have nothing in flight any more. A failed walk
-// writes nothing, since it may have missed cgroups whose stale counts would
-// then stay.
+// cgroups iter lists that have nothing in flight any more.
 func syncDNSInflightCountsFrom(iter dnsMapIterator, m dnsInflightCountMap, live map[uint64]int32) {
 	var cgroup uint64
 	var count int32

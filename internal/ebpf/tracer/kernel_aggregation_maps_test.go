@@ -14,8 +14,8 @@ func kernelAggMaps(t *testing.T, names ...string) *ebpf.Collection {
 	specs := map[string]*ebpf.MapSpec{
 		kernelagg.MapName:        {Type: ebpf.LRUHash, KeySize: 40, ValueSize: 24, MaxEntries: 16},
 		kernelagg.EnabledMapName: {Type: ebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1},
-		kernelagg.ConfigMapName:  {Type: ebpf.Array, KeySize: 4, ValueSize: 8, MaxEntries: 1},
-		kernelagg.StatsMapName:   {Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 8, MaxEntries: 2},
+		kernelagg.ConfigMapName:  {Type: ebpf.Array, KeySize: 4, ValueSize: 16, MaxEntries: 1},
+		kernelagg.StatsMapName:   {Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 8, MaxEntries: 3},
 	}
 	coll := &ebpf.Collection{Maps: map[string]*ebpf.Map{}}
 	t.Cleanup(coll.Close)
