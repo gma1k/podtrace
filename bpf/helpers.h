@@ -272,10 +272,20 @@ static __always_inline int scratch_held(u32 slot) {
 	return owner && *owner == bpf_get_current_pid_tgid();
 }
 
+static const u32 events_ring_drop_key = 0;
+
+static __always_inline void events_ring_drop_inc(void) {
+	u64 *count = bpf_map_lookup_elem(&events_ring_drops, &events_ring_drop_key);
+	if (count)
+		*count += 1;
+}
+
 static __always_inline long emit_event(struct event *e) {
 	struct event *rec = bpf_ringbuf_reserve(&events, sizeof(*rec), 0);
-	if (!rec)
+	if (!rec) {
+		events_ring_drop_inc();
 		return -1;
+	}
 	if (bpf_probe_read_kernel(rec, sizeof(*rec), e) != 0 || !event_buf_intact(e)) {
 		bpf_ringbuf_discard(rec, 0);
 		return -1;
@@ -342,7 +352,29 @@ static __always_inline struct event *get_event_buf(void) {
 	return e;
 }
 
-static inline void capture_user_stack_slot(void *ctx, u32 pid, u32 tid, struct event *e, u32 slot) {
+static const u32 stack_owner_task_key = SCRATCH_OWNER_STACK_TASK;
+static const u32 stack_owner_softirq_key = SCRATCH_OWNER_STACK_SOFTIRQ;
+
+static __always_inline u64 *stack_buffer_owner(u32 slot) {
+	if (slot == EVENT_BUF_SOFTIRQ)
+		return bpf_map_lookup_elem(&scratch_owner, &stack_owner_softirq_key);
+	return bpf_map_lookup_elem(&scratch_owner, &stack_owner_task_key);
+}
+
+static __always_inline void stack_buffer_claim(u32 slot) {
+	u64 *owner = stack_buffer_owner(slot);
+	if (owner)
+		*owner = bpf_get_current_pid_tgid();
+	asm volatile("" ::: "memory");
+}
+
+static __always_inline int stack_buffer_held(u32 slot) {
+	asm volatile("" ::: "memory");
+	u64 *owner = stack_buffer_owner(slot);
+	return owner && *owner == bpf_get_current_pid_tgid();
+}
+
+static __always_inline void capture_user_stack_slot(void *ctx, u32 pid, u32 tid, struct event *e, u32 slot) {
 	if (!e) {
 		return;
 	}
@@ -351,6 +383,7 @@ static inline void capture_user_stack_slot(void *ctx, u32 pid, u32 tid, struct e
 		e->stack_key = 0;
 		return;
 	}
+	stack_buffer_claim(slot);
 	trace->nr = 0;
 	int sz = bpf_get_stack(ctx, trace->ips, sizeof(trace->ips), BPF_F_USER_STACK);
 	if (sz <= 0) {
@@ -362,7 +395,7 @@ static inline void capture_user_stack_slot(void *ctx, u32 pid, u32 tid, struct e
 	trace->nr = nr_frames > max_frames ? max_frames : nr_frames;
 	u64 key = build_stack_key(pid, tid, e->timestamp);
 	bpf_map_update_elem(&stack_traces, &key, trace, BPF_ANY);
-	if (!event_buf_owned(e)) {
+	if (!stack_buffer_held(slot) || !event_buf_owned(e)) {
 		bpf_map_delete_elem(&stack_traces, &key);
 		e->stack_key = 0;
 		return;

@@ -116,6 +116,19 @@ var buildIDStacksAvailable = func() bool {
 	return true
 }
 
+// raiseOnCPUCounts sizes the on-CPU counts map for the node's CPUs, so a
+// node with many busy CPUs does not fill it within one drain interval and
+// lose every other workload's samples.
+func raiseOnCPUCounts(spec *ebpf.CollectionSpec, cpus int) {
+	m, ok := spec.Maps[oncpu.CountsMapName]
+	if !ok || m.Type != ebpf.Hash {
+		return
+	}
+	if want := oncpu.CountEntriesFor(cpus); m.MaxEntries < want {
+		m.MaxEntries = want
+	}
+}
+
 // recordOnCPUStacksWithBuildIDs makes the sampler's stack map record each
 // frame as the build ID of the file it was executing and the offset into it,
 // converted by the kernel at the moment of the sample.

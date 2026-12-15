@@ -102,6 +102,7 @@ int sockops_rtt(struct bpf_sock_ops *skops)
 
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e) {
+		events_ring_drop_inc();
 		return 0;
 	}
 	__builtin_memset(e, 0, sizeof(*e));

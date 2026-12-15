@@ -15,6 +15,16 @@ eBPF maps are used for communication between kernel and user space:
    - Size: 2 MB (2048 KB)
    - Purpose: Transfer event data from kernel to user space
    - One-way: Kernel writes, user space reads
+   - A record that finds the ring full is counted in `events_ring_drops`
+     and reported as
+     `podtrace_agent_kernel_events_dropped_total{reason="ringbuf_full"}`
+
+Before Linux 6.16, a CPU that inserts into a shared `LRU_HASH` map keeps up
+to 128 free nodes for itself, and an insert that finds the shared free list
+short evicts live entries even when the map is nearly empty. On such
+kernels the agent raises every LRU map smaller than 256 entries per CPU to
+that size at load, cheapest first, within 64 MiB of extra map memory, and
+logs any map it had to leave smaller.
 
 2. **Start Times (`start_times`)**
    - Type: `BPF_MAP_TYPE_HASH`
@@ -220,11 +230,15 @@ Uprobes attach to user-space functions:
   - Egress: a query waits in `dns_inflight` under its cgroup and id; a
     retransmission under the same id keeps the first send as the start and
     moves only `last_ns`. Each cgroup may hold at most 4096 queries in
-    flight (`dns_inflight_cgroup`), and the map holds four times that, so a
-    pod spraying queries at a dead resolver cannot evict another pod's
-    pending lookups; queries past the budget count in
-    `podtrace_dns_drops_total`. The timeout sweep rewrites each cgroup's
-    count from what it finds in the map
+    flight (`dns_inflight_cgroup`), and the map holds four times that. The
+    node-wide total is kept too (`dns_inflight_total`): once it reaches
+    three quarters of the map, a cgroup that already has 256 queries in
+    flight gets no more until some are answered or time out, while cgroups
+    below 256 still get theirs. So pods spraying queries at a dead resolver,
+    even from several containers, cannot evict another pod's pending
+    lookups; refused queries count in `podtrace_dns_drops_total`. The
+    timeout sweep rewrites each cgroup's count and the total from what it
+    finds in the map
   - Ingress: the answer pairs with its query, and its rcode becomes the
     answer class in the aggregation variant (NOERROR, NXDOMAIN, SERVFAIL,
     REFUSED, other), with the error bit for every class but NOERROR and
@@ -237,8 +251,11 @@ Uprobes attach to user-space functions:
     the name that slot held before, unless that name was written again
     since. A pod resolving thousands of names therefore only replaces its
     own oldest names, never another pod's. The maps hold four times the
-    per-cgroup budget, and their LRU only steps in past that, or for cgroups
-    that are gone. Two CPUs answering for the same cgroup at the same instant
+    per-cgroup budget. The agent counts them every 10 s, and once a map is
+    three quarters full, each new name also drops the same cgroup's name
+    from 1024 slots back, so pods with many names keep only their newest
+    1024 per writer while pods with fewer keep all of theirs. The LRU then
+    only steps in for cgroups that are gone. Two CPUs answering for the same cgroup at the same instant
     can share a slot, which leaves one of the two names to the LRU. The
     names are stored even when the event ring is full and the answer's
     event is dropped. With full DNS answers on, the decoder stores every
@@ -568,6 +585,10 @@ records the acquiring task in `owner` before clearing the event, and
 `emit_event()` reserves the ring record, copies the event into it, and only
 then checks the owner, so a record the slot lost while being copied is
 discarded too. `agg_absorbed()` and the stack capture run the same check.
+The stack capture also owns its per-CPU stack buffer: it records itself in
+`scratch_owner` before `bpf_get_stack()` and keeps the stored stack only if
+it still owns both the buffer and the event afterwards, so a preempting
+task's stack is never filed under another task's event.
 Keeping the owner beside the event, rather than in a second map, costs no
 extra lookup and no stack: the deep L7 programs sit close to the 512-byte
 stack limit on kernels before 6.13. Discards count in `races`; the agent

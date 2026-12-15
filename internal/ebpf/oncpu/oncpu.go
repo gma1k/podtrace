@@ -14,11 +14,33 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cilium/ebpf"
 )
 
 const SampleHz = 99
+
+// DrainInterval is how often the agent drains the counts map.
+const DrainInterval = 5 * time.Second
+
+// MinCountEntries is the counts map's compiled size; MaxCountEntries bounds
+// how far CountEntriesFor raises it.
+const (
+	MinCountEntries = 32768
+	MaxCountEntries = 262144
+)
+
+// CountEntriesFor sizes the counts map so that one drain interval of
+// samples on every CPU fits with half again as much headroom, even when
+// each sample belongs to a different request and so takes its own row.
+func CountEntriesFor(cpus int) uint32 {
+	if cpus <= 0 {
+		return MinCountEntries
+	}
+	need := uint64(cpus) * SampleHz * uint64(DrainInterval/time.Second) * 3 / 2
+	return uint32(min(max(need, MinCountEntries), MaxCountEntries))
+}
 
 // Map and program names this package binds to, as declared in bpf/maps.h and
 // bpf/oncpu.c.
@@ -515,6 +537,12 @@ func attach(progFD int) (*Sampler, error) {
 		return nil, firstErr
 	}
 	return s, nil
+}
+
+// OnlineCPUCount is how many CPUs the sampler runs on.
+func OnlineCPUCount() (int, error) {
+	cpus, err := onlineCPUs()
+	return len(cpus), err
 }
 
 // onlineCPUs parses the kernel's online CPU list, such as "0-3,5,7-8".

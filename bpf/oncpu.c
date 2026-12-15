@@ -68,11 +68,8 @@ static __always_inline int oncpu_thread_live(struct oncpu_thread_request *r)
 		struct h2_stream_state *st = bpf_map_lookup_elem(&h2_streams, &k);
 		return st && st->start_ns == correlation_id;
 	}
-	if (r->kind == ONCPU_KIND_H3) {
-		struct h3_adapter_stream_key k = h3_adapter_key(r->conn, r->stream);
-		struct h3_txn_record *st = bpf_map_lookup_elem(&h3_adapter_streams, &k);
-		return st && st->flags == H3_ADAPTER_KIND_ARRIVAL && st->timestamp == correlation_id;
-	}
+	if (r->kind == ONCPU_KIND_H3)
+		return oncpu_h3_request_live(r->conn, r->stream, correlation_id);
 	u64 conn = r->conn;
 	struct http_req *live = bpf_map_lookup_elem(&http_reqs, &conn);
 	return live && !live->answered && live->start_ns == correlation_id;
@@ -141,8 +138,10 @@ __noinline int podtrace_emit_request_done(u64 correlation_id, u64 latency_ns, u3
 	if (!cgroup_allows(cgroup_id))
 		return 0;
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-	if (!e)
+	if (!e) {
+		events_ring_drop_inc();
 		return 0;
+	}
 	__builtin_memset(e, 0, sizeof(*e));
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	e->cgroup_id = cgroup_id;

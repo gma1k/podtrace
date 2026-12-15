@@ -18,6 +18,13 @@ struct {
 	__uint(max_entries, 2 * 1024 * 1024);
 } events SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, u64);
+} events_ring_drops SEC(".maps");
+
 enum probe_pair {
 	PAIR_TCP_CONNECT_V4 = 1,
 	PAIR_TCP_CONNECT_V6,
@@ -158,6 +165,8 @@ struct dns_query_state {
 };
 
 #define DNS_INFLIGHT_CGROUP_BUDGET 4096
+#define DNS_INFLIGHT_CGROUP_FLOOR  256
+#define DNS_INFLIGHT_PRESSURE      (3 * DNS_INFLIGHT_CGROUP_BUDGET)
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -173,12 +182,22 @@ struct {
 	__type(value, s32);
 } dns_inflight_cgroup SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, s32);
+} dns_inflight_total SEC(".maps");
+
 struct dns_resolved_key {
 	u64 cgroup_id;
 	u32 ip;
 	u32 _pad;
 };
 #define DNS_RESOLVED_CGROUP_BUDGET 8192
+#define DNS_RESOLVED_CGROUP_FLOOR  1024
+#define DNS_NAME_PRESSURE_V4 0
+#define DNS_NAME_PRESSURE_V6 1
 #define DNS_NAME_NO_SLOT 0xffffffffU
 #define DNS_NAME_WRITER_KERNEL 0
 #define DNS_NAME_WRITER_USER 1
@@ -224,6 +243,13 @@ struct {
 	__type(key, struct dns_name_slot_key);
 	__type(value, struct dns_name_addr);
 } dns_name_slots SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 2);
+	__type(key, u32);
+	__type(value, u32);
+} dns_name_pressure SEC(".maps");
 
 struct dns_name_cursor_key {
 	u64 cgroup_id;
@@ -281,6 +307,21 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 2 * 1024 * 1024);
 } dns_payload_events SEC(".maps");
+
+#define DNS_PAYLOAD_CGROUP_MAX_RECORDS 256
+#define DNS_PAYLOAD_CGROUP_WINDOW_NS   1000000000ULL
+
+struct dns_payload_budget {
+	u64 window_start;
+	u64 count;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, struct dns_payload_budget);
+} dns_payload_budgets SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -671,7 +712,9 @@ struct event_slot {
 #define SCRATCH_OWNER_HTTP_SCAN 0
 #define SCRATCH_OWNER_GRPC_GO   1
 #define SCRATCH_OWNER_H3_TXN    2
-#define SCRATCH_OWNER_SLOTS     3
+#define SCRATCH_OWNER_STACK_TASK    3
+#define SCRATCH_OWNER_STACK_SOFTIRQ 4
+#define SCRATCH_OWNER_SLOTS     5
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -1162,6 +1205,9 @@ struct h3_conn_key {
 	u64 tgid;
 	u64 conn;
 };
+
+_Static_assert(__builtin_offsetof(struct h3_adapter_stream_key, conn) == __builtin_offsetof(struct h3_conn_key, conn),
+	       "an h3_adapter_stream_key must start with its h3_conn_key");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);

@@ -31,6 +31,11 @@ var (
 	btfAvailable = isBTFAvailable
 )
 
+// RunningKernelVersion returns the version of the kernel podtrace runs on.
+func RunningKernelVersion() (KernelVersion, error) {
+	return runningKernelVersion()
+}
+
 // KernelVersion holds the parsed major.minor kernel version.
 type KernelVersion struct {
 	Major int

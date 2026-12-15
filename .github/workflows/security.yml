@@ -49,7 +49,7 @@ jobs:
           cache: true
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -84,7 +84,7 @@ jobs:
 
       - name: Upload gosec SARIF results
         if: matrix.language == 'go'
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: gosec-results.sarif
           category: gosec
@@ -95,7 +95,7 @@ jobs:
           make internal/ebpf/embedded/podtrace.amd64.bpf.o BPF_GOARCH=amd64
 
       - name: Analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
 
   govulncheck:
     name: govulncheck
@@ -117,7 +117,7 @@ jobs:
           cache: true
 
       - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   workflow-lint:
     name: workflow lint
@@ -149,7 +149,7 @@ jobs:
 
       - name: Upload zizmor SARIF
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: zizmor.sarif
           category: zizmor
@@ -178,7 +178,7 @@ jobs:
           persist-credentials: false
 
       - name: Install semgrep
-        run: pipx install semgrep==1.188.0
+        run: pipx install semgrep==1.189.0
 
       - name: Run semgrep (SARIF, advisory)
         run: |
@@ -190,7 +190,7 @@ jobs:
           test -s semgrep.sarif || echo '{"version":"2.1.0","runs":[]}' > semgrep.sarif
 
       - name: Upload semgrep SARIF
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -234,7 +234,7 @@ jobs:
             --severity HIGH,CRITICAL --exit-code 0 --no-progress .
 
       - name: Upload Trivy SARIF
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: trivy.sarif
           category: trivy
@@ -272,7 +272,7 @@ jobs:
         run: python3 .github/scripts/cppcheck_to_sarif.py cppcheck.xml cppcheck.sarif
 
       - name: Upload cppcheck SARIF
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: cppcheck.sarif
           category: cppcheck

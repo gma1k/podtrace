@@ -5,6 +5,7 @@
 
 #include "common.h"
 #include "maps.h"
+#include "helpers.h"
 
 #define ONCPU_FLAG_SAMPLER  1
 #define ONCPU_FLAG_REQUESTS 2
@@ -38,6 +39,16 @@ static __always_inline void oncpu_record_done(u64 correlation_id, u64 latency_ns
 		.cgroup_id = bpf_get_current_cgroup_id(),
 	};
 	bpf_map_update_elem(&oncpu_requests_done, &correlation_id, &done, BPF_ANY);
+}
+
+static __always_inline int oncpu_h3_request_live(u64 conn, u64 stream, u64 correlation_id)
+{
+	struct h3_adapter_stream_key k = { .tgid = agent_ns_tgid(), .conn = conn, .stream_id = stream };
+	u64 *deleted = bpf_map_lookup_elem(&h3_conn_epoch, &k);
+	if (deleted && *deleted >= correlation_id)
+		return 0;
+	struct h3_txn_record *st = bpf_map_lookup_elem(&h3_adapter_streams, &k);
+	return st && st->flags == H3_ADAPTER_KIND_ARRIVAL && st->timestamp == correlation_id;
 }
 
 static __always_inline int oncpu_request_open(struct oncpu_thread_request *r, u64 now)

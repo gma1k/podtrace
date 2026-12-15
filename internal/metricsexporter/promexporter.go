@@ -860,6 +860,12 @@ func RecordRingBufferDrop() {
 	ringBufferDropsCounter.Inc()
 }
 
+// RecordRingBufferDrops counts records the kernel could not write because
+// the events ring buffer was full.
+func RecordRingBufferDrops(n uint64) {
+	ringBufferDropsCounter.Add(float64(n))
+}
+
 // RecordFilteredEventDrop counts an event dropped because the userspace
 // filtered-event channel was full. This is a different failure mode from
 // a kernel ring-buffer drop and must not inflate that metric.

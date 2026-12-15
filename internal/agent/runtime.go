@@ -559,11 +559,10 @@ func drainKernelMetrics(ctx context.Context, backend tracer.TracerBackend, sink 
 	}
 }
 
-var onCPUDrainInterval = 5 * time.Second
+var onCPUDrainInterval = oncpu.DrainInterval
 
 // drainOnCPUSamples starts the fixed-rate on-CPU sampler and feeds what it
-// counts to the continuous profiler. Where it cannot start, the profiler keeps
-// the sched_switch stacks it already reads, and says so in its profile.
+// counts to the continuous profiler.
 func drainOnCPUSamples(ctx context.Context, backend tracer.TracerBackend, profiler *profiling.ContinuousProfiler, metrics *Metrics, logger logr.Logger) error {
 	if profiler == nil {
 		return nil

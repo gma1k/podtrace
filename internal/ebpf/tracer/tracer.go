@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -57,6 +58,7 @@ import (
 	"github.com/gma1k/podtrace/internal/safeconv"
 	"github.com/gma1k/podtrace/internal/sanitize"
 	"github.com/gma1k/podtrace/internal/sysfs"
+	"github.com/gma1k/podtrace/internal/system"
 	"github.com/gma1k/podtrace/internal/validation"
 )
 
@@ -133,6 +135,9 @@ type Tracer struct {
 	lastDNSDrops                  uint64
 	dropReport                    atomic.Pointer[dropReportFn]
 	eventSlotRaces                atomic.Uint64
+	eventsRingDrops               atomic.Uint64
+	dnsNamePressureSweeps         atomic.Uint64
+	dnsNamePressure               [len(dnsNameStores)]atomic.Bool
 	httpPipelineDrops             [len(httpPipelineDropReasons)]atomic.Uint64
 	cgroupPaths                   atomic.Pointer[[]string]
 	useUserspaceCgroupFilter      atomic.Bool
@@ -924,6 +929,12 @@ func NewTracer(tracerOpts ...Option) (*Tracer, error) {
 	}
 	if cpus, err := ebpf.PossibleCPU(); err == nil {
 		raiseSharedLRUMaps(spec, cpus)
+		if kernel, kerr := system.RunningKernelVersion(); kerr == nil {
+			raiseLRUMapsForFreeLists(spec, cpus, kernel)
+		}
+	}
+	if cpus, err := oncpu.OnlineCPUCount(); err == nil {
+		raiseOnCPUCounts(spec, cpus)
 	}
 	recordOnCPUStacksWithBuildIDs(spec)
 
@@ -3064,6 +3075,7 @@ func (t *Tracer) publishL7DecoderStats() {
 func (t *Tracer) pollBPFMapUtilization() {
 	t.publishL7DecoderStats()
 	t.pollEventSlotRaces()
+	t.pollEventsRingDrops()
 	t.pollHTTPPipelineDrops()
 	if t.collection == nil {
 		return
@@ -3078,18 +3090,44 @@ func (t *Tracer) pollBPFMapUtilization() {
 		if err != nil || info.MaxEntries == 0 {
 			continue
 		}
-		count, ok := batchCountMapEntries(m)
-		if !ok {
-			count = 0
-			var key, val []byte
-			iter := m.Iterate()
-			for iter.Next(&key, &val) {
-				count++
-			}
-		}
+		count, _ := countMapEntries(m)
 		ratio := float64(count) / float64(info.MaxEntries)
 		metricsexporter.RecordBPFMapUtilization(name, ratio)
 	}
+}
+
+// countMapEntries counts a map's live entries, in batches where the kernel
+// supports it and key by key otherwise.
+func countMapEntries(m *ebpf.Map) (uint32, bool) {
+	if count, ok := batchCountMapEntries(m); ok {
+		return count, true
+	}
+	return walkCountMapEntries(m)
+}
+
+// walkCountMapEntries counts a map's keys with get_next_key.
+func walkCountMapEntries(m *ebpf.Map) (uint32, bool) {
+	ks := int(m.KeySize())
+	if ks == 0 {
+		return 0, false
+	}
+	key := make([]byte, ks)
+	next := make([]byte, ks)
+	var prev any
+	var count uint32
+	for count < m.MaxEntries() {
+		err := m.NextKey(prev, next)
+		if errors.Is(err, ebpf.ErrKeyNotExist) {
+			return count, true
+		}
+		if err != nil {
+			return 0, false
+		}
+		count++
+		copy(key, next)
+		prev = key
+	}
+	return count, true
 }
 
 // batchCountMapEntries counts a map's live entries using BPF_MAP_LOOKUP_BATCH,
@@ -3100,9 +3138,13 @@ func batchCountMapEntries(m *ebpf.Map) (uint32, bool) {
 	if ks == 0 || vs == 0 {
 		return 0, false
 	}
+	switch m.Type() {
+	case ebpf.PerCPUHash, ebpf.PerCPUArray, ebpf.LRUCPUHash:
+		return 0, false
+	}
 	const batch = 256
-	keys := make([]byte, batch*ks)
-	vals := make([]byte, batch*vs)
+	keys := reflect.MakeSlice(reflect.SliceOf(reflect.ArrayOf(ks, reflect.TypeFor[byte]())), batch, batch).Interface()
+	vals := reflect.MakeSlice(reflect.SliceOf(reflect.ArrayOf(vs, reflect.TypeFor[byte]())), batch, batch).Interface()
 	var cursor ebpf.MapBatchCursor
 	var count uint32
 	for {
@@ -3459,15 +3501,38 @@ func (t *Tracer) SetKernelAggregationMode(mode kernelagg.Mode) error {
 	}
 	if mode != kernelagg.ModeOff {
 		if cfg := t.collection.Maps[kernelagg.ConfigMapName]; cfg != nil {
-			budget := config.ClampUint32(config.WorkloadMetricsContainerRowBudget)
-			if err := kernelagg.SetCgroupRowBudget(cfg, budget); err != nil {
-				logger.Warn("Could not set the per-cgroup row budget of the kernel aggregation map; "+
-					"one workload with many peers can evict other workloads' rows",
-					zap.Error(err))
+			var capacity uint32
+			if rows := t.collection.Maps[kernelagg.MapName]; rows != nil {
+				capacity = rows.MaxEntries()
 			}
+			applyKernelAggRowLimits(cfg, capacity, config.ClampUint32(config.WorkloadMetricsContainerRowBudget))
 		}
 	}
 	return kernelagg.SetMode(m, mode)
+}
+
+// kernelAggConfigMap is the part of the aggregation config map the row
+// limits are written to.
+type kernelAggConfigMap interface {
+	Lookup(key, valueOut any) error
+	Update(key, value any, flags ebpf.MapUpdateFlags) error
+}
+
+// applyKernelAggRowLimits sets the per-cgroup row budget of the kernel
+// aggregation map, and the node-wide point past which cgroups with many rows
+// are folded, for a map of capacity rows.
+func applyKernelAggRowLimits(cfg kernelAggConfigMap, capacity, budget uint32) {
+	if err := kernelagg.SetCgroupRowBudget(cfg, budget); err != nil {
+		logger.Warn("Could not set the per-cgroup row budget of the kernel aggregation map; "+
+			"one workload with many peers can evict other workloads' rows",
+			zap.Error(err))
+	}
+	pressure, floor := kernelagg.RowPressureFor(capacity, budget)
+	if err := kernelagg.SetRowPressure(cfg, pressure, floor); err != nil {
+		logger.Warn("Could not set the node-wide row pressure of the kernel aggregation map; "+
+			"workloads spread over many containers can evict other workloads' rows",
+			zap.Error(err))
+	}
 }
 
 // DrainKernelMetrics reads and clears the aggregation map, returning the

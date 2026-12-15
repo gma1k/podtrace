@@ -36,7 +36,8 @@ Notes:
   (`http3.MethodGet0RTT`). Only the raw `RequestStream` API
   (`SendRequestHeader`/`ReadResponse`) bypasses L7 capture.
 - **nghttp3 adapter** hooks `nghttp3_conn_submit_request` /
-  `nghttp3_conn_submit_response` / `nghttp3_conn_read_stream`; the **quiche
+  `nghttp3_conn_submit_response` / `nghttp3_conn_read_stream` /
+  `nghttp3_conn_close_stream` / `nghttp3_conn_del`; the **quiche
   adapter** hooks `quiche_h3_send_request` / `quiche_h3_send_response` /
   `quiche_h3_conn_poll` (C FFI only). Header contents of the opposite
   direction arrive via application callbacks uprobes cannot observe, but the
@@ -123,6 +124,15 @@ stream was taken over via `HTTPStream()` (WebTransport), the transaction is
 emitted with `aborted` in place of a status code, and its latency is the
 handler's run time. Aborted transactions are excluded from the status-code
 report but appear in request/endpoint counts.
+
+The nghttp3 adapter does the same from `nghttp3_conn_close_stream`: a server
+stream that closes before the application submitted a response (the peer
+reset it, or cancelled a navigation) is emitted as `aborted` with the time
+from request arrival to the close, and so is a client request whose stream
+closes before any response byte arrived. When the library frees a
+connection with `nghttp3_conn_del`, its open request ends the same way, and
+any request recorded before the free is treated as finished, so per-request
+CPU time and events stop being charged to it at once.
 
 ## Inbound header decoding
 

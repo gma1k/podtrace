@@ -130,7 +130,8 @@ func NewMetrics() *Metrics {
 			Namespace: "podtrace_agent",
 			Name:      "kernel_agg_rows_total",
 			Help: "Rows drained from the kernel metric aggregation map, by outcome: applied, unattributed, evicted (rows the kernel's LRU dropped before a drain reached them, a lower bound) " +
-				"and peer_collapsed (observations folded onto a peer-less row because their cgroup reached its per-drain row budget). Collector internal, not part of the contractual surface.",
+				"peer_collapsed (observations folded onto a peer-less row because their cgroup reached its per-drain row budget) " +
+				"and bucket_coarsened (observations of such a cgroup recorded in the top latency bucket of their power of two). Collector internal, not part of the contractual surface.",
 		}, []string{"outcome"}),
 		KernelDrainedAt: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: "podtrace_agent",
@@ -765,6 +766,9 @@ func (m *Metrics) RecordKernelAggPressure(p kernelagg.Pressure) {
 	}
 	if p.PeerCollapsed > prev.PeerCollapsed {
 		m.KernelAggRows.WithLabelValues("peer_collapsed").Add(float64(p.PeerCollapsed - prev.PeerCollapsed))
+	}
+	if p.BucketCoarsened > prev.BucketCoarsened {
+		m.KernelAggRows.WithLabelValues("bucket_coarsened").Add(float64(p.BucketCoarsened - prev.BucketCoarsened))
 	}
 }
 

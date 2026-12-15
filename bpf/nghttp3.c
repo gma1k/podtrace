@@ -226,10 +226,24 @@ static __always_inline int h3_adapter_stream_was_finished(struct h3_adapter_stre
 	return 0;
 }
 
+static __always_inline struct h3_txn_record *
+h3_adapter_live_stream(struct h3_adapter_stream_key *k, u64 conn)
+{
+	struct h3_txn_record *st = bpf_map_lookup_elem(&h3_adapter_streams, k);
+	if (!st)
+		return NULL;
+	u64 deleted = h3_adapter_epoch(conn);
+	if (deleted && st->timestamp <= deleted) {
+		bpf_map_delete_elem(&h3_adapter_streams, k);
+		return NULL;
+	}
+	return st;
+}
+
 static __always_inline void h3_adapter_first_inbound(u64 conn, u64 stream_id)
 {
 	struct h3_adapter_stream_key k = h3_adapter_key(conn, stream_id);
-	struct h3_txn_record *st = bpf_map_lookup_elem(&h3_adapter_streams, &k);
+	struct h3_txn_record *st = h3_adapter_live_stream(&k, conn);
 	if (!st) {
 		if ((stream_id & 3) != 0)
 			return;
@@ -276,7 +290,7 @@ static __always_inline void h3_adapter_respond(struct h3_txn_record *rec,
 	rec->adapter_conn = conn;
 	rec->adapter_stream = stream_id;
 	struct h3_adapter_stream_key k = h3_adapter_key(conn, stream_id);
-	struct h3_txn_record *st = bpf_map_lookup_elem(&h3_adapter_streams, &k);
+	struct h3_txn_record *st = h3_adapter_live_stream(&k, conn);
 	if (st && st->flags == H3_ADAPTER_KIND_ARRIVAL) {
 		rec->timestamp = st->timestamp;
 		rec->latency_ns = now > st->timestamp ? now - st->timestamp : 0;
@@ -284,6 +298,31 @@ static __always_inline void h3_adapter_respond(struct h3_txn_record *rec,
 	}
 	h3_adapter_stream_finished(&k, conn);
 	h3_adapter_emit(rec, 0, H3_TXN_F_RESP_ONLY, 1);
+}
+
+static __always_inline void h3_adapter_abandon(u64 conn, u64 stream_id)
+{
+	struct h3_adapter_stream_key k = h3_adapter_key(conn, stream_id);
+	struct h3_txn_record *st = h3_adapter_live_stream(&k, conn);
+	if (!st)
+		return;
+	u64 now = bpf_ktime_get_ns();
+	st->latency_ns = now > st->timestamp ? now - st->timestamp : 0;
+	st->status = 0;
+	if (st->flags == H3_ADAPTER_KIND_ARRIVAL) {
+		oncpu_finish_thread_request(ONCPU_KIND_H3, conn, st->timestamp, st->latency_ns);
+		h3_adapter_emit(st, 0, H3_TXN_F_RESP_ONLY | H3_TXN_F_ABORTED, 0);
+	} else if (st->flags == H3_ADAPTER_KIND_REQUEST) {
+		h3_adapter_emit(st, 1, H3_TXN_F_ABORTED, 0);
+	}
+	h3_adapter_stream_finished(&k, conn);
+}
+
+static __always_inline void h3_adapter_abandon_conn_request(u64 conn)
+{
+	struct oncpu_thread_request *r = bpf_map_lookup_elem(&oncpu_conn_requests, &conn);
+	if (r && r->kind == ONCPU_KIND_H3)
+		h3_adapter_abandon(conn, r->stream);
 }
 
 SEC("uprobe/nghttp3_submit_request")
@@ -440,6 +479,15 @@ int uprobe_nghttp3_read_stream(struct pt_regs *ctx)
 	return 0;
 }
 
+SEC("uprobe/nghttp3_conn_close_stream")
+int uprobe_nghttp3_close_stream(struct pt_regs *ctx)
+{
+	if (!http_should_trace())
+		return 0;
+	h3_adapter_abandon((u64)PT_REGS_PARM1(ctx), (u64)PT_REGS_PARM2(ctx));
+	return 0;
+}
+
 SEC("uprobe/nghttp3_conn_del")
 int uprobe_nghttp3_conn_del(struct pt_regs *ctx)
 {
@@ -448,6 +496,7 @@ int uprobe_nghttp3_conn_del(struct pt_regs *ctx)
 	u64 conn = (u64)PT_REGS_PARM1(ctx);
 	if (!conn)
 		return 0;
+	h3_adapter_abandon_conn_request(conn);
 	struct h3_conn_key ck = { .tgid = agent_ns_tgid(), .conn = conn };
 	u64 epoch = bpf_ktime_get_ns();
 	bpf_map_update_elem(&h3_conn_epoch, &ck, &epoch, BPF_ANY);

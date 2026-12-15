@@ -53,7 +53,7 @@ spec:
     spec:
       initContainers:
         - name: gen-cert
-          image: nginx:1.31@sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3
+          image: nginx:1.31@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d
           command:
             - sh
             - -c
@@ -67,7 +67,7 @@ spec:
             - { name: slow, mountPath: /slow }
       containers:
         - name: nginx
-          image: nginx:1.31@sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3
+          image: nginx:1.31@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d
           imagePullPolicy: Never
           volumeMounts:
             - { name: conf, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf }

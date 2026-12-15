@@ -148,8 +148,9 @@ kernel drops are non-zero, the workload metrics are undercounting and
 raising the CPU limit or narrowing coverage comes before trusting any
 number on the dashboard.
 
-The `reason` label says where events were lost: `ringbuf` when the kernel
-ring buffer overran, `channel_full` when the pipeline behind it was full,
+The `reason` label says where events were lost: `ringbuf_full` when a
+probe found the shared events ring buffer full and could not write its
+record, `ringbuf` when reading the ring buffer failed, `channel_full` when the pipeline behind it was full,
 `event_slot_race` for a per-CPU slot reused mid-copy,
 `resource_reading_replaced` for resource utilization readings, and
 `http1_pipeline_full`, `http1_pipeline_cap` and `http1_pipeline_unframed`
@@ -1179,7 +1180,7 @@ it. Draining means an eviction costs at most one partial interval.
 observation waits before it is scrapeable. `podtrace_agent_kernel_agg_rows_total`
 reports rows drained by outcome, `applied`, `unattributed`, `drain_failed`,
 plus `evicted` (rows the LRU dropped before a drain reached them, a lower
-bound) and `peer_collapsed` (see below).
+bound), `peer_collapsed` and `bucket_coarsened` (see below).
 
 ### Per-container row budget
 
@@ -1189,10 +1190,20 @@ distinct peers in one interval, by design or through a port scan, would
 otherwise evict every other container's rows. So each container may create at
 most `containerRowBudget` rows (default `4096`, chart value
 `agent.metrics.containerRowBudget`) between two drains. Past that, its new
-rows drop the peer address and port: counts, latency and bytes stay exact,
-only the service-map edge for those observations is lost. `peer_collapsed` counts how many observations were
-folded this way; a steady rate means the budget is too small for that
-workload. `0` turns the budget off.
+rows drop the peer address and port, and a latency observation goes into the
+top bucket of its power of two (between 1x and 2x the measured value), so the
+container's rows stop multiplying by peer and by latency. Counts, errors,
+bytes and latency sums stay exact; only the service-map edge and the finer
+latency resolution of those observations are lost. `peer_collapsed` and
+`bucket_coarsened` count how many observations were folded this way; a
+steady rate means the budget is too small for that workload.
+
+A workload spread over many containers could still fill the map one budget
+at a time. So once three quarters of the map has been created since the last
+drain, any container that has already created an eighth of its budget (512
+rows by default) is folded the same way until the next drain, while
+containers with fewer rows keep full detail. `0` turns the budget and this
+node-wide limit off.
 
 ### The ring-buffer bypass
 
