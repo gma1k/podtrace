@@ -220,7 +220,8 @@ func TestThePoolLayoutNeedsTheOffsetsMapAndOffsets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = exe.Close() }()
-	if l := poolLayout(&ebpf.Collection{}, exe, 42); l != nil || len(m["pool_offsets"].values) != 0 {
-		t.Errorf("poolLayout = %+v for a binary without DWARF, want none", l)
+	l := poolLayout(&ebpf.Collection{}, exe, 42)
+	if l == nil || l.pid != 42 || len(l.entries) != 0 || len(m["pool_offsets"].values) != 0 {
+		t.Errorf("poolLayout = %+v for a binary without DWARF, want pid 42's own sites publishing nothing", l)
 	}
 }

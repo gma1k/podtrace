@@ -46,7 +46,7 @@ func TestKernelAHandlerWhoseEntryCannotAttachIsSkipped(t *testing.T) {
 	withContinuousProfiling(t, true)
 	uprobe := uprobeProgram(t)
 	origHandlers, origServers := goRequestHandlers, goConnectionServers
-	goRequestHandlers = []goRequestHandler{{"runtime.main", "wrong", "wrong_ret"}}
+	goRequestHandlers = []goRequestHandler{{"runtime.main", "wrong", "wrong_ret", nil}}
 	goConnectionServers = nil
 	t.Cleanup(func() { goRequestHandlers, goConnectionServers = origHandlers, origServers })
 
@@ -61,8 +61,8 @@ func TestKernelGoRequestProbesAttachToEveryHandlerTheBinaryHas(t *testing.T) {
 	prog := uprobeProgram(t)
 	origHandlers, origServers := goRequestHandlers, goConnectionServers
 	goRequestHandlers = []goRequestHandler{
-		{"runtime.main", "entry", "entry_ret"},
-		{"definitely.NotAReal.Handler", "entry", "entry_ret"},
+		{"runtime.main", "entry", "entry_ret", nil},
+		{"definitely.NotAReal.Handler", "entry", "entry_ret", nil},
 	}
 	goConnectionServers = []struct{ symbol, prog string }{
 		{"runtime.goexit", "conn"},

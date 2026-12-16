@@ -2,7 +2,6 @@ package probes
 
 import (
 	"debug/elf"
-	"debug/gosym"
 	"os"
 	"sync"
 	"syscall"
@@ -12,18 +11,16 @@ import (
 	"github.com/gma1k/podtrace/internal/safeconv"
 )
 
-// Bounds on a .gopclntab. debug/gosym allocates per function and per
-// file-table entry the header claims, so those counts, not the section size,
-// are what keep a hostile binary from exhausting the agent's memory.
-const (
-	maxGoPCLNTabSize   = uint64(128) << 20
-	maxGoFunctionCount = safeelf.MaxGoFunctionCount
-)
+// maxGoPCLNTabSize bounds the .gopclntab read to build a function table. It
+// is read whole while the table is built and dropped after; the largest real
+// binaries measured carry about 44 MiB.
+const maxGoPCLNTabSize = uint64(128) << 20
 
 type goBinary struct {
 	key        goBinaryKey
 	identified bool
-	table      *gosym.Table
+	funcs      *safeelf.GoFunctions
+	held       uint64
 	machine    elf.Machine
 	progs      []elf.ProgHeader
 	textAddr   uint64
@@ -63,7 +60,9 @@ func (b *goBinary) readText(path string, start, end uint64) ([]byte, bool) {
 
 const goBinaryTTL = 30 * time.Second
 
-const maxCachedGoBinaries = 2
+// maxCachedGoBinaryBytes bounds what the cached function tables hold
+// together.
+const maxCachedGoBinaryBytes = uint64(96) << 20
 
 // goBinaryKey names a parsed executable. Unlike a uprobe's fileID it keeps
 // the device: a table reused for a different file would place probes at
@@ -88,8 +87,16 @@ type cachedGoBinary struct {
 	lastUsed time.Time
 }
 
-// goBinaryCache keeps the few most recently parsed Go executables, keyed by
-// file identity, so a pass does not re-read the same pclntab per symbol.
+func (b *goBinary) bytes() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.held
+}
+
+// goBinaryCache keeps the most recently parsed Go executables within
+// maxCachedGoBinaryBytes, keyed by file identity, so a pass does not re-read
+// the same pclntab per symbol.
 type goBinaryCache struct {
 	mu      sync.Mutex
 	entries []*cachedGoBinary
@@ -114,13 +121,18 @@ func (c *goBinaryCache) get(key goBinaryKey) (*goBinary, bool) {
 func (c *goBinaryCache) put(key goBinaryKey, bin *goBinary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= maxCachedGoBinaries {
+	held := bin.bytes()
+	for _, e := range c.entries {
+		held += e.bin.bytes()
+	}
+	for len(c.entries) > 0 && held > maxCachedGoBinaryBytes {
 		oldest := 0
 		for i, e := range c.entries {
 			if e.lastUsed.Before(c.entries[oldest].lastUsed) {
 				oldest = i
 			}
 		}
+		held -= c.entries[oldest].bin.bytes()
 		c.entries = append(c.entries[:oldest], c.entries[oldest+1:]...)
 	}
 	c.entries = append(c.entries, &cachedGoBinary{key: key, bin: bin, lastUsed: c.now()})
@@ -186,8 +198,8 @@ func loadGoBinary(path string) (*goBinary, bool) {
 
 // parseGoBinary reads the function table from .gopclntab alone. Go 1.2 and
 // later keep every function there, and .gosymtab has been empty since Go 1.3,
-// so it is not read: debug/gosym allocates per symbol a .gosymtab claims, and
-// an all-zero region decodes as one symbol every three bytes.
+// so it is not read. The table keeps each function's entry and name offset
+// and the names, not the section.
 func parseGoBinary(path string) (*goBinary, bool) {
 	f, err := openELFCapped(path)
 	if err != nil {
@@ -201,10 +213,10 @@ func parseGoBinary(path string) (*goBinary, bool) {
 		return nil, false
 	}
 	pclnData, err := sectionDataCapped(pcln)
-	if err != nil || !safeelf.IsGo12PCLNTab(pclnData) || !safeelf.GoPCLNTabWithinCap(pclnData) {
+	if err != nil {
 		return nil, false
 	}
-	tbl, err := gosym.NewTable(nil, gosym.NewLineTable(pclnData, text.Addr))
+	funcs, err := safeelf.ParseGoFunctions(pclnData, text.Addr)
 	if err != nil {
 		return nil, false
 	}
@@ -213,7 +225,8 @@ func parseGoBinary(path string) (*goBinary, bool) {
 		progs = append(progs, prog.ProgHeader)
 	}
 	return &goBinary{
-		table:      tbl,
+		funcs:      funcs,
+		held:       funcs.Bytes(),
 		machine:    f.Machine,
 		progs:      progs,
 		textAddr:   text.Addr,

@@ -1,17 +1,19 @@
 package probes
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/gma1k/podtrace/internal/config"
 )
 
 const maxRootSymlinks = 40
+
+// maxResolveSteps bounds the path segments, its own and those its symlinks
+// expand to, that resolving one path inside a root walks. A traced pod
+// chooses the paths it maps; real library paths take a few dozen steps.
+const maxResolveSteps = 256
 
 // procRoot is the host path of pid's root directory.
 func procRoot(pid uint32) string {
@@ -58,40 +60,6 @@ func fileWithinRoot(root, containerPath string) string {
 		return ""
 	}
 	return hostPath
-}
-
-// resolveWithinRoot expands every symlink in containerPath as if root were
-// "/", returning a clean absolute path relative to root.
-func resolveWithinRoot(root, containerPath string) (string, bool) {
-	pending := splitPath(containerPath)
-	resolved := "/"
-	links := 0
-	for len(pending) > 0 {
-		name := pending[0]
-		pending = pending[1:]
-		if name == ".." {
-			resolved = filepath.Dir(resolved)
-			continue
-		}
-		next := filepath.Join(resolved, name)
-		target, err := os.Readlink(filepath.Join(root, next))
-		if errors.Is(err, syscall.EINVAL) {
-			resolved = next
-			continue
-		}
-		if err != nil {
-			return "", false
-		}
-		links++
-		if links > maxRootSymlinks {
-			return "", false
-		}
-		if filepath.IsAbs(target) {
-			resolved = "/"
-		}
-		pending = append(splitPath(target), pending...)
-	}
-	return resolved, true
 }
 
 // splitPath returns the non-empty, non-"." segments of p.

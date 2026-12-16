@@ -24,7 +24,7 @@ func TestElfBuildIDRealBinary(t *testing.T) {
 	if f.Section(".note.gnu.build-id") == nil {
 		t.Skip("test binary has no GNU build-id note")
 	}
-	id := elfBuildID(f)
+	id := elfBuildID(f.File)
 	if len(id) == 0 {
 		t.Fatal("expected a non-empty build-id from a note-bearing binary")
 	}

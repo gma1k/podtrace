@@ -91,14 +91,14 @@ func TestForEachSymbolRefusesAnUnknownClass(t *testing.T) {
 }
 
 func TestSymbolNamesOutsideTheStringTableAreEmpty(t *testing.T) {
-	strs := []byte("\x00abc\x00def")
-	if got := symbolName(strs, 1); string(got) != "abc" {
-		t.Errorf("symbolName(1) = %q, want abc", got)
+	names := stringTable{data: []byte("\x00abc\x00def")}
+	if got := names.at(1); string(got) != "abc" {
+		t.Errorf("at(1) = %q, want abc", got)
 	}
-	if got := symbolName(strs, 5); got != nil {
+	if got := names.at(5); got != nil {
 		t.Errorf("an unterminated name = %q, want nil", got)
 	}
-	if got := symbolName(strs, 100); got != nil {
+	if got := names.at(100); got != nil {
 		t.Errorf("an out-of-range name = %q, want nil", got)
 	}
 }

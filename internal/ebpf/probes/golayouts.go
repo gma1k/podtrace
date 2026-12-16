@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/gma1k/podtrace/internal/logger"
+	"github.com/gma1k/podtrace/internal/safeconv"
 )
 
 // Struct layouts, the field offsets a uprobe reads from a traced binary's
@@ -91,6 +92,7 @@ func (t *layoutTable) release(held []layoutUse) {
 // carry.
 type siteLayout struct {
 	cookie  uint64
+	pid     uint32
 	entries []layoutEntry
 }
 
@@ -129,6 +131,29 @@ func layoutCookie(exe *executable) uint64 {
 	return h.Sum64()&^(1<<63) | 1
 }
 
+// layoutForSource returns the layout state for exe's sites. A layout read
+// from the binary's own DWARF, or derived from the binary alone, is shared by
+// every process running the file. One that may come from a debug file in the
+// attaching process's rootfs is that process's own, so a pod cannot hand its
+// layout to another pod's processes of the same image; a binary without DWARF
+// therefore has process layouts whether or not this process has a debug file,
+// which keeps every process of it on one kind of site.
+func layoutForSource(exe *executable, own bool, pid uint32, entries ...layoutEntry) *siteLayout {
+	if own {
+		return newSiteLayout(exe, entries...)
+	}
+	return newProcessLayout(exe, pid, entries...)
+}
+
+// newProcessLayout returns the layout state for pid's own sites of exe, even
+// with nothing to publish, since the sites must still be pid's alone.
+func newProcessLayout(exe *executable, pid uint32, entries ...layoutEntry) *siteLayout {
+	if exe == nil || pid == 0 {
+		return nil
+	}
+	return &siteLayout{cookie: layoutCookieSeq.Add(1) | 1<<63, pid: pid, entries: entries}
+}
+
 // newSiteLayout returns the layout state for exe's sites, or nil when there
 // is nothing to publish.
 func newSiteLayout(exe *executable, entries ...layoutEntry) *siteLayout {
@@ -154,7 +179,7 @@ var layoutMapOf = func(coll *ebpf.Collection, name string) layoutMap {
 
 // uprobeAt attaches prog at symbol or at the file offset addr. With a layout
 // the site carries its cookie and publishes the layout for as long as it is
-// attached.
+// attached; a process layout's site fires only for its process.
 func uprobeAt(exe uprobeTarget, symbol string, prog *ebpf.Program, addr uint64, layout *siteLayout) (link.Link, error) {
 	var opts *link.UprobeOptions
 	if addr != 0 {
@@ -167,6 +192,9 @@ func uprobeAt(exe uprobeTarget, symbol string, prog *ebpf.Program, addr uint64, 
 		opts = &link.UprobeOptions{}
 	}
 	opts.Cookie = layout.cookie
+	if layout.pid != 0 {
+		opts.PID = safeconv.Uint64ToInt(uint64(layout.pid))
+	}
 	if e, ok := exe.(*executable); ok {
 		return e.attach(symbol, prog, opts, false, layout.hooks())
 	}

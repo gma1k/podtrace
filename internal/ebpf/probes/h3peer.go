@@ -2,6 +2,7 @@ package probes
 
 import (
 	"debug/dwarf"
+	"debug/elf"
 	"encoding/binary"
 	"math"
 	"strings"
@@ -71,7 +72,8 @@ func resolveH3PeerPaths(exePath string, pid uint32, clientRootType string) (h3Pe
 // read of its DWARF.
 type h3LayoutResolver struct {
 	exePath string
-	d       *dwarf.Data
+	own     bool
+	d       *safeelf.DWARFData
 	idx     map[string]dwarf.Offset
 	closeFn func()
 
@@ -84,7 +86,9 @@ type h3LayoutResolver struct {
 // caps. Close releases it.
 func openH3Layouts(exePath string, pid uint32) *h3LayoutResolver {
 	res := &h3LayoutResolver{exePath: exePath}
-	if d, closeFn, ok := openDWARF(exePath, pid); ok {
+	d, closeFn, own, ok := openLayoutDWARF(exePath, pid)
+	res.own = own
+	if ok {
 		res.d, res.closeFn = d, closeFn
 	}
 	return res
@@ -142,30 +146,53 @@ func (r *h3LayoutResolver) peerPaths(clientRootType string) (paths h3PeerPaths, 
 
 // openDWARF opens the binary's DWARF, falling back to a build-id /
 // .gnu_debuglink debug file.
-func openDWARF(exePath string, pid uint32) (data *dwarf.Data, cleanup func(), ok bool) {
+func openDWARF(exePath string, pid uint32) (data *safeelf.DWARFData, cleanup func(), ok bool) {
+	data, cleanup, _, ok = openLayoutDWARF(exePath, pid)
+	return data, cleanup, ok
+}
+
+// openLayoutDWARF opens the DWARF a binary's struct layouts are read from.
+// own reports that the binary carries DWARF of its own.
+func openLayoutDWARF(exePath string, pid uint32) (data *safeelf.DWARFData, cleanup func(), own, ok bool) {
 	defer recoverParse("openDWARF")
 	target, err := openELFCapped(exePath)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
-	if d, err := safeelf.DWARF(target); err == nil {
-		return d, func() { _ = target.Close() }, true
+	if hasOwnDWARF(target.File) {
+		if d, err := safeelf.DWARF(target.File); err == nil {
+			return d, func() { _ = target.Close() }, true, true
+		}
+		_ = target.Close()
+		return nil, nil, true, false
 	}
-	if dbg, _ := openDebugInfo(target, pid); dbg != nil && dbg != target {
-		if d, err := safeelf.DWARF(dbg); err == nil {
-			return d, func() { _ = dbg.Close(); _ = target.Close() }, true
+	if dbg, _ := openDebugInfo(target.File, pid); dbg != nil {
+		if d, err := safeelf.DWARF(dbg.File); err == nil {
+			return d, func() { _ = dbg.Close(); _ = target.Close() }, false, true
 		}
 		_ = dbg.Close()
 	}
 	_ = target.Close()
-	return nil, nil, false
+	return nil, nil, false, false
 }
+
+// hasOwnDWARF reports whether f carries the DWARF debug/dwarf reads types
+// from.
+func hasOwnDWARF(f *elf.File) bool {
+	return f.Section(".debug_info") != nil || f.Section(".zdebug_info") != nil
+}
+
+// maxIndexedStructNameBytes bounds the struct names indexDWARFStructs keeps.
+// The largest real Go binaries hold a few MiB of them.
+const maxIndexedStructNameBytes = 32 << 20
 
 // indexDWARFStructs maps struct type names to the DWARF offsets of their
 // definitions. Declarations carry no members, so they are skipped in favour of
-// the definition wherever it appears.
-func indexDWARFStructs(d *dwarf.Data) map[string]dwarf.Offset {
+// the definition wherever it appears. It stops once the names it keeps reach
+// maxIndexedStructNameBytes, leaving later structs unresolved.
+func indexDWARFStructs(d *safeelf.DWARFData) map[string]dwarf.Offset {
 	idx := make(map[string]dwarf.Offset)
+	kept := 0
 	r := d.Reader()
 	for {
 		ent, err := r.Next()
@@ -180,6 +207,9 @@ func indexDWARFStructs(d *dwarf.Data) map[string]dwarf.Offset {
 		}
 		if name, _ := ent.Val(dwarf.AttrName).(string); name != "" {
 			if _, seen := idx[name]; !seen {
+				if kept += len(name); kept > maxIndexedStructNameBytes {
+					break
+				}
 				idx[name] = ent.Offset
 			}
 		}
@@ -189,9 +219,7 @@ func indexDWARFStructs(d *dwarf.Data) map[string]dwarf.Offset {
 
 // dwarfStruct is one struct type read straight from DWARF: its name and its
 // direct members, each member's type kept as an offset that is only followed
-// when a caller asks. debug/dwarf's Data.Type instead resolves a type's whole
-// graph by unbounded recursion, so a hostile chain of type references in a
-// traced binary overflows the agent's stack, which recover cannot catch.
+// when a caller asks.
 type dwarfStruct struct {
 	StructName string
 	Field      []dwarfMember
@@ -209,7 +237,7 @@ type dwarfMember struct {
 const maxStructMembers = 1 << 14
 
 // dwarfEntry reads the single entry at off.
-func dwarfEntry(d *dwarf.Data, off dwarf.Offset) *dwarf.Entry {
+func dwarfEntry(d *safeelf.DWARFData, off dwarf.Offset) *dwarf.Entry {
 	r := d.Reader()
 	r.Seek(off)
 	ent, err := r.Next()
@@ -219,8 +247,7 @@ func dwarfEntry(d *dwarf.Data, off dwarf.Offset) *dwarf.Entry {
 	return ent
 }
 
-// maxDIEDepth bounds how deeply skipChildren descends below an entry. Go
-// emits no member with children; C and C++ nest a handful of levels.
+// maxDIEDepth bounds how deeply skipChildren descends below an entry.
 const maxDIEDepth = 64
 
 // skipChildren moves r past the children of the entry it just returned, as
@@ -228,7 +255,7 @@ const maxDIEDepth = 64
 // per nesting level, so a hostile chain of nested entries overflows the
 // agent's stack, which recover cannot catch. It fails past maxDIEDepth or at
 // the end of the data.
-func skipChildren(r *dwarf.Reader) bool {
+func skipChildren(r *safeelf.DWARFReader) bool {
 	for depth := 1; depth > 0; {
 		ent, err := r.Next()
 		if err != nil || ent == nil {
@@ -247,7 +274,7 @@ func skipChildren(r *dwarf.Reader) bool {
 }
 
 // readStruct reads the struct definition at off and its direct members.
-func readStruct(d *dwarf.Data, off dwarf.Offset) *dwarfStruct {
+func readStruct(d *safeelf.DWARFData, off dwarf.Offset) *dwarfStruct {
 	r := d.Reader()
 	r.Seek(off)
 	ent, err := r.Next()
@@ -313,7 +340,7 @@ func memberLocation(kid *dwarf.Entry) (int64, bool) {
 	}
 }
 
-func structByName(d *dwarf.Data, idx map[string]dwarf.Offset, name string) *dwarfStruct {
+func structByName(d *safeelf.DWARFData, idx map[string]dwarf.Offset, name string) *dwarfStruct {
 	off, ok := idx[name]
 	if !ok {
 		return nil
@@ -322,9 +349,8 @@ func structByName(d *dwarf.Data, idx map[string]dwarf.Offset, name string) *dwar
 }
 
 // buildH3PeerPath walks from a root receiver struct to net.UDPAddr. prefix is
-// the member chain to reach the quic connection struct; nil means the single
-// member "conn" on the root.
-func buildH3PeerPath(d *dwarf.Data, idx map[string]dwarf.Offset, rootType string,
+// the member chain to reach the quic connection struct.
+func buildH3PeerPath(d *safeelf.DWARFData, idx map[string]dwarf.Offset, rootType string,
 	prefix []string) (h3PeerPath, bool) {
 	root := structByName(d, idx, rootType)
 	if root == nil {
@@ -424,7 +450,7 @@ func buildH3PeerPath(d *dwarf.Data, idx map[string]dwarf.Offset, rootType string
 // followMember resolves one hop: a pointer member is followed to its target
 // struct; an interface member is followed to the first implementing candidate
 // present in the binary.
-func followMember(d *dwarf.Data, idx map[string]dwarf.Offset, st *dwarfStruct,
+func followMember(d *safeelf.DWARFData, idx map[string]dwarf.Offset, st *dwarfStruct,
 	name string, implCandidates []string) (*dwarfStruct, h3PeerStep, bool) {
 	f := findMember(st, name)
 	if f == nil || !f.HasType {
@@ -461,7 +487,7 @@ func findMember(st *dwarfStruct, name string) *dwarfMember {
 	return nil
 }
 
-func hasMember(d *dwarf.Data, st *dwarfStruct, name string, typeCheck func(*dwarf.Data, dwarf.Offset) bool) bool {
+func hasMember(d *safeelf.DWARFData, st *dwarfStruct, name string, typeCheck func(*safeelf.DWARFData, dwarf.Offset) bool) bool {
 	f := findMember(st, name)
 	return f != nil && (typeCheck == nil || (f.HasType && typeCheck(d, f.Type)))
 }
@@ -473,7 +499,7 @@ const maxTypeWrappers = 16
 // stripType follows typedef and qualifier wrappers from the type at off and
 // returns the entry underneath and its offset, failing when they do not end
 // within maxTypeWrappers.
-func stripType(d *dwarf.Data, off dwarf.Offset) (*dwarf.Entry, dwarf.Offset, bool) {
+func stripType(d *safeelf.DWARFData, off dwarf.Offset) (*dwarf.Entry, dwarf.Offset, bool) {
 	for range maxTypeWrappers {
 		ent := dwarfEntry(d, off)
 		if ent == nil {
@@ -495,7 +521,7 @@ func stripType(d *dwarf.Data, off dwarf.Offset) (*dwarf.Entry, dwarf.Offset, boo
 
 // pointerTarget returns the offset of the type a pointer type at off points
 // to.
-func pointerTarget(d *dwarf.Data, off dwarf.Offset) (dwarf.Offset, bool) {
+func pointerTarget(d *safeelf.DWARFData, off dwarf.Offset) (dwarf.Offset, bool) {
 	ent, _, ok := stripType(d, off)
 	if !ok || ent.Tag != dwarf.TagPointerType {
 		return 0, false
@@ -505,7 +531,7 @@ func pointerTarget(d *dwarf.Data, off dwarf.Offset) (dwarf.Offset, bool) {
 }
 
 // strippedStruct reads the struct under any wrappers of the type at off.
-func strippedStruct(d *dwarf.Data, off dwarf.Offset) *dwarfStruct {
+func strippedStruct(d *safeelf.DWARFData, off dwarf.Offset) *dwarfStruct {
 	ent, structOff, ok := stripType(d, off)
 	if !ok || ent.Tag != dwarf.TagStructType {
 		return nil
@@ -515,7 +541,7 @@ func strippedStruct(d *dwarf.Data, off dwarf.Offset) *dwarfStruct {
 
 // isGoInterfaceType reports whether a member type is a Go interface (iface or
 // eface): a 16-byte two-word struct whose second word is "data".
-func isGoInterfaceType(d *dwarf.Data, off dwarf.Offset) bool {
+func isGoInterfaceType(d *safeelf.DWARFData, off dwarf.Offset) bool {
 	st := strippedStruct(d, off)
 	if st == nil || len(st.Field) != 2 {
 		return false
@@ -526,7 +552,7 @@ func isGoInterfaceType(d *dwarf.Data, off dwarf.Offset) bool {
 
 // atomicPointerInfo returns the offset of the pointer word inside a
 // sync/atomic.Pointer[T] member and T's type name.
-func atomicPointerInfo(d *dwarf.Data, off dwarf.Offset) (uint32, string, bool) {
+func atomicPointerInfo(d *safeelf.DWARFData, off dwarf.Offset) (uint32, string, bool) {
 	st := strippedStruct(d, off)
 	if st == nil || !strings.HasPrefix(st.StructName, "sync/atomic.Pointer[") ||
 		!strings.HasSuffix(st.StructName, "]") {

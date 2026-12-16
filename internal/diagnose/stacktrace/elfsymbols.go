@@ -102,7 +102,7 @@ func (t *symbolTable) loadELFSymbolsLocked(path string) {
 		return
 	}
 	t.elfLoaded = true
-	if f, err := elf.NewFile(raw); err == nil {
+	if f, err := safeelf.NewFile(raw); err == nil {
 		t.elfSyms, t.elfBytes = functionSymbols(f, maxCachedSymbolBytes-t.pclnBytes())
 	}
 }
@@ -274,7 +274,7 @@ func loadSymbolTable(exePath string) *symbolTable {
 		return nil
 	}
 	defer func() { _ = raw.Close() }()
-	f, err := elf.NewFile(raw)
+	f, err := safeelf.NewFile(raw)
 	if err != nil {
 		return nil
 	}

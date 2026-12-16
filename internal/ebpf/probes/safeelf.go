@@ -14,7 +14,7 @@ import (
 
 const maxELFFileSize = safeelf.MaxFileSize
 
-func openELFCapped(path string) (*elf.File, error) { return safeelf.Open(path) }
+func openELFCapped(path string) (*safeelf.File, error) { return safeelf.Open(path) }
 
 func sectionDataCapped(sec *elf.Section) ([]byte, error) { return safeelf.SectionData(sec) }
 

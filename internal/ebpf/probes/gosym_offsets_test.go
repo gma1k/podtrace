@@ -16,11 +16,11 @@ func TestVaddrToFileOffset(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	vaddr, ok := symbolVaddr(f, "runtime.main")
+	vaddr, ok := symbolVaddr(f.File, "runtime.main")
 	if !ok {
 		t.Fatal("could not resolve runtime.main vaddr")
 	}
-	off, ok := vaddrToFileOffset(f, vaddr)
+	off, ok := vaddrToFileOffset(f.File, vaddr)
 	if !ok {
 		t.Fatal("vaddrToFileOffset failed for a valid text vaddr")
 	}
@@ -28,7 +28,7 @@ func TestVaddrToFileOffset(t *testing.T) {
 		t.Errorf("file offset %#x implausible for vaddr %#x", off, vaddr)
 	}
 
-	if _, ok := vaddrToFileOffset(f, 0xffffffffffff0000); ok {
+	if _, ok := vaddrToFileOffset(f.File, 0xffffffffffff0000); ok {
 		t.Error("vaddrToFileOffset must fail for a vaddr outside every PT_LOAD")
 	}
 }

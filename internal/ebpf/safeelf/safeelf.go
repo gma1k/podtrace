@@ -65,15 +65,19 @@ func checkRegular(f *os.File, name string) (os.FileInfo, error) {
 }
 
 // Open opens a fixed-path ELF (e.g. /proc/<pid>/exe) after rejecting
-// oversized and non-regular files. The ELF is parsed from the file that was
-// checked, not from a second lookup of path.
-func Open(path string) (*elf.File, error) {
+// oversized and non-regular files, and parses it with NewFile from the file
+// that was checked, not from a second lookup of path.
+func Open(path string) (*File, error) {
 	f, _, err := OpenRegular(path)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	return elf.Open(PinnedPath(f, path))
+	ef, err := FileOf(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return ef, nil
 }
 
 // SectionData returns sec's contents when its declared size is within

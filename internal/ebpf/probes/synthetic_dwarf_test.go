@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"debug/dwarf"
 	"encoding/binary"
+	"math"
 	"testing"
 
+	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 	"github.com/gma1k/podtrace/internal/safeconv"
 )
 
@@ -286,13 +288,13 @@ func (b *dwarfBuilder) info() []byte {
 	return out.Bytes()
 }
 
-func (b *dwarfBuilder) data(t *testing.T) *dwarf.Data {
+func (b *dwarfBuilder) data(t *testing.T) *safeelf.DWARFData {
 	t.Helper()
 	d, err := dwarf.New(dwarfAbbreviations(), nil, nil, b.info(), nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("dwarf.New: %v", err)
 	}
-	return d
+	return safeelf.BudgetedDWARF(d, math.MaxInt64, math.MaxInt64)
 }
 
 func (b *dwarfBuilder) offset(i int) dwarf.Offset {

@@ -18,24 +18,24 @@ import (
 // segment, or a symlink in the container-controlled path cannot escape
 // rootDir, closing the .gnu_debuglink traversal that let the root agent open
 // host files such as /proc/kcore.
-func openELFWithinRoot(rootDir, rel string) (*elf.File, error) {
+func openELFWithinRoot(rootDir, rel string) (*safeelf.File, error) {
 	return openVerifiedELFWithinRoot(rootDir, rel, nil)
 }
 
 // openVerifiedELFWithinRoot is openELFWithinRoot for a file accept must
 // approve. The ELF is parsed on demand from the opened file, never read into
 // memory whole: a sparse file declares any size for free.
-func openVerifiedELFWithinRoot(rootDir, rel string, accept func(*os.File, os.FileInfo, *elf.File) bool) (*elf.File, error) {
+func openVerifiedELFWithinRoot(rootDir, rel string, accept func(*os.File, os.FileInfo, *elf.File) bool) (*safeelf.File, error) {
 	raw, fi, err := safeelf.OpenWithinRoot(rootDir, rel)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = raw.Close() }()
-	f, err := elf.Open(safeelf.PinnedPath(raw, rel))
+	f, err := safeelf.FileOf(raw)
 	if err != nil {
+		_ = raw.Close()
 		return nil, err
 	}
-	if accept != nil && !accept(raw, fi, f) {
+	if accept != nil && !accept(raw, fi, f.File) {
 		_ = f.Close()
 		return nil, errDebugFileMismatch
 	}

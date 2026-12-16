@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"strings"
 
 	"github.com/gma1k/podtrace/internal/safeconv"
 )
@@ -18,6 +19,8 @@ const (
 
 	MaxGoVersionLength = 256
 
+	MaxGoModInfoLength = 1 << 20
+
 	goBuildInfoHeaderSize = 32
 	goBuildInfoAlign      = 16
 )
@@ -27,17 +30,38 @@ var goBuildInfoMagic = []byte("\xff Go buildinf:")
 // GoVersion returns the Go toolchain version recorded in f's .go.buildinfo
 // section, such as "go1.26.2".
 func GoVersion(f *elf.File) (string, bool) {
-	sec := f.Section(".go.buildinfo")
-	if sec == nil {
+	version, _, ok := goBuildInfo(f, false)
+	return version, ok
+}
+
+// GoModuleVersion returns the version of module path that f was built with,
+// as its build information records it.
+func GoModuleVersion(f *elf.File, path string) (string, bool) {
+	_, modinfo, ok := goBuildInfo(f, true)
+	if !ok {
 		return "", false
 	}
-	data, err := SectionPrefix(sec, maxGoBuildInfoPrefix)
+	return moduleVersion(modinfo, path)
+}
+
+// goBuildInfo returns the toolchain version and, when withModules is set,
+// the module list from f's .go.buildinfo section.
+func goBuildInfo(f *elf.File, withModules bool) (version, modinfo string, ok bool) {
+	sec := f.Section(".go.buildinfo")
+	if sec == nil {
+		return "", "", false
+	}
+	prefix := uint64(maxGoBuildInfoPrefix)
+	if withModules {
+		prefix += MaxGoModInfoLength
+	}
+	data, err := SectionPrefix(sec, prefix)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	start, ok := goBuildInfoHeader(data, sec.Addr)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	header := data[start : start+goBuildInfoHeaderSize]
 	const (
@@ -49,7 +73,13 @@ func GoVersion(f *elf.File) (string, bool) {
 	)
 	flags := header[flagsOffset]
 	if flags&inlineFlag != 0 {
-		return inlineGoVersion(data[start+goBuildInfoHeaderSize:])
+		rest := data[start+goBuildInfoHeaderSize:]
+		version, n, ok := inlineString(rest, MaxGoVersionLength)
+		if !ok || !withModules {
+			return version, "", ok
+		}
+		modinfo, _, ok = inlineString(rest[n:], MaxGoModInfoLength)
+		return version, modinfo, ok
 	}
 	var order binary.ByteOrder = binary.LittleEndian
 	if flags&bigEndianFlag != 0 {
@@ -57,9 +87,34 @@ func GoVersion(f *elf.File) (string, bool) {
 	}
 	ptrSize := int(header[ptrSizeOffset])
 	if ptrSize != 4 && ptrSize != 8 {
-		return "", false
+		return "", "", false
 	}
-	return pointedGoVersion(f, order, ptrSize, readPointer(header[versionPointer:], order, ptrSize))
+	version, ok = pointedString(f, order, ptrSize, readPointer(header[versionPointer:], order, ptrSize), MaxGoVersionLength)
+	if !ok || !withModules {
+		return version, "", ok
+	}
+	modinfo, ok = pointedString(f, order, ptrSize, readPointer(header[versionPointer+ptrSize:], order, ptrSize), MaxGoModInfoLength)
+	return version, modinfo, ok
+}
+
+// moduleVersion finds path among the dep lines of a module list, taking the
+// replacement line that follows a replaced module.
+func moduleVersion(modinfo, path string) (string, bool) {
+	lines := strings.Split(modinfo, "\n")
+	for i, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 3 || fields[0] != "dep" || fields[1] != path {
+			continue
+		}
+		version := fields[2]
+		if i+1 < len(lines) {
+			if repl := strings.Split(lines[i+1], "\t"); len(repl) >= 3 && repl[0] == "=>" {
+				version = repl[2]
+			}
+		}
+		return version, version != ""
+	}
+	return "", false
 }
 
 // goBuildInfoHeader returns where the build info header starts in data: the
@@ -80,14 +135,15 @@ func goBuildInfoHeader(data []byte, addr uint64) (int, bool) {
 	return 0, false
 }
 
-// inlineGoVersion decodes the varint-prefixed version string that Go 1.18
-// and later store right after the header.
-func inlineGoVersion(b []byte) (string, bool) {
+// inlineString decodes one of the varint-prefixed strings that Go 1.18 and
+// later store right after the header, and returns how many bytes it took.
+func inlineString(b []byte, maxLen uint64) (string, int, bool) {
 	length, n := binary.Uvarint(b)
-	if n <= 0 || length == 0 || length > MaxGoVersionLength || length > safeconv.IntToUint64(len(b)-n) {
-		return "", false
+	if n <= 0 || length == 0 || length > maxLen || length > safeconv.IntToUint64(len(b)-n) {
+		return "", 0, false
 	}
-	return string(b[n : n+int(length)]), true
+	end := n + safeconv.Uint64ToInt(length)
+	return string(b[n:end]), end, true
 }
 
 func readPointer(b []byte, order binary.ByteOrder, ptrSize int) uint64 {
@@ -97,17 +153,17 @@ func readPointer(b []byte, order binary.ByteOrder, ptrSize int) uint64 {
 	return order.Uint64(b)
 }
 
-// pointedGoVersion follows the pointer to a Go string header that Go 1.17
-// and earlier store in the header, reading both the header and the string
+// pointedString follows a pointer to a Go string header, as Go 1.17 and
+// earlier store them in the header, reading both the header and the string
 // from loadable segments.
-func pointedGoVersion(f *elf.File, order binary.ByteOrder, ptrSize int, addr uint64) (string, bool) {
+func pointedString(f *elf.File, order binary.ByteOrder, ptrSize int, addr, maxLen uint64) (string, bool) {
 	hdr, ok := loadedBytes(f, addr, safeconv.IntToUint64(2*ptrSize))
 	if !ok {
 		return "", false
 	}
 	dataAddr := readPointer(hdr, order, ptrSize)
 	length := readPointer(hdr[ptrSize:], order, ptrSize)
-	if length == 0 || length > MaxGoVersionLength {
+	if length == 0 || length > maxLen {
 		return "", false
 	}
 	b, ok := loadedBytes(f, dataAddr, length)

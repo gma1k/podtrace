@@ -91,6 +91,9 @@ struct event {
 	u8  http_method;
 	u8  agg_recorded;
 	u8  _pad5[6];
+	u64 l7_conn;
+	u32 l7_stream;
+	u32 _pad6;
 };
 
 #define H2_HDR_FRAG_MAX 1024

@@ -37,7 +37,7 @@ func Scan(exePath string) (probes []Probe, err error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	return ScanFile(f)
+	return ScanFile(f.File)
 }
 
 // ScanFile parses the .note.stapsdt notes of an already-open ELF and returns

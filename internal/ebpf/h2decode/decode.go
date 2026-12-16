@@ -820,8 +820,11 @@ func (d *Decoder) buildRequestLocked(rec *RawRecord, method, path, traceparent s
 	return ev
 }
 
-// setEventPeer copies the L7<->L4 fused peer 4-tuple onto a decoded event.
+// setEventPeer copies the L7<->L4 fused peer 4-tuple, and the connection and
+// stream the event belongs to, onto a decoded event.
 func setEventPeer(ev *events.Event, rec *RawRecord) {
+	ev.L7Conn = rec.ConnID
+	ev.L7Stream = rec.StreamID
 	ev.PeerSrcIP = rec.PeerSrcIP
 	ev.PeerDstIP = rec.PeerDstIP
 	ev.PeerSrcPort = rec.PeerSrcPort
@@ -1229,6 +1232,19 @@ func lowestSeq(m map[uint32]*RawRecord) (uint32, bool) {
 		}
 	}
 	return lowest, found
+}
+
+// IsAnonymous reports whether a decoded event could not name its call: a
+// request whose :path HPACK had indexed before capture attached, or a
+// response paired with one, or with no request at all.
+func IsAnonymous(ev *events.Event) bool {
+	if ev == nil {
+		return false
+	}
+	if strings.Contains(ev.Target, unknownPathPlaceholder) {
+		return true
+	}
+	return ev.Type == events.EventHTTPResp && ev.CorrelationID == 0
 }
 
 // IsGRPCResponse reports whether an event is a gRPC call's response as this

@@ -44,13 +44,13 @@ func TestAFunctionTheDecoderCannotReadGetsNoReturnProbes(t *testing.T) {
 	if !ok {
 		t.Skip("the test binary has no pclntab")
 	}
-	fn := bin.table.LookupFunc("runtime.main")
+	entry, end, _ := bin.funcs.Lookup("runtime.main")
 	data, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := bin.textOffset + (fn.Entry - bin.textAddr)
-	for i := start; i < start+(fn.End-fn.Entry); i++ {
+	start := bin.textOffset + (entry - bin.textAddr)
+	for i := start; i < start+(end-entry); i++ {
 		data[i] = 0x06
 	}
 	patched := filepath.Join(t.TempDir(), "patched")

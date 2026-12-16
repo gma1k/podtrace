@@ -105,7 +105,8 @@ func TestGRPCGoLayoutNeedsTheOffsetsMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = exe.Close() }()
-	if l := grpcGoLayout(&ebpf.Collection{Maps: map[string]*ebpf.Map{}}, exe, bin, 1); l != nil {
+	off, own, ok := grpcGoFieldOffsetsOf(bin, 1)
+	if l := grpcGoLayout(&ebpf.Collection{Maps: map[string]*ebpf.Map{}}, exe, 1, off, own, ok, true); l != nil {
 		t.Fatalf("grpcGoLayout = %+v without a grpc_go_offsets map", l)
 	}
 }

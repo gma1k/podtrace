@@ -61,12 +61,16 @@ func findSymbolContaining(f *elf.File, subs ...string) (uint64, bool) {
 	return 0, false
 }
 
+// maxMatchedSymbolNameLen bounds the names findSymbolsContaining searches.
+const maxMatchedSymbolNameLen = 1024
+
 // findSymbolsContaining returns the virtual addresses of up to max defined
 // function symbols in .symtab whose names contain every given substring.
 func findSymbolsContaining(f *elf.File, max int, subs ...string) []uint64 {
 	var out []uint64
 	_ = safeelf.ForEachSymbol(f, elf.SHT_SYMTAB, func(n []byte, sym safeelf.Symbol) bool {
-		if sym.Value == 0 || elf.ST_TYPE(sym.Info) != elf.STT_FUNC || !nameContainsAll(n, subs...) {
+		if sym.Value == 0 || elf.ST_TYPE(sym.Info) != elf.STT_FUNC || len(n) > maxMatchedSymbolNameLen ||
+			!nameContainsAll(n, subs...) {
 			return true
 		}
 		out = append(out, sym.Value)

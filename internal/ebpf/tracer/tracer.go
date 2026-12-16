@@ -344,7 +344,7 @@ var attachPIDGroupUprobes = func(coll *ebpf.Collection, g probes.ProbeGroup, id 
 		ls = append(ls, probes.AttachSyncProbesWithPID(coll, id, pid, af)...)
 		ls = append(ls, probes.AttachTLSProbesWithPID(coll, id, pid, af)...)
 		if !newBinary {
-			return ls
+			return append(ls, probes.AttachGoProcessLayoutProbes(coll, pid)...)
 		}
 		ls = append(ls, probes.AttachGoTLSProbes(coll, pid)...)
 		ls = append(ls, probes.AttachGoGRPCProbes(coll, pid)...)
@@ -1953,20 +1953,15 @@ func (t *Tracer) Start(ctx context.Context, eventChan chan<- *events.Event) erro
 				circuitBreaker.recordSuccess()
 			}
 
-			processingStart := time.Now()
-			func() {
-				defer recoverReaderPanic("event reader")
-				event := parser.ParseEvent(record.RawSample)
-				if event != nil && !t.grpcCoverage.suppresses(event, processingStart) {
-					t.processAndDispatch(ctx, event, eventChan, stackMap, ec, processingStart)
-				}
-			}()
+			t.handleEventRecord(ctx, record.RawSample, eventChan, stackMap, ec, time.Now())
 		}
 	}()
 
-	if t.h2Reader != nil && t.h2Decoder != nil {
+	if t.joinsGRPC() {
 		t.readerWG.Add(1)
 		go func() { defer t.readerWG.Done(); t.runH2DecodeReader(ctx, eventChan, stackMap, ec) }()
+		t.readerWG.Add(1)
+		go func() { defer t.readerWG.Done(); t.runGRPCJoinSweeper(ctx, eventChan, stackMap, ec) }()
 	}
 
 	if t.h3Reader != nil {
@@ -2209,8 +2204,62 @@ func (t *Tracer) dispatchDecoded(ctx context.Context, evs []*events.Event, event
 	stackMap *ebpf.Map, ec *eventCounters) {
 	for _, ev := range evs {
 		now := time.Now()
-		t.grpcCoverage.noteDecoded(ev, now)
+		t.dispatchJoined(ctx, t.grpcCoverage.decoded(ev, now), eventChan, stackMap, ec, now)
+	}
+}
+
+// dispatchJoined sends on the events the gRPC join let through and returns
+// the main ring buffer's dropped events to their pool.
+func (t *Tracer) dispatchJoined(ctx context.Context, evs []*events.Event, eventChan chan<- *events.Event,
+	stackMap *ebpf.Map, ec *eventCounters, now time.Time) {
+	for _, ev := range evs {
 		t.processAndDispatch(ctx, ev, eventChan, stackMap, ec, now)
+	}
+	for _, ev := range t.grpcCoverage.takeDropped() {
+		discardStack(stackMap, ev)
+		parser.PutEvent(ev)
+	}
+}
+
+// handleEventRecord parses one record from the main ring buffer and sends
+// it on, through the gRPC join when it is a grpc-go uprobe event.
+func (t *Tracer) handleEventRecord(ctx context.Context, raw []byte, eventChan chan<- *events.Event,
+	stackMap *ebpf.Map, ec *eventCounters, processingStart time.Time) {
+	defer recoverReaderPanic("event reader")
+	event := parser.ParseEvent(raw)
+	if event == nil {
+		return
+	}
+	if !isGRPCProbeEvent(event) || !t.joinsGRPC() {
+		t.processAndDispatch(ctx, event, eventChan, stackMap, ec, processingStart)
+		return
+	}
+	t.dispatchJoined(ctx, t.grpcCoverage.probe(event, processingStart), eventChan, stackMap, ec, processingStart)
+}
+
+// joinsGRPC reports whether grpc-go uprobe events are joined with the
+// HTTP/2 decoder's: only while the decoder runs, whose reader starts the
+// sweeper that releases held events.
+func (t *Tracer) joinsGRPC() bool {
+	return t.h2Reader != nil && t.h2Decoder != nil
+}
+
+// runGRPCJoinSweeper releases the gRPC join's held events once their window
+// passes without the other source showing up.
+func (t *Tracer) runGRPCJoinSweeper(ctx context.Context, eventChan chan<- *events.Event,
+	stackMap *ebpf.Map, ec *eventCounters) {
+	ticker := time.NewTicker(grpcSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			func() {
+				defer recoverReaderPanic("grpc join")
+				t.dispatchJoined(ctx, t.grpcCoverage.expire(now), eventChan, stackMap, ec, now)
+			}()
+		}
 	}
 }
 

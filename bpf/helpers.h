@@ -76,6 +76,36 @@ static __always_inline u64 process_scoped_id(u64 ptr)
 	return h ? h : 1;
 }
 
+static __always_inline u64 task_goroutine(void)
+{
+	struct pt_regs *user = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
+	if (!user)
+		return 0;
+#if defined(__TARGET_ARCH_x86) || defined(__x86_64__)
+	return BPF_CORE_READ(user, r14);
+#elif defined(__TARGET_ARCH_arm64) || defined(__aarch64__)
+	return BPF_CORE_READ(user, regs[28]);
+#else
+	return 0;
+#endif
+}
+
+static __always_inline int grpc_go_process_known(void)
+{
+	u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	return bpf_map_lookup_elem(&grpc_go_procs, &tgid) != NULL;
+}
+
+static __always_inline void go_reader_note(u64 goroutine, u64 conn)
+{
+	if (!goroutine || !conn)
+		return;
+	u64 *known = bpf_map_lookup_elem(&go_reader_conns, &goroutine);
+	if (known && *known == conn)
+		return;
+	bpf_map_update_elem(&go_reader_conns, &goroutine, &conn, BPF_ANY);
+}
+
 static inline struct pair_key make_pair_key(u32 pair) {
 	struct pair_key k = {};
 	k.pid_tgid = bpf_get_current_pid_tgid();
@@ -206,6 +236,13 @@ static inline void record_start_time(const struct pair_key *key) {
 	u64 ts = bpf_ktime_get_ns();
 	bpf_map_update_elem(&start_times, key, &ts, BPF_ANY);
 }
+
+#define GO_URL_PATH_OFF 56
+
+struct go_string {
+	u64 ptr;
+	u64 len;
+};
 
 static __always_inline u64 request_id_now(void) {
 	return (bpf_ktime_get_ns() & ~0xFFULL) | (bpf_get_smp_processor_id() & 0xFF);

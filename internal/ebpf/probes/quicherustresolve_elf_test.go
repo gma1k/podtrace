@@ -12,7 +12,7 @@ func TestFindSymbolsContaining(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	four := findSymbolsContaining(f, 4, "net/http")
+	four := findSymbolsContaining(f.File, 4, "net/http")
 	if len(four) == 0 {
 		t.Fatal("expected at least one net/http function symbol")
 	}
@@ -25,12 +25,12 @@ func TestFindSymbolsContaining(t *testing.T) {
 		}
 	}
 
-	one := findSymbolsContaining(f, 1, "net/http")
+	one := findSymbolsContaining(f.File, 1, "net/http")
 	if len(one) != 1 {
 		t.Errorf("with max=1 got %d symbols, want 1", len(one))
 	}
 
-	if got := findSymbolsContaining(f, 4, "no_such_symbol_zzz"); got != nil {
+	if got := findSymbolsContaining(f.File, 4, "no_such_symbol_zzz"); got != nil {
 		t.Errorf("expected nil for an absent substring, got %v", got)
 	}
 }

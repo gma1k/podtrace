@@ -27,7 +27,7 @@ func TestAByNameAttachIsRefusedForASymbolTableOfSharedLongNames(t *testing.T) {
 	}
 }
 
-func TestAFileThatIsNotELFHasNoBuildIDAndPassesTheSymbolCap(t *testing.T) {
+func TestAFileThatIsNotELFHasNoBuildIDAndFailsToResolveRatherThanAsOversized(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "script"), []byte("#!/bin/sh\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -45,8 +45,8 @@ func TestAFileThatIsNotELFHasNoBuildIDAndPassesTheSymbolCap(t *testing.T) {
 	if id := buildIDOf(f); id != "" {
 		t.Errorf("buildIDOf = %q, want empty", id)
 	}
-	if !symbolTablesWithinCap(f) {
-		t.Error("a file that is not ELF was judged to have oversized symbol tables")
+	if _, unsafe, err := functionSymbols(f); unsafe || err == nil {
+		t.Errorf("functionSymbols = unsafe %v, err %v; want a parse error, not an oversized verdict", unsafe, err)
 	}
 }
 

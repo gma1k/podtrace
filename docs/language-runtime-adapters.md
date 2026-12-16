@@ -143,10 +143,14 @@ The shares of a request always add up to its duration.
 - **Go request ids need kernel 5.15.** Finding the goroutine from inside a
   kernel probe needs `bpf_task_pt_regs`; on a kernel without it, such as a
   5.14 RHEL kernel, a Go request's waits are left unjoined rather than guessed.
-- **Only HTTP/1 requests are named.** A Go request's id comes from its
-  handler, which podtrace does not read the URL from, and HTTP/2 and HTTP/3
-  requests are decoded with ids of their own; their requests are listed as
-  *(endpoint not seen)*, with their kind.
+- **Go requests are named by their handler.** When a Go handler starts,
+  podtrace reads the request's method and path from its arguments: the
+  `*http.Request` of a net/http or HTTP/2 handler, and the method of the
+  stream grpc-go's `handleStream` serves, located by the grpc-go version the
+  binary's build information records. This needs no DWARF. A gRPC binary
+  whose build information does not name grpc-go, and HTTP/2 and HTTP/3
+  requests of other runtimes, which are decoded with ids of their own, are
+  listed as *(endpoint not seen)*, with their kind.
 - **An outbound HTTP call is not a category of its own.** The call carries
   its own correlation id, so its time shows as the socket waits under it.
 - **Filesystem operations under 1ms are counted but are not events**, so a

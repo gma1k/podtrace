@@ -178,7 +178,7 @@ func TestRustlsReadsBindTheirPlaintextBufferToTheFeedingSocket(t *testing.T) {
 }
 
 func TestGRPCGoEventsTakeTheStashOfTheirDirection(t *testing.T) {
-	body := functionBody(t, bpfSource(t, "grpcgo.c"), "grpc_go_process")
+	body := functionBody(t, bpfSource(t, "grpcgo.c"), "grpc_go_complete")
 	if strings.Count(body, "fill_event_peer_pref(e, inbound ? PAIR_TCP_RECVMSG : PAIR_TCP_SENDMSG);") != 2 {
 		t.Fatal("grpc-go request and response events must take the stash of the direction they travelled")
 	}

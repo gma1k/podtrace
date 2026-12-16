@@ -104,10 +104,14 @@ spec:
   `grpc-status` marks the call as an error, as it does for a Trailers-Only
   response. A call whose trailers never come, because it was reset or its
   connection closed, is still emitted once, without an outcome. For gRPC-Go,
-  the grpc-go uprobes also see each call; while the HTTP/2 decoder is seeing a
-  process's gRPC calls, the uprobe events for that process are dropped so the
-  call is not counted twice, and they are kept for a process whose
-  connections the decoder cannot read.
+  the grpc-go uprobes also see each call, and each call is counted once. The
+  uprobe events carry the connection and stream the HTTP/2 decoder uses, so
+  the two copies of a call are matched and one is kept. The decoder's copy is
+  kept when it names the call, since it has the `grpc-status`. The uprobes'
+  copy is kept on a connection opened before capture attached, where HPACK
+  had already indexed the `:path` and the decoder can only report
+  `<unknown-path>`, and on a connection the decoder cannot read. Matching may
+  hold an event for up to half a second while the other copy arrives.
 - **Server push** is not supported and will not be: Chrome removed support,
   and quic-go never implemented HTTP/3 push.
 - **0-RTT** needs no special handling: the Initial packet (and so SNI/ALPN

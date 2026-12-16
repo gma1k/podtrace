@@ -47,9 +47,9 @@ func TestSymbolLookupsDoNotCopyAName(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 	for name, lookup := range map[string]func(){
-		"symbolVaddr":           func() { _, _ = symbolVaddr(f, "SSL_write") },
-		"hasSymbolNamed":        func() { _ = hasSymbolNamed(f, "SSL_write") },
-		"findSymbolsContaining": func() { _ = findSymbolsContaining(f, 4, "rustls", "Writer") },
+		"symbolVaddr":           func() { _, _ = symbolVaddr(f.File, "SSL_write") },
+		"hasSymbolNamed":        func() { _ = hasSymbolNamed(f.File, "SSL_write") },
+		"findSymbolsContaining": func() { _ = findSymbolsContaining(f.File, 4, "rustls", "Writer") },
 	} {
 		if mib := mibAllocatedBy(lookup); mib > 8 {
 			t.Errorf("%s allocated %d MiB over 40000 symbols sharing a 16 KiB name", name, mib)
@@ -70,19 +70,19 @@ func TestSymbolLookupsReadBothTables(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if v, ok := symbolVaddr(f, "SSL_write"); !ok || v != testTextVA+0x40 {
+	if v, ok := symbolVaddr(f.File, "SSL_write"); !ok || v != testTextVA+0x40 {
 		t.Errorf("symbolVaddr(SSL_write) = (%#x, %v), want the .dynsym value", v, ok)
 	}
-	if _, ok := symbolVaddr(f, "undefined_fn"); ok {
+	if _, ok := symbolVaddr(f.File, "undefined_fn"); ok {
 		t.Error("symbolVaddr returned an undefined symbol")
 	}
-	if !hasSymbolNamed(f, "SSL_write") || !hasSymbolNamed(f, "undefined_fn") || hasSymbolNamed(f, "absent") {
+	if !hasSymbolNamed(f.File, "SSL_write") || !hasSymbolNamed(f.File, "undefined_fn") || hasSymbolNamed(f.File, "absent") {
 		t.Error("hasSymbolNamed did not report exactly the names either table carries")
 	}
-	if got := findSymbolsContaining(f, 4, "fn"); len(got) != 1 || got[0] != testTextVA {
+	if got := findSymbolsContaining(f.File, 4, "fn"); len(got) != 1 || got[0] != testTextVA {
 		t.Errorf("findSymbolsContaining = %#x, want only the defined function", got)
 	}
-	if _, ok := findSymbolContaining(f, "absent"); ok {
+	if _, ok := findSymbolContaining(f.File, "absent"); ok {
 		t.Error("findSymbolContaining found an absent symbol")
 	}
 }

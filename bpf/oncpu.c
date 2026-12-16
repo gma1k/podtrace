@@ -24,19 +24,6 @@ static __always_inline void oncpu_count_lost(u32 reason)
 		(*lost)++;
 }
 
-static __always_inline u64 oncpu_task_goroutine(void)
-{
-	struct pt_regs *user = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf());
-	if (!user)
-		return 0;
-#if defined(__TARGET_ARCH_x86) || defined(__x86_64__)
-	return BPF_CORE_READ(user, r14);
-#elif defined(__TARGET_ARCH_arm64) || defined(__aarch64__)
-	return BPF_CORE_READ(user, regs[28]);
-#else
-	return 0;
-#endif
-}
 
 static __always_inline u64 oncpu_goroutine_active(struct pt_regs *regs, u32 tgid, int task_regs)
 {
@@ -44,7 +31,7 @@ static __always_inline u64 oncpu_goroutine_active(struct pt_regs *regs, u32 tgid
 	if (ONCPU_USER_MODE(regs))
 		k.goroutine = ONCPU_GOROUTINE(regs);
 	else if (task_regs)
-		k.goroutine = oncpu_task_goroutine();
+		k.goroutine = task_goroutine();
 	if (!k.goroutine)
 		return 0;
 	struct oncpu_goroutine_request *r = bpf_map_lookup_elem(&oncpu_goroutine_requests, &k);
@@ -116,7 +103,7 @@ __noinline u64 podtrace_current_request(void)
 	if (bpf_map_lookup_elem(&oncpu_go_procs, &tgid)) {
 		if (!bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs))
 			return 0;
-		struct oncpu_goroutine_key k = {.tgid = tgid, .goroutine = oncpu_task_goroutine()};
+		struct oncpu_goroutine_key k = {.tgid = tgid, .goroutine = task_goroutine()};
 		if (!k.goroutine)
 			return 0;
 		struct oncpu_goroutine_request *r = bpf_map_lookup_elem(&oncpu_goroutine_requests, &k);
@@ -153,6 +140,13 @@ __noinline int podtrace_emit_request_done(u64 correlation_id, u64 latency_ns, u3
 	e->latency_ns = latency_ns;
 	e->tcp_state = kind;
 	e->correlation_id = correlation_id;
+	if (kind & REQUEST_DONE_GO) {
+		struct go_request_target *t = bpf_map_lookup_elem(&go_request_targets, &correlation_id);
+		if (t) {
+			bpf_probe_read_kernel_str(e->target, sizeof(e->target), t->target);
+			bpf_map_delete_elem(&go_request_targets, &correlation_id);
+		}
+	}
 	bpf_ringbuf_submit(e, 0);
 	return 1;
 }

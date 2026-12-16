@@ -158,6 +158,9 @@ type Event struct {
 
 	KernelAggregated bool
 
+	L7Conn   uint64
+	L7Stream uint32
+
 	K8s *K8sMetadata
 }
 

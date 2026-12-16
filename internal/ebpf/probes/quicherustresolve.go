@@ -46,19 +46,19 @@ func attachQuicheRustProbes(coll *ebpf.Collection, pid uint32, processScoped boo
 		return links
 	}
 	defer func() { _ = f.Close() }()
-	if !elfIsRust(f) {
+	if !elfIsRust(f.File) {
 		return links
 	}
 
-	vaddrs := findSymbolsContaining(f, maxQuicheRustAttachments, quicheRustSendRequestPattern...)
+	vaddrs := findSymbolsContaining(f.File, maxQuicheRustAttachments, quicheRustSendRequestPattern...)
 	fromDebugFile := false
 	if processScoped && len(vaddrs) > 0 {
 		return links
 	}
 	if len(vaddrs) == 0 {
-		if dbg, src := openDebugInfo(f, pid); dbg != nil {
+		if dbg, src := openDebugInfo(f.File, pid); dbg != nil {
 			defer func() { _ = dbg.Close() }()
-			vaddrs = findSymbolsContaining(dbg, maxQuicheRustAttachments, quicheRustSendRequestPattern...)
+			vaddrs = findSymbolsContaining(dbg.File, maxQuicheRustAttachments, quicheRustSendRequestPattern...)
 			fromDebugFile = true
 			if len(vaddrs) > 0 {
 				logger.Debug("quiche crate symbols resolved via debug file",
@@ -67,7 +67,7 @@ func attachQuicheRustProbes(coll *ebpf.Collection, pid uint32, processScoped boo
 		}
 	}
 
-	for _, opts := range (rustSymbolSource{target: f, pid: pid}).offsets(vaddrs, fromDebugFile) {
+	for _, opts := range (rustSymbolSource{target: f.File, pid: pid}).offsets(vaddrs, fromDebugFile) {
 		if l, err := exe.Uprobe("", prog, opts); err == nil {
 			links = append(links, l)
 			logger.Debug("quiche crate send_request uprobe attached",

@@ -5,6 +5,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"unsafe"
 )
@@ -46,6 +47,7 @@ func ForEachSymbol(f *elf.File, typ elf.SectionType, fn func(name []byte, sym Sy
 		return errors.New("symbol table size is not a multiple of its entry size")
 	}
 	order := f.ByteOrder
+	names := stringTable{data: strs}
 	for off := size; off+size <= len(syms); off += size {
 		entry := syms[off : off+size]
 		var sym Symbol
@@ -63,25 +65,79 @@ func ForEachSymbol(f *elf.File, typ elf.SectionType, fn func(name []byte, sym Sy
 			sym.Info = entry[12]
 			sym.Section = elf.SectionIndex(order.Uint16(entry[14:16]))
 		}
-		if !fn(symbolName(strs, nameOff), sym) {
+		if !fn(names.at(nameOff), sym) {
 			return nil
 		}
 	}
 	return nil
 }
 
-// symbolName returns the NUL-terminated string at off in strs, or nil when
-// off is outside strs or the string is unterminated, as debug/elf does.
-func symbolName(strs []byte, off uint32) []byte {
-	if uint64(off) >= uint64(len(strs)) {
+// shortNameScan is how far a name lookup scans for its NUL before it turns
+// to the index of long runs. Most symbol names are shorter.
+const shortNameScan = 256
+
+// stringTable returns the NUL-terminated strings of an ELF string table.
+type stringTable struct {
+	data    []byte
+	runs    []nulFreeRun
+	indexed bool
+}
+
+// nulFreeRun is data[start:end], a run without a NUL that a NUL, or the end
+// of the table, follows.
+type nulFreeRun struct {
+	start, end int
+}
+
+// at returns the NUL-terminated string at off, or nil when off is outside
+// the table or the string is unterminated, as debug/elf does.
+func (t *stringTable) at(off uint32) []byte {
+	if uint64(off) >= uint64(len(t.data)) {
 		return nil
 	}
-	rest := strs[off:]
-	end := bytes.IndexByte(rest, 0)
-	if end < 0 {
+	start := int(off)
+	head := t.data[start:min(len(t.data), start+shortNameScan)]
+	if end := bytes.IndexByte(head, 0); end >= 0 {
+		return head[:end]
+	}
+	end, ok := t.runEnd(start)
+	if !ok || end >= len(t.data) {
 		return nil
 	}
-	return rest[:end]
+	return t.data[start:end]
+}
+
+// runEnd returns the end of the long NUL-free run holding pos.
+func (t *stringTable) runEnd(pos int) (int, bool) {
+	if !t.indexed {
+		t.runs = longNulFreeRuns(t.data)
+		t.indexed = true
+	}
+	i := sort.Search(len(t.runs), func(i int) bool { return t.runs[i].end > pos })
+	if i == len(t.runs) || t.runs[i].start > pos {
+		return 0, false
+	}
+	return t.runs[i].end, true
+}
+
+// longNulFreeRuns returns data's NUL-free runs of at least shortNameScan
+// bytes, in order. There are at most len(data)/shortNameScan of them.
+func longNulFreeRuns(data []byte) []nulFreeRun {
+	var runs []nulFreeRun
+	start := 0
+	for i, c := range data {
+		if c != 0 {
+			continue
+		}
+		if i-start >= shortNameScan {
+			runs = append(runs, nulFreeRun{start: start, end: i})
+		}
+		start = i + 1
+	}
+	if len(data)-start >= shortNameScan {
+		runs = append(runs, nulFreeRun{start: start, end: len(data)})
+	}
+	return runs
 }
 
 // symbolTableData returns the raw entries of f's first symbol table of type

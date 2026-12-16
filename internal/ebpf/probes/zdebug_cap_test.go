@@ -58,7 +58,7 @@ func TestAZlibBombDeclaredInADebugSectionIsRefusedBeforeInflating(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if _, err := safeelf.DWARF(f); err == nil {
+	if _, err := safeelf.DWARF(f.File); err == nil {
 		t.Fatalf("a .zdebug_info declaring %d MiB passed the DWARF cap", declared>>20)
 	}
 
