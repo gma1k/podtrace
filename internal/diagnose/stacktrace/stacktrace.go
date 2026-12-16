@@ -466,7 +466,7 @@ func readLoadSegments(exePath string) (out []loadSegment) {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
-	ef, err := elf.NewFile(f)
+	ef, err := safeelf.NewFile(f)
 	if err != nil {
 		return nil
 	}

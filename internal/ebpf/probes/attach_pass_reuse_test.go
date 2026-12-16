@@ -29,11 +29,12 @@ func TestAGoBinaryIsParsedOncePerAttachPass(t *testing.T) {
 func TestACachedGoBinaryIsDroppedOnceIdle(t *testing.T) {
 	now := time.Unix(2_000_000, 0)
 	c := &goBinaryCache{now: func() time.Time { return now }}
-	c.put(goBinaryKey{fileID: fileID{ino: 1}}, &goBinary{})
-	c.put(goBinaryKey{fileID: fileID{ino: 2}}, &goBinary{})
-	c.put(goBinaryKey{fileID: fileID{ino: 3}}, &goBinary{})
-	if len(c.entries) != maxCachedGoBinaries {
-		t.Fatalf("cache holds %d tables, want at most %d", len(c.entries), maxCachedGoBinaries)
+	third := maxCachedGoBinaryBytes / 3
+	c.put(goBinaryKey{fileID: fileID{ino: 1}}, &goBinary{held: third})
+	c.put(goBinaryKey{fileID: fileID{ino: 2}}, &goBinary{held: third})
+	c.put(goBinaryKey{fileID: fileID{ino: 3}}, &goBinary{held: 2 * third})
+	if len(c.entries) != 2 {
+		t.Fatalf("cache holds %d tables, want the 2 that fit in %d MiB", len(c.entries), maxCachedGoBinaryBytes>>20)
 	}
 	if _, ok := c.get(goBinaryKey{fileID: fileID{ino: 1}}); ok {
 		t.Error("the least recently used table survived an overflow")
@@ -60,8 +61,8 @@ func TestFunctionBytesAreNotReadFromADifferentFile(t *testing.T) {
 	if err := os.WriteFile(other, make([]byte, 4096), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fn := bin.table.LookupFunc("runtime.main")
-	if _, ok := bin.readText(other, fn.Entry, fn.End); ok {
+	entry, end, _ := bin.funcs.Lookup("runtime.main")
+	if _, ok := bin.readText(other, entry, end); ok {
 		t.Error("read a function's code out of a file the table was not built from")
 	}
 }

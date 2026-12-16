@@ -79,6 +79,8 @@ int uprobe_go_tls_read(struct pt_regs *ctx)
 		.entry_ns = bpf_ktime_get_ns(),
 	};
 	bpf_map_update_elem(&go_tls_read_args, &key, &st, BPF_ANY);
+	if (grpc_go_process_known())
+		go_reader_note(key, st.conn);
 	return 0;
 }
 

@@ -13,7 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/gma1k/podtrace/internal/config"
-	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 )
 
 func containerRootfs(t *testing.T, containerID string) string {
@@ -227,18 +226,18 @@ func TestGoBinaryEdges(t *testing.T) {
 	if _, ok := bin.fileOffset(1); ok {
 		t.Error("an address outside every segment mapped to a file offset")
 	}
-	fn := bin.table.LookupFunc("runtime.main")
-	if _, ok := bin.readText(os.Args[0], fn.End, fn.Entry); ok {
+	entry, end, _ := bin.funcs.Lookup("runtime.main")
+	if _, ok := bin.readText(os.Args[0], end, entry); ok {
 		t.Error("read an inverted range")
 	}
-	if _, ok := bin.readText(filepath.Join(t.TempDir(), "missing"), fn.Entry, fn.End); ok {
+	if _, ok := bin.readText(filepath.Join(t.TempDir(), "missing"), entry, end); ok {
 		t.Error("read code from a missing file")
 	}
 	short := filepath.Join(t.TempDir(), "short")
 	writeFile(t, short)
 	unbound := *bin
 	unbound.identified = false
-	if _, ok := unbound.readText(short, fn.Entry, fn.End); ok {
+	if _, ok := unbound.readText(short, entry, end); ok {
 		t.Error("read code past the end of a short file")
 	}
 
@@ -266,24 +265,19 @@ func TestGoBinaryEdges(t *testing.T) {
 	if _, ok := parseGoBinary(garbage); ok {
 		t.Error("parsed a binary whose .gosymtab is garbage")
 	}
-	if !safeelf.GoPCLNTabWithinCap([]byte{0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 3}) {
-		t.Error("a header with an impossible pointer size was rejected here instead of by gosym")
-	}
-	if !safeelf.GoPCLNTabWithinCap([]byte{0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8, 1, 2}) {
-		t.Error("a header too short for its function count was rejected here instead of by gosym")
-	}
 }
 
 func TestTheGoBinaryCacheKeepsWhatIsStillInUse(t *testing.T) {
 	now := time.Unix(3_000_000, 0)
 	c := &goBinaryCache{now: func() time.Time { return now }}
 	a, b, d := goBinaryKey{fileID: fileID{ino: 1}}, goBinaryKey{fileID: fileID{ino: 2}}, goBinaryKey{fileID: fileID{ino: 3}}
-	c.put(a, &goBinary{})
+	half := maxCachedGoBinaryBytes / 2
+	c.put(a, &goBinary{held: half})
 	now = now.Add(time.Second)
-	c.put(b, &goBinary{})
+	c.put(b, &goBinary{held: half})
 	now = now.Add(time.Second)
 	c.get(a)
-	c.put(d, &goBinary{})
+	c.put(d, &goBinary{held: half})
 	if _, ok := c.get(b); ok {
 		t.Error("the least recently used table survived although it was not first in line")
 	}

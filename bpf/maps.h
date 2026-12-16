@@ -985,6 +985,8 @@ struct grpc_go_scratch {
 	u8 have_status;
 	u8 have_method;
 	u8 _pad;
+	u32 stream;
+	u64 start_ns;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -999,11 +1001,13 @@ struct grpc_pair_key {
 	u32 _pad;
 };
 
+#define GRPC_GO_TRACK_FRAMER 1
+
 struct grpc_go_field_offsets {
 	u32 loopy_framer;
 	u32 server_framer;
 	u32 client_framer;
-	u32 _pad;
+	u32 flags;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -1021,6 +1025,20 @@ struct {
 	__type(key, struct grpc_pair_key);
 	__type(value, struct grpc_pair_val);
 } grpc_go_pairs SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, u64);
+} grpc_go_reader_framers SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u64);
+	__type(value, struct grpc_go_scratch);
+} grpc_go_pending_headers SEC(".maps");
 
 struct h2_seq_key {
 	u64 conn_id;
@@ -1045,6 +1063,27 @@ struct {
 	__type(key, u64);
 	__type(value, struct go_tls_read_state);
 } go_tls_read_args SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, u64);
+	__type(value, u64);
+} go_reader_conns SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, u64);
+} grpc_go_wire_conns SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u32);
+	__type(value, u8);
+} grpc_go_procs SEC(".maps");
 
 struct go_acquire_start {
 	u64 start_ns;
@@ -1497,6 +1536,17 @@ struct {
 	__type(key, struct oncpu_goroutine_key);
 	__type(value, struct oncpu_goroutine_request);
 } oncpu_goroutine_requests SEC(".maps");
+
+struct go_request_target {
+	char target[MAX_STRING_LEN];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, struct go_request_target);
+} go_request_targets SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);

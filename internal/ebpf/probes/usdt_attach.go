@@ -3,7 +3,7 @@ package probes
 import (
 	"errors"
 	"fmt"
-	"hash/fnv"
+	"hash/maphash"
 	"os"
 	"path/filepath"
 	"sync"
@@ -40,7 +40,10 @@ type usdtProbeValue struct {
 	Args     [usdt.MaxArgs]usdtArgValue
 }
 
-var usdtCookieSeq atomic.Uint64
+var (
+	usdtCookieSeq  atomic.Uint64
+	usdtCookieSeed = maphash.MakeSeed()
+)
 
 // usdtCookie names one probe site. It is derived from the file and the probe
 // address, so every container attaching the same probe in the same binary
@@ -49,8 +52,9 @@ func usdtCookie(exe *executable, addr uint64) uint64 {
 	if !exe.shared {
 		return usdtCookieSeq.Add(1) | 1<<63
 	}
-	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%d:%d:%d:%d:%d:%s", exe.id.ino, exe.id.size, exe.id.mtimeNs, exe.id.ctimeNs, addr, exe.id.buildID)
+	var h maphash.Hash
+	h.SetSeed(usdtCookieSeed)
+	_, _ = fmt.Fprintf(&h, "%d:%d:%d:%d:%d:%s", exe.id.ino, exe.id.size, exe.id.mtimeNs, exe.id.ctimeNs, addr, exe.id.buildID)
 	return h.Sum64() &^ (1 << 63)
 }
 
@@ -83,7 +87,7 @@ func AttachUSDTProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 	}
 	defer func() { _ = f.Close() }()
 
-	found, err := usdt.ScanFile(f)
+	found, err := usdt.ScanFile(f.File)
 	if err != nil || len(found) == 0 {
 		return links
 	}
@@ -96,7 +100,7 @@ func AttachUSDTProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 			break
 		}
 		p := found[i]
-		addr, ok := codeFileOffset(f, p.PC)
+		addr, ok := codeFileOffset(f.File, p.PC)
 		if !ok {
 			continue
 		}
@@ -125,7 +129,7 @@ func AttachUSDTProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 
 		opts := &link.UprobeOptions{Address: addr, Cookie: cookie}
 		if p.SemAddr != 0 && semSupported {
-			if semOff, ok := vaddrToFileOffset(f, p.SemAddr); ok {
+			if semOff, ok := vaddrToFileOffset(f.File, p.SemAddr); ok {
 				opts.RefCtrOffset = semOff
 			}
 		}

@@ -130,10 +130,10 @@ static __always_inline void oncpu_finish_thread_request(u32 kind, u64 conn, u64 
 		bpf_map_delete_elem(&oncpu_conn_requests, &conn);
 }
 
-static __always_inline void oncpu_begin_goroutine(u64 goroutine, u32 kind, u64 correlation_id)
+static __always_inline int oncpu_begin_goroutine(u64 goroutine, u32 kind, u64 correlation_id)
 {
 	if (!goroutine || !oncpu_is_enabled())
-		return;
+		return 0;
 	u64 pid_tgid = bpf_get_current_pid_tgid();
 	u32 tgid = pid_tgid >> 32;
 	u8 one = 1;
@@ -143,9 +143,9 @@ static __always_inline void oncpu_begin_goroutine(u64 goroutine, u32 kind, u64 c
 	struct oncpu_goroutine_request *cur = bpf_map_lookup_elem(&oncpu_goroutine_requests, &k);
 	if (cur && cur->kind != kind &&
 	    correlation_id - cur->correlation_id < ONCPU_REQUEST_MAX_NS)
-		return;
+		return 0;
 	struct oncpu_goroutine_request r = {.correlation_id = correlation_id, .kind = kind};
-	bpf_map_update_elem(&oncpu_goroutine_requests, &k, &r, BPF_ANY);
+	return bpf_map_update_elem(&oncpu_goroutine_requests, &k, &r, BPF_ANY) == 0;
 }
 
 static __always_inline void oncpu_finish_goroutine(u64 goroutine, u32 kind)
@@ -177,8 +177,11 @@ static __always_inline void oncpu_abandon_goroutine(u64 goroutine, u32 kind)
 		.goroutine = goroutine,
 	};
 	struct oncpu_goroutine_request *r = bpf_map_lookup_elem(&oncpu_goroutine_requests, &k);
-	if (r && r->kind == kind)
+	if (r && r->kind == kind) {
+		u64 correlation_id = r->correlation_id;
+		bpf_map_delete_elem(&go_request_targets, &correlation_id);
 		bpf_map_delete_elem(&oncpu_goroutine_requests, &k);
+	}
 }
 
 #endif

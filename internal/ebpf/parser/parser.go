@@ -219,6 +219,14 @@ func ParseEvent(data []byte) *events.Event {
 		_           [6]uint8
 	}
 
+	type rawEventV10 struct {
+		rawEventV9
+		L7Conn   uint64
+		L7Stream uint32
+		_        uint32
+	}
+
+	expectedV10 := int(unsafe.Sizeof(rawEventV10{}))
 	expectedV9 := int(unsafe.Sizeof(rawEventV9{}))
 	expectedV8 := int(unsafe.Sizeof(rawEventV8{}))
 	expectedV7 := int(unsafe.Sizeof(rawEventV7{}))
@@ -263,6 +271,10 @@ func ParseEvent(data []byte) *events.Event {
 		event.CorrelationID = e.CorrelationID
 		event.HTTPMethod = events.HTTPMethodFromCode(e.HTTPMethod)
 		event.KernelAggregated = e.AggRecorded != 0
+		if len(data) >= expectedV10 {
+			event.L7Conn = binary.LittleEndian.Uint64(data[expectedV9:])
+			event.L7Stream = binary.LittleEndian.Uint32(data[expectedV9+8:])
+		}
 		return event
 	}
 

@@ -94,22 +94,22 @@ func attachRustlsProbes(coll *ebpf.Collection, pid uint32, processScoped bool) (
 		return links
 	}
 	defer func() { _ = f.Close() }()
-	if !elfIsRust(f) {
+	if !elfIsRust(f.File) {
 		return links
 	}
 
-	src := rustSymbolSource{target: f, pid: pid}
-	writeVaddrs := findSymbolsContaining(f, 1, rustlsWriteSymbolPattern...)
-	readVaddrs := findSymbolsContaining(f, 1, rustlsReadSymbolPattern...)
+	src := rustSymbolSource{target: f.File, pid: pid}
+	writeVaddrs := findSymbolsContaining(f.File, 1, rustlsWriteSymbolPattern...)
+	readVaddrs := findSymbolsContaining(f.File, 1, rustlsReadSymbolPattern...)
 	fromDebugFile := false
 	if processScoped && (len(writeVaddrs) > 0 || len(readVaddrs) > 0) {
 		return links
 	}
 	if len(writeVaddrs) == 0 && len(readVaddrs) == 0 {
-		if dbg, from := openDebugInfo(f, pid); dbg != nil {
+		if dbg, from := openDebugInfo(f.File, pid); dbg != nil {
 			defer func() { _ = dbg.Close() }()
-			writeVaddrs = findSymbolsContaining(dbg, 1, rustlsWriteSymbolPattern...)
-			readVaddrs = findSymbolsContaining(dbg, 1, rustlsReadSymbolPattern...)
+			writeVaddrs = findSymbolsContaining(dbg.File, 1, rustlsWriteSymbolPattern...)
+			readVaddrs = findSymbolsContaining(dbg.File, 1, rustlsReadSymbolPattern...)
 			fromDebugFile = true
 			if len(writeVaddrs) > 0 || len(readVaddrs) > 0 {
 				logger.Debug("rustls symbols resolved via debug file",

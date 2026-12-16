@@ -52,7 +52,7 @@ func TestSectionData_ReadsRealSection(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	sec := smallReadableSection(f)
+	sec := smallReadableSection(f.File)
 	if sec == nil {
 		t.Skip("no small in-file section available")
 		return
@@ -80,7 +80,7 @@ func TestSymbolTablesOfARealELFAreWithinCap(t *testing.T) {
 	if f.SectionByType(elf.SHT_SYMTAB) == nil {
 		t.Skip("test binary has no symbol table to assert on")
 	}
-	if !SymbolTableWithinCap(f, elf.SHT_SYMTAB) || !SymbolTablesWithinCap(f) {
+	if !SymbolTableWithinCap(f.File, elf.SHT_SYMTAB) || !SymbolTablesWithinCap(f.File) {
 		t.Error("the test binary's symbol tables were judged too large")
 	}
 }

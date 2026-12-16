@@ -2,6 +2,7 @@ package probes
 
 import (
 	"bytes"
+	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
@@ -23,6 +24,20 @@ func allocatedBy(f func()) uint64 {
 	f()
 	runtime.ReadMemStats(&after)
 	return (after.TotalAlloc - before.TotalAlloc) >> 20
+}
+
+func readFileIn(t *testing.T, path string) []byte {
+	t.Helper()
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	raw, err := root.ReadFile(filepath.Base(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func patchFile(t *testing.T, path string, patch func([]byte)) {
@@ -274,18 +289,24 @@ func entryStreamHash(t *testing.T, path string, load func(*elf.File) (int, uint6
 func TestDWARFReadsWhatTheStandardLibraryReadsFromAGoBinary(t *testing.T) {
 	bin := goFixtureBinary(t)
 	hashOf := func(f *elf.File, stdlib bool) (int, uint64, error) {
-		d, err := f.DWARF()
-		if !stdlib {
-			d, err = safeelf.DWARF(f)
-		}
-		if err != nil {
-			return 0, 0, err
+		var next func() (*dwarf.Entry, error)
+		if stdlib {
+			d, err := f.DWARF()
+			if err != nil {
+				return 0, 0, err
+			}
+			next = d.Reader().Next
+		} else {
+			d, err := safeelf.DWARF(f)
+			if err != nil {
+				return 0, 0, err
+			}
+			next = d.Reader().Next
 		}
 		h := fnv.New64a()
-		r := d.Reader()
 		n := 0
 		for {
-			e, err := r.Next()
+			e, err := next()
 			if err != nil || e == nil {
 				return n, h.Sum64(), nil
 			}

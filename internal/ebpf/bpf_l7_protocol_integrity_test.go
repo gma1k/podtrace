@@ -242,7 +242,8 @@ func TestScratchCopiesAreCheckedForOwnership(t *testing.T) {
 		{"http.c", "http_request_at", "SCRATCH_OWNER_HTTP_SCAN"},
 		{"http.c", "http_response_at", "SCRATCH_OWNER_HTTP_SCAN"},
 		{"http.c", "http_frame_message", "SCRATCH_OWNER_HTTP_SCAN"},
-		{"grpcgo.c", "grpc_go_process", "SCRATCH_OWNER_GRPC_GO"},
+		{"grpcgo.c", "grpc_go_parse", "SCRATCH_OWNER_GRPC_GO"},
+		{"grpcgo.c", "uprobe_grpc_go_framer_write_headers", "SCRATCH_OWNER_GRPC_GO"},
 		{"nghttp3.c", "nghttp3_collect", "SCRATCH_OWNER_H3_TXN"},
 		{"quiche.c", "quiche_collect", "SCRATCH_OWNER_H3_TXN"},
 		{"quiche.c", "uprobe_quiche_rs_send_request", "SCRATCH_OWNER_H3_TXN"},
@@ -261,7 +262,7 @@ func TestScratchCopiesAreCheckedForOwnership(t *testing.T) {
 	}
 	held := map[string][]string{
 		"http.c":    {"http_request_at", "http_response_at", "http_frame_message", "http_scan_message"},
-		"grpcgo.c":  {"grpc_go_process"},
+		"grpcgo.c":  {"grpc_go_complete", "grpc_go_defer"},
 		"nghttp3.c": {"h3_txn_output", "h3_adapter_stash_request"},
 		"quiche.c":  {"uprobe_quiche_h3_send_request"},
 	}

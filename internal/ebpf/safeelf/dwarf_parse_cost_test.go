@@ -73,7 +73,7 @@ func TestDWARFAppliesNoRelocationsInAPositionIndependentExecutable(t *testing.T)
 	}
 	defer func() { _ = f.Close() }()
 
-	var d *dwarf.Data
+	var d *DWARFData
 	grew := allocatedMiB(func() { d, err = DWARF(f) })
 	if err != nil {
 		t.Fatalf("DWARF = %v, want the unit read without its relocations", err)
@@ -144,8 +144,17 @@ func TestDWARFRefusesAnAbbreviationWithMillionsOfAttributes(t *testing.T) {
 }
 
 func TestDWARFCountsATableSharedByEveryUnitOnce(t *testing.T) {
-	abbrev := append([]byte{1, 0x11, 0}, bytes.Repeat([]byte{0x03, 0x08}, 1<<16)...)
-	abbrev = append(abbrev, 0, 0, 0)
+	var abbrev []byte
+	for code := 1; code <= 64; code++ {
+		abbrev = binary.AppendUvarint(abbrev, uint64(code))
+		abbrev = append(abbrev, 0x11, 0)
+		abbrev = append(abbrev, bytes.Repeat([]byte{0x03, 0x08}, 32)...)
+		abbrev = append(abbrev, 0, 0)
+	}
+	abbrev = append(abbrev, 0)
+	if cost, err := abbrevTableCost(abbrev, 0); err != nil || 4096*cost <= MaxDWARFAbbrevCost {
+		t.Fatalf("the shared table costs %d (%v); charged per unit it must exceed the cap", cost, err)
+	}
 	f := dwarfFile(t, elf.ET_EXEC, debugSections(abbrev, repeatedUnits(4096))...)
 	if _, err := DWARF(f); err != nil {
 		t.Fatalf("DWARF = %v, want 4096 units sharing one table loaded", err)
@@ -266,10 +275,9 @@ func TestAbbrevTableCostFollowsTheDecoder(t *testing.T) {
 		{"children flag cut short", []byte{1, 0x11}, 0, 0},
 		{"attributes cut short", []byte{1, 0x11, 0, 0x03}, 0, abbrevEntryCost},
 		{"code that truncates to zero ends the table", []byte{0x80, 0x80, 0x80, 0x80, 0x10, 0x11, 0}, 0, 0},
-		{"overlong code", append(bytes.Repeat([]byte{0x81}, 11), 0x01, 0x11, 0, 0, 0, 0), 0, abbrevEntryCost},
 	} {
-		if got := abbrevTableCost(tc.abbrev, tc.off); got != tc.want {
-			t.Errorf("%s: abbrevTableCost = %d, want %d", tc.name, got, tc.want)
+		if got, err := abbrevTableCost(tc.abbrev, tc.off); got != tc.want || err != nil {
+			t.Errorf("%s: abbrevTableCost = %d, %v; want %d", tc.name, got, err, tc.want)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -43,19 +44,19 @@ func resolveSSLOffsets(exePath string, pid uint32) (off sslOffsets, ok bool) {
 	}
 	defer func() { _ = target.Close() }()
 
-	dbg, source := openDebugInfo(target, pid)
+	dbg, source := openDebugInfo(target.File, pid)
 	if dbg == nil {
 		return sslOffsets{}, false
 	}
 	defer func() { _ = dbg.Close() }()
 
-	wv, okW := symbolVaddr(dbg, "SSL_write")
-	rv, okR := symbolVaddr(dbg, "SSL_read")
+	wv, okW := symbolVaddr(dbg.File, "SSL_write")
+	rv, okR := symbolVaddr(dbg.File, "SSL_read")
 	if !okW || !okR {
 		return sslOffsets{}, false
 	}
-	wOff, okW := codeFileOffset(target, wv)
-	rOff, okR := codeFileOffset(target, rv)
+	wOff, okW := codeFileOffset(target.File, wv)
+	rOff, okR := codeFileOffset(target.File, rv)
 	if !okW || !okR {
 		return sslOffsets{}, false
 	}
@@ -70,7 +71,7 @@ var errDebugFileMismatch = errors.New("debug file does not match the executable"
 // within pid's own rootfs, returning the opened ELF and a source label, or
 // (nil, "") if none is found. Every candidate is resolved inside that root,
 // the executable's directory as the target itself sees it.
-func openDebugInfo(target *elf.File, pid uint32) (*elf.File, string) {
+func openDebugInfo(target *elf.File, pid uint32) (*safeelf.File, string) {
 	if pid == 0 {
 		return nil, ""
 	}
@@ -121,12 +122,57 @@ func buildIDMatches(buildID string) func(*os.File, os.FileInfo, *elf.File) bool 
 // crcMatches accepts a debug file whose CRC32 is crc.
 func crcMatches(crc uint32) func(*os.File, os.FileInfo, *elf.File) bool {
 	return func(raw *os.File, fi os.FileInfo, _ *elf.File) bool {
-		h := crc32.NewIEEE()
-		if _, err := io.Copy(h, io.NewSectionReader(raw, 0, fi.Size())); err != nil {
-			return false
-		}
-		return h.Sum32() == crc
+		sum, ok := debugFileCRCs.sum(raw, fi)
+		return ok && sum == crc
 	}
+}
+
+// maxCachedDebugFileCRCs bounds the checksums debugFileCRCs remembers.
+const maxCachedDebugFileCRCs = 256
+
+// crcCache remembers the CRC32 of the debug files it has read whole, by file
+// identity.
+type crcCache struct {
+	mu    sync.Mutex
+	sums  map[goBinaryKey]uint32
+	order []goBinaryKey
+}
+
+var debugFileCRCs = &crcCache{sums: map[goBinaryKey]uint32{}}
+
+// sum returns the CRC32 of the file raw holds open, whose FileInfo is fi.
+func (c *crcCache) sum(raw *os.File, fi os.FileInfo) (uint32, bool) {
+	key, cacheable := goBinaryKeyOf(fi)
+	if cacheable {
+		c.mu.Lock()
+		sum, hit := c.sums[key]
+		c.mu.Unlock()
+		if hit {
+			return sum, true
+		}
+	}
+	h := crc32.NewIEEE()
+	if _, err := io.Copy(h, io.NewSectionReader(raw, 0, fi.Size())); err != nil {
+		return 0, false
+	}
+	if cacheable {
+		c.remember(key, h.Sum32())
+	}
+	return h.Sum32(), true
+}
+
+func (c *crcCache) remember(key goBinaryKey, sum uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.sums[key]; ok {
+		return
+	}
+	if len(c.order) == maxCachedDebugFileCRCs {
+		delete(c.sums, c.order[0])
+		c.order = c.order[1:]
+	}
+	c.sums[key] = sum
+	c.order = append(c.order, key)
 }
 
 // executableDirInTarget returns the directory of pid's executable as the
@@ -213,10 +259,13 @@ func attachSSLByOffset(coll *ebpf.Collection, exe uprobeTarget, pid uint32, off 
 // probes are already attached, the uprobes that cover only the process they
 // are attached for.
 func AttachProcessScopedProbes(coll *ebpf.Collection, pid uint32) []link.Link {
-	if pid == 0 || coll == nil || !hasDebugFile(pid) {
+	if pid == 0 || coll == nil {
 		return nil
 	}
-	var links []link.Link
+	links := AttachGoProcessLayoutProbes(coll, pid)
+	if !hasDebugFile(pid) {
+		return links
+	}
 	links = append(links, attachStrippedExecutableTLS(coll, pid)...)
 	links = append(links, attachRustlsProbes(coll, pid, true)...)
 	links = append(links, attachQuicheRustProbes(coll, pid, true)...)
@@ -224,8 +273,7 @@ func AttachProcessScopedProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 }
 
 // hasDebugFile reports whether pid's executable has a separate debug file in
-// its rootfs, the only source of process-scoped uprobes. Most do not, and this
-// is far cheaper than walking their symbol tables.
+// its rootfs, the only source of process-scoped uprobes.
 func hasDebugFile(pid uint32) (found bool) {
 	defer recoverParse("hasDebugFile")
 	path := filepath.Join(config.ProcBasePath, fmt.Sprintf("%d", pid), "exe")
@@ -239,7 +287,7 @@ func hasDebugFile(pid uint32) (found bool) {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	dbg, _ := openDebugInfo(f, pid)
+	dbg, _ := openDebugInfo(f.File, pid)
 	if dbg == nil {
 		return false
 	}

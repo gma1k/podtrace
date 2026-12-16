@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 )
 
 var (
@@ -119,7 +121,7 @@ func goFixtureBinary(t *testing.T) string {
 	return fixtureBin
 }
 
-func fixtureDWARF(t *testing.T) (*dwarf.Data, func(), map[string]dwarf.Offset) {
+func fixtureDWARF(t *testing.T) (*safeelf.DWARFData, func(), map[string]dwarf.Offset) {
 	t.Helper()
 	bin := goFixtureBinary(t)
 	d, cleanup, ok := openDWARF(bin, 0)

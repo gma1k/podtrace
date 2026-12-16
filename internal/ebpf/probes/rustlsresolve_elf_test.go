@@ -42,7 +42,7 @@ func TestFindSymbolContaining(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	vaddr, ok := findSymbolContaining(f, "runtime.main")
+	vaddr, ok := findSymbolContaining(f.File, "runtime.main")
 	if !ok {
 		t.Fatal("expected to find runtime.main via single substring")
 	}
@@ -50,15 +50,15 @@ func TestFindSymbolContaining(t *testing.T) {
 		t.Error("runtime.main vaddr is 0")
 	}
 
-	v2, ok := findSymbolContaining(f, "runtime", "main")
+	v2, ok := findSymbolContaining(f.File, "runtime", "main")
 	if !ok || v2 == 0 {
 		t.Error("expected to find a symbol containing both runtime and main")
 	}
 
-	if _, ok := findSymbolContaining(f, "runtime", "no_such_symbol_zzz"); ok {
+	if _, ok := findSymbolContaining(f.File, "runtime", "no_such_symbol_zzz"); ok {
 		t.Error("expected no match when one substring is absent")
 	}
-	if _, ok := findSymbolContaining(f, "definitely_absent_symbol_zzz"); ok {
+	if _, ok := findSymbolContaining(f.File, "definitely_absent_symbol_zzz"); ok {
 		t.Error("expected no match for an absent symbol")
 	}
 }

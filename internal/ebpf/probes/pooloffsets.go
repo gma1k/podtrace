@@ -5,6 +5,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 	"github.com/gma1k/podtrace/internal/logger"
 )
 
@@ -30,25 +31,42 @@ type poolFieldOffsets struct {
 // Go keeps DWARF by default, so this covers any binary not built with
 // -ldflags=-w, on any Go version, without a table to maintain.
 func resolvePoolFieldOffsets(exePath string, pid uint32) (poolFieldOffsets, bool) {
-	off, ok := poolOffsetsFromDWARF(exePath, pid)
+	off, _, ok := poolFieldOffsetsOf(exePath, pid)
+	return off, ok
+}
+
+// poolFieldOffsetsOf is resolvePoolFieldOffsets that also reports whether
+// the binary carries DWARF of its own.
+func poolFieldOffsetsOf(exePath string, pid uint32) (poolFieldOffsets, bool, bool) {
+	off, own, ok := poolOffsetsFromLayoutDWARF(exePath, pid)
 	if !ok {
 		logger.Debug("Pool utilization: no DWARF in target binary, utilization not reported",
 			zap.String("path", exePath))
-		return poolFieldOffsets{}, false
+		return poolFieldOffsets{}, own, false
 	}
-	return off, true
+	return off, own, true
 }
 
 // poolOffsetsFromDWARF reads database/sql.DB's field offsets from the
 // binary's DWARF, or from a separate build-id debug-info file.
 func poolOffsetsFromDWARF(exePath string, pid uint32) (result poolFieldOffsets, ok bool) {
+	result, _, ok = poolOffsetsFromLayoutDWARF(exePath, pid)
+	return result, ok
+}
+
+func poolOffsetsFromLayoutDWARF(exePath string, pid uint32) (result poolFieldOffsets, own, ok bool) {
 	defer recoverParse("poolOffsetsFromDWARF")
-	d, closeFn, found := openDWARF(exePath, pid)
+	d, closeFn, own, found := openLayoutDWARF(exePath, pid)
 	if !found {
-		return poolFieldOffsets{}, false
+		return poolFieldOffsets{}, own, false
 	}
 	defer closeFn()
+	result, ok = poolOffsetsFromData(d)
+	return result, own, ok
+}
 
+func poolOffsetsFromData(d *safeelf.DWARFData) (result poolFieldOffsets, ok bool) {
+	defer recoverParse("poolOffsetsFromData")
 	var off poolFieldOffsets
 	foundNumOpen, foundMaxOpen, foundFreeConn := false, false, false
 

@@ -1054,12 +1054,16 @@ func findGoBinaryViaProcessMaps(pid uint32) string {
 	started, timed := processStartTimeOf(pid)
 	var found procmaps.Entry
 	var resolved string
+	resolutions := 0
 	err := procmaps.ScanProcess(pid, func(e procmaps.Entry) bool {
 		if !e.Named() || !e.Executable() {
 			return true
 		}
 		if strings.Contains(e.Path, ".so") || strings.Contains(e.Path, "vdso") || strings.Contains(e.Path, "vsyscall") {
 			return true
+		}
+		if resolutions++; resolutions > maxMappingsResolved {
+			return false
 		}
 		if resolved = resolveMappedFile(pid, e); resolved != "" {
 			found = e
@@ -2100,6 +2104,13 @@ func attachGoHandshakeProbes(coll *ebpf.Collection, exe uprobeTarget, exePath st
 // header functions in a statically-linked Go binary, capturing gRPC
 // :method/:path/:status from the plaintext []hpack.HeaderField slice.
 func AttachGoGRPCProbes(coll *ebpf.Collection, pid uint32) []link.Link {
+	return attachGoGRPC(coll, pid, false)
+}
+
+// attachGoGRPC attaches the grpc-go uprobes for pid's executable. Every one
+// reads the framer layout, so with processOnly it attaches them only when
+// they are pid's own.
+func attachGoGRPC(coll *ebpf.Collection, pid uint32, processOnly bool) []link.Link {
 	var links []link.Link
 	if pid == 0 {
 		return links
@@ -2116,12 +2127,24 @@ func AttachGoGRPCProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 		{"uprobe_grpc_go_server_headers", "google.golang.org/grpc/internal/transport.(*http2Server).operateHeaders"},
 		{"uprobe_grpc_go_client_headers", "google.golang.org/grpc/internal/transport.(*http2Client).operateHeaders"},
 	}
-	var layout *siteLayout
+	hasGRPC := false
 	for _, t := range targets {
 		if _, ok := goSymbolFileOffset(parsed, t.sym); ok {
-			layout = grpcGoLayout(coll, exe, parsed, pid)
+			hasGRPC = true
 			break
 		}
+	}
+	var layout *siteLayout
+	if hasGRPC {
+		off, own, ok := grpcGoFieldOffsetsOf(parsed, pid)
+		var tracked bool
+		if !ok {
+			links, tracked = attachGRPCFramerProbes(coll, exe, parsed, pid)
+		}
+		layout = grpcGoLayout(coll, exe, pid, off, own, ok, tracked)
+	}
+	if processOnly && (layout == nil || layout.pid == 0) {
+		return closeAll(links)
 	}
 	for _, t := range targets {
 		prog := coll.Programs[t.prog]
@@ -2143,6 +2166,43 @@ func AttachGoGRPCProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 		logger.Debug("Go gRPC uprobe attached", zap.String("symbol", t.sym), zap.Uint32("pid", pid))
 	}
 	return links
+}
+
+// attachGRPCFramerProbes attaches the uprobes through which the BPF side
+// learns a connection's http2.Framer: on its reader goroutine's framer reads
+// and on the header writes loopyWriter.writeHeader makes.
+func attachGRPCFramerProbes(coll *ebpf.Collection, exe *executable, exePath string, pid uint32) ([]link.Link, bool) {
+	readProg, writeProg := coll.Programs["uprobe_grpc_go_framer_read"], coll.Programs["uprobe_grpc_go_framer_write_headers"]
+	if readProg == nil || writeProg == nil {
+		return nil, false
+	}
+	attach := func(sym string, prog *ebpf.Program) link.Link {
+		off, ok := goSymbolFileOffset(exePath, sym)
+		if !ok {
+			return nil
+		}
+		l, err := uprobeAt(exe, "", prog, off, nil)
+		if err != nil {
+			logger.Debug("Go gRPC framer uprobe not attached",
+				zap.String("symbol", sym), zap.Uint32("pid", pid), zap.Error(err))
+			return nil
+		}
+		return l
+	}
+	var links []link.Link
+	for _, sym := range grpcGoFramerReads {
+		if l := attach(sym, readProg); l != nil {
+			links = append(links, l)
+		}
+	}
+	if len(links) == 0 {
+		return nil, false
+	}
+	l := attach(grpcGoFramerWriteHeaders, writeProg)
+	if l == nil {
+		return closeAll(links), false
+	}
+	return append(links, l), true
 }
 
 // attachGoTLSReadProbes attaches the entry + return-address uprobes on
@@ -2176,21 +2236,42 @@ func attachGoTLSReadProbes(coll *ebpf.Collection, exe uprobeTarget, exePath stri
 // probe's sites. Without them the BPF side emits no pool stats at all, which
 // is the intended behaviour for a binary that shipped no DWARF.
 func poolLayout(coll *ebpf.Collection, exe *executable, pid uint32) *siteLayout {
+	off, own, ok := poolFieldOffsetsOf(exe.Path(), pid)
 	m := layoutMapOf(coll, "pool_offsets")
-	if m == nil {
-		return nil
-	}
-	off, ok := resolvePoolFieldOffsets(exe.Path(), pid)
-	if !ok {
-		return nil
+	if m == nil || !ok {
+		return layoutForSource(exe, own, pid)
 	}
 	logger.Debug("Pool utilization: field offsets resolved",
 		zap.Uint32("pid", pid),
+		zap.Bool("from_binary", own),
 		zap.Uint32("num_open", off.NumOpen),
 		zap.Uint32("max_open", off.MaxOpen),
 		zap.Uint32("free_conn", off.FreeConn))
 	value := struct{ NumOpen, MaxOpen, FreeConn uint32 }{NumOpen: off.NumOpen, MaxOpen: off.MaxOpen, FreeConn: off.FreeConn}
-	return newSiteLayout(exe, layoutEntry{m: m, value: value})
+	return layoutForSource(exe, own, pid, layoutEntry{m: m, value: value})
+}
+
+// AttachGoProcessLayoutProbes attaches, for another process of a Go binary
+// whose probes are already attached, the HTTP/3 and gRPC uprobes that read a
+// struct layout of that process's own.
+func AttachGoProcessLayoutProbes(coll *ebpf.Collection, pid uint32) []link.Link {
+	if coll == nil || pid == 0 || !mayHaveProcessLayouts(filepath.Join(config.ProcBasePath, fmt.Sprintf("%d", pid), "exe")) {
+		return nil
+	}
+	links := attachGoGRPC(coll, pid, true)
+	return append(links, attachGoHTTP3(coll, pid, true)...)
+}
+
+// mayHaveProcessLayouts reports whether exePath is a Go binary without DWARF
+// of its own, the only kind with layout sites of each process's own.
+func mayHaveProcessLayouts(exePath string) (ok bool) {
+	defer recoverParse("mayHaveProcessLayouts")
+	f, err := openELFCapped(exePath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	return f.Section(".gopclntab") != nil && !hasOwnDWARF(f.File)
 }
 
 // attachGoAcquireProbes attaches the entry + return uprobes on
@@ -2256,6 +2337,37 @@ func attachGoAcquireProbes(coll *ebpf.Collection, exePath string, pid uint32) []
 // fields from a quic-go process: http3.parseHeaders for inbound headers and
 // qpack.(*Encoder).WriteField for outbound.
 func AttachGoHTTP3Probes(coll *ebpf.Collection, pid uint32) []link.Link {
+	return attachGoHTTP3(coll, pid, false)
+}
+
+// h3LayoutSymbols are the quic-go functions whose uprobes read a struct
+// layout.
+var h3LayoutSymbols = []string{
+	"github.com/quic-go/quic-go/http3.(*ClientConn).RoundTrip",
+	"github.com/quic-go/quic-go/http3.(*SingleDestinationRoundTripper).RoundTrip",
+	"github.com/quic-go/quic-go/http3.(*Transport).RoundTrip",
+	"github.com/quic-go/quic-go/http3.requestFromHeaders",
+	"github.com/quic-go/quic-go/http3.(*responseWriter).WriteHeader",
+}
+
+// hasH3LayoutSymbol reports whether exePath has any quic-go function whose
+// uprobes read a struct layout, resolved as their attach resolves it.
+func hasH3LayoutSymbol(exePath string) bool {
+	last := len(h3LayoutSymbols) - 1
+	for _, sym := range h3LayoutSymbols[:last] {
+		if _, _, ok := goFuncReturns(exePath, sym); ok {
+			return true
+		}
+	}
+	_, ok := goSymbolFileOffset(exePath, h3LayoutSymbols[last])
+	return ok
+}
+
+// attachGoHTTP3 attaches the HTTP/3 uprobes for pid's executable. With
+// processOnly it attaches only the layout-reading sites, and only when they
+// are pid's own: the binary has no DWARF, so its layout may come from a debug
+// file in pid's rootfs.
+func attachGoHTTP3(coll *ebpf.Collection, pid uint32, processOnly bool) []link.Link {
 	var links []link.Link
 	if pid == 0 {
 		return links
@@ -2269,9 +2381,15 @@ func AttachGoHTTP3Probes(coll *ebpf.Collection, pid uint32) []link.Link {
 	}
 	defer func() { _ = exe.Close() }()
 	parsed := exe.Path()
+	if processOnly && !hasH3LayoutSymbol(parsed) {
+		return links
+	}
 
 	res := openH3Layouts(parsed, pid)
 	defer res.close()
+	if processOnly && res.own {
+		return links
+	}
 	offsets, src := res.fieldOffsets()
 	logger.Debug("HTTP/3 field offsets resolved",
 		zap.Uint32("pid", pid), zap.String("source", src),
@@ -2283,16 +2401,14 @@ func AttachGoHTTP3Probes(coll *ebpf.Collection, pid uint32) []link.Link {
 		if paths, ok := res.peerPaths(clientRootType); ok {
 			entries = append(entries, layoutEntry{m: peerMap, value: paths})
 		}
-		return newSiteLayout(exe, entries...)
+		return layoutForSource(exe, res.own, pid, entries...)
 	}
 
 	var layout *siteLayout
 	for _, cand := range []struct{ sym, rootType string }{
-		{"github.com/quic-go/quic-go/http3.(*ClientConn).RoundTrip",
-			"github.com/quic-go/quic-go/http3.ClientConn"},
-		{"github.com/quic-go/quic-go/http3.(*SingleDestinationRoundTripper).RoundTrip",
-			"github.com/quic-go/quic-go/http3.SingleDestinationRoundTripper"},
-		{"github.com/quic-go/quic-go/http3.(*Transport).RoundTrip", ""},
+		{h3LayoutSymbols[0], "github.com/quic-go/quic-go/http3.ClientConn"},
+		{h3LayoutSymbols[1], "github.com/quic-go/quic-go/http3.SingleDestinationRoundTripper"},
+		{h3LayoutSymbols[2], ""},
 	} {
 		candidate := layoutFor(cand.rootType)
 		ls := attachGoEntryReturnProbes(coll, exe, parsed, pid, cand.sym,
@@ -2308,8 +2424,16 @@ func AttachGoHTTP3Probes(coll *ebpf.Collection, pid uint32) []link.Link {
 	}
 
 	links = append(links, attachGoReturnProbes(coll, exe, parsed, pid,
-		"github.com/quic-go/quic-go/http3.requestFromHeaders",
-		"uprobe_h3_req_from_headers_ret", layout)...)
+		h3LayoutSymbols[3], "uprobe_h3_req_from_headers_ret", layout)...)
+	if prog := coll.Programs["uprobe_h3_write_header"]; prog != nil {
+		if l, ok := attachGoUprobeBySymbol(exe, parsed, h3LayoutSymbols[4], prog, layout); ok {
+			links = append(links, l)
+			logger.Debug("Go HTTP/3 WriteHeader uprobe attached", zap.Uint32("pid", pid))
+		}
+	}
+	if processOnly {
+		return links
+	}
 
 	for _, sym := range []string{
 		"github.com/quic-go/quic-go/http3.(*RawServerConn).handleRequestStream",
@@ -2322,14 +2446,6 @@ func AttachGoHTTP3Probes(coll *ebpf.Collection, pid uint32) []link.Link {
 			break
 		}
 	}
-	if prog := coll.Programs["uprobe_h3_write_header"]; prog != nil {
-		const sym = "github.com/quic-go/quic-go/http3.(*responseWriter).WriteHeader"
-		if l, ok := attachGoUprobeBySymbol(exe, parsed, sym, prog, layout); ok {
-			links = append(links, l)
-			logger.Debug("Go HTTP/3 WriteHeader uprobe attached", zap.Uint32("pid", pid))
-		}
-	}
-
 	if prog := coll.Programs["uprobe_h3_qpack_write_field"]; prog != nil {
 		const sym = "github.com/quic-go/qpack.(*Encoder).WriteField"
 		if l, ok := attachGoUprobeBySymbol(exe, parsed, sym, prog, nil); ok {

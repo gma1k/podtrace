@@ -4,6 +4,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"sync"
@@ -168,10 +169,14 @@ var errSymbolTablesTooLarge = errors.New("symbol tables too large to resolve sym
 // executable is link.Executable with its uprobes shared per file.
 //
 // The file is held open for the executable's lifetime and handed to cilium as
-// /proc/self/fd/<n>, so every later open, including cilium's lazy symbol
-// parse and the kernel's own lookup at attach time, reaches the file that was
-// checked here. A pod cannot swap a FIFO in under the library's name after
-// the check.
+// /proc/self/fd/<n>, so the kernel's own lookup at attach time reaches the
+// file that was checked here. A pod cannot swap a FIFO in under the library's
+// name after the check.
+//
+// Symbols are resolved here, from one bounded parse of that file, and handed
+// to cilium as addresses. cilium would otherwise parse the file again through
+// a second open, with debug/elf alone, after every check here: a pod can
+// rewrite a library it maps between the two reads.
 type executable struct {
 	*link.Executable
 	file          *os.File
@@ -179,14 +184,30 @@ type executable struct {
 	shared        bool
 	symbolsOnce   sync.Once
 	symbolsUnsafe bool
+	symbols       map[string]resolvedSymbol
+	symbolsErr    error
+}
+
+// resolvedSymbol is a function symbol's file offset and size, as cilium's
+// Executable records it.
+type resolvedSymbol struct {
+	addr uint64
+	size uint64
 }
 
 // The cilium calls behind an executable, replaceable so the sharing and
 // lifecycle logic around them can be exercised without a kernel.
 var (
 	openLinkExecutable = link.OpenExecutable
-	preloadSymbols     = func(exe *link.Executable) { _, _ = exe.Symbol(0) }
-	attachToExecutable = func(exe *link.Executable, symbol string, prog *ebpf.Program, opts *link.UprobeOptions, ret bool) (link.Link, error) {
+	attachToExecutable = func(e *executable, symbol string, prog *ebpf.Program, opts *link.UprobeOptions, ret bool) (link.Link, error) {
+		if symbol != "" && (opts == nil || opts.Address == 0) {
+			resolved, err := e.symbolOptions(symbol, opts)
+			if err != nil {
+				return nil, err
+			}
+			symbol, opts = "", resolved
+		}
+		exe := e.Executable
 		if UprobeMultiEnabled() {
 			symbols, multiOpts := uprobeMultiArgs(symbol, opts)
 			if ret {
@@ -267,34 +288,104 @@ func (e *executable) Close() error {
 // file that is not ELF.
 func buildIDOf(f *os.File) (buildID string) {
 	defer recoverParse("buildIDOf")
-	ef, err := elf.NewFile(f)
+	ef, err := safeelf.NewFile(f)
 	if err != nil {
 		return ""
 	}
 	return elfBuildID(ef)
 }
 
-// symbolTablesUnsafe reports whether the file's symbol tables are too large
-// for cilium to resolve symbols in, checked on the first attach by name.
+// symbolTablesUnsafe reports whether the file's symbol tables, or its
+// headers, are too large to resolve symbols in, checked on the first attach
+// by name.
 func (e *executable) symbolTablesUnsafe() bool {
-	e.symbolsOnce.Do(func() {
-		if e.file != nil {
-			e.symbolsUnsafe = !symbolTablesWithinCap(e.file)
-		}
-	})
+	e.loadSymbols()
 	return e.symbolsUnsafe
 }
 
-// symbolTablesWithinCap reports whether the ELF f holds open has symbol
-// tables small enough for cilium to parse. A file that is not ELF passes,
-// and fails in cilium as it would have.
-func symbolTablesWithinCap(f *os.File) (within bool) {
-	defer recoverParse("symbolTablesWithinCap")
-	ef, err := elf.NewFile(f)
-	if err != nil {
-		return true
+// loadSymbols resolves the file's function symbols once, outside the
+// registry lock that every other attach and detach on the node waits on.
+func (e *executable) loadSymbols() {
+	e.symbolsOnce.Do(func() {
+		if e.file == nil {
+			e.symbolsErr = errors.New("no file to resolve symbols in")
+			return
+		}
+		e.symbols, e.symbolsUnsafe, e.symbolsErr = functionSymbols(e.file)
+	})
+}
+
+// functionSymbols returns the file offset and size of every function symbol
+// in the ELF f holds open, the way cilium's Executable resolves them: from
+// .symtab and then .dynsym, a later name replacing an earlier one. unsafe
+// reports headers or symbol tables too large to materialise within the caps.
+// A file that is not ELF fails here as it would have in cilium.
+func functionSymbols(f io.ReaderAt) (syms map[string]resolvedSymbol, unsafe bool, err error) {
+	defer recoverParse("functionSymbols")
+	ef, err := safeelf.NewFile(f)
+	if errors.Is(err, safeelf.ErrHeadersTooCostly) {
+		return nil, true, nil
 	}
-	return safeelf.SymbolTablesWithinCap(ef)
+	if err != nil {
+		return nil, false, err
+	}
+	if !safeelf.SymbolTablesWithinCap(ef) {
+		return nil, true, nil
+	}
+	syms = map[string]resolvedSymbol{}
+	for _, typ := range []elf.SectionType{elf.SHT_SYMTAB, elf.SHT_DYNSYM} {
+		err := safeelf.ForEachSymbol(ef, typ, func(name []byte, sym safeelf.Symbol) bool {
+			if elf.ST_TYPE(sym.Info) == elf.STT_FUNC {
+				syms[string(name)] = resolvedSymbol{addr: symbolFileOffset(ef, sym.Value), size: sym.Size}
+			}
+			return true
+		})
+		if err != nil && !errors.Is(err, elf.ErrNoSymbols) {
+			return nil, false, err
+		}
+	}
+	return syms, false, nil
+}
+
+// symbolFileOffset maps a symbol's value to its file offset through the
+// executable PT_LOAD segment that holds it, and leaves a value no such
+// segment holds as it is, as cilium does.
+func symbolFileOffset(f *elf.File, value uint64) uint64 {
+	for _, prog := range f.Progs {
+		if prog.Type == elf.PT_LOAD && prog.Flags&elf.PF_X != 0 && prog.Vaddr <= value && value < prog.Vaddr+prog.Memsz {
+			return value - prog.Vaddr + prog.Off
+		}
+	}
+	return value
+}
+
+// symbolOptions returns opts with Address set to symbol's file offset,
+// refusing what cilium refuses: an unknown symbol, a library call with no
+// address of its own and an offset outside the symbol.
+func (e *executable) symbolOptions(symbol string, opts *link.UprobeOptions) (*link.UprobeOptions, error) {
+	e.loadSymbols()
+	if e.symbolsUnsafe {
+		return nil, fmt.Errorf("symbol %s: %w", symbol, errSymbolTablesTooLarge)
+	}
+	if e.symbolsErr != nil {
+		return nil, fmt.Errorf("load symbols: %w", e.symbolsErr)
+	}
+	sym, ok := e.symbols[symbol]
+	if !ok {
+		return nil, fmt.Errorf("symbol %s: %w", symbol, link.ErrNoSymbol)
+	}
+	if sym.addr == 0 {
+		return nil, fmt.Errorf("library call %s has no address in this file: %w", symbol, ebpf.ErrNotSupported)
+	}
+	var resolved link.UprobeOptions
+	if opts != nil {
+		resolved = *opts
+	}
+	if resolved.Offset >= sym.size {
+		return nil, fmt.Errorf("offset %d is out of range of symbol %s", resolved.Offset, symbol)
+	}
+	resolved.Address = sym.addr
+	return &resolved, nil
 }
 
 // Uprobe attaches prog at the entry of symbol, or returns a handle on the
@@ -319,12 +410,9 @@ func (e *executable) attach(symbol string, prog *ebpf.Program, opts *link.Uprobe
 		if e.symbolTablesUnsafe() {
 			return nil, fmt.Errorf("symbol %s: %w", symbol, errSymbolTablesTooLarge)
 		}
-		// Parse the symbol tables now, outside the registry lock that
-		// every other attach and detach on the node waits on.
-		preloadSymbols(e.Executable)
 	}
 	attach := func() (link.Link, error) {
-		return attachToExecutable(e.Executable, symbol, prog, opts, ret)
+		return attachToExecutable(e, symbol, prog, opts, ret)
 	}
 	if !e.shared {
 		if hooks.setup != nil {

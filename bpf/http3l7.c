@@ -31,13 +31,7 @@
 
 #define GO_REQ_METHOD_OFF      0
 #define GO_REQ_URL_OFF         16
-#define GO_URL_PATH_OFF        56
 #define GO_RESP_STATUSCODE_OFF 16
-
-struct go_string {
-	u64 ptr;
-	u64 len;
-};
 
 static __always_inline u32 h3_userlen(u64 v, u32 max)
 {

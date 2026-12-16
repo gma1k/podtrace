@@ -139,12 +139,18 @@ func TestASiteLayoutNeedsAnExecutableAndSomethingToPublish(t *testing.T) {
 
 func goLayoutProc(t *testing.T, pids ...uint32) {
 	t.Helper()
+	sections := append(rustLikeSections("main.main"), testSection{name: ".debug_info", typ: shtProgbits, data: []byte{1, 2, 3}})
+	goLayoutProcOf(t, sections, pids...)
+}
+
+func goLayoutProcOf(t *testing.T, sections []testSection, pids ...uint32) {
+	t.Helper()
 	base := t.TempDir()
 	orig := config.ProcBasePath
 	config.ProcBasePath = base
 	t.Cleanup(func() { config.ProcBasePath = orig })
 	bin := filepath.Join(base, "server")
-	writeTestELF(t, bin, rustLikeSections("main.main"))
+	writeTestELF(t, bin, sections)
 	for _, pid := range pids {
 		dir := filepath.Join(base, fmt.Sprint(pid))
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -355,7 +361,7 @@ func TestHTTP3SitesThatReadLayoutsShareTheBinarysCookie(t *testing.T) {
 		t.Fatalf("h3_offsets = %v, want the default offsets under %x", maps["h3_offsets"].values, cookie)
 	}
 	if len(maps["h3_peer_paths_map"].values) != 0 {
-		t.Errorf("peer paths %v published for a binary without DWARF", maps["h3_peer_paths_map"].values)
+		t.Errorf("peer paths %v published for a binary whose DWARF does not parse", maps["h3_peer_paths_map"].values)
 	}
 	for _, l := range append(first, second...) {
 		_ = l.Close()
@@ -440,16 +446,30 @@ func TestAGoUprobeByNameFallsBackToItsPclntabOffsetWithTheLayoutCookie(t *testin
 	}
 }
 
-func TestAGRPCLayoutNeedsResolvableFramerOffsets(t *testing.T) {
-	withLayoutMaps(t, "grpc_go_offsets")
+func TestAGRPCLayoutNeedsResolvableFramerOffsetsOrTrackedFramers(t *testing.T) {
+	maps := withLayoutMaps(t, "grpc_go_offsets")
 	bin := goFixtureBinary(t)
 	exe, err := openExecutable(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = exe.Close() }()
-	if l := grpcGoLayout(&ebpf.Collection{}, exe, bin, 1); l != nil {
-		t.Fatalf("grpcGoLayout = %+v for a binary without grpc-go", l)
+	off, own, ok := grpcGoFieldOffsetsOf(bin, 1)
+	if ok || !own {
+		t.Fatalf("offsets %+v, own %v, ok %v for a binary without grpc-go", off, own, ok)
+	}
+	if l := grpcGoLayout(&ebpf.Collection{}, exe, 1, off, own, ok, false); l != nil {
+		t.Fatalf("grpcGoLayout = %+v with neither offsets nor tracked framers", l)
+	}
+	l := grpcGoLayout(&ebpf.Collection{}, exe, 1, off, own, ok, true)
+	if l == nil || l.pid != 0 || len(l.entries) != 1 {
+		t.Fatalf("grpcGoLayout = %+v, want the shared site layout announcing framer tracking", l)
+	}
+	if got := l.entries[0].value; got != (grpcGoFieldOffsets{Flags: grpcGoTrackFramer}) {
+		t.Fatalf("published %+v", got)
+	}
+	if len(maps["grpc_go_offsets"].values) != 0 {
+		t.Fatal("a layout was published before any site held it")
 	}
 }
 

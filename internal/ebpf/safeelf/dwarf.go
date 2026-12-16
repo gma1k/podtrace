@@ -1,6 +1,7 @@
 package safeelf
 
 import (
+	"bytes"
 	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
@@ -23,6 +24,31 @@ const (
 	abbrevFieldCost = 24
 )
 
+// Bounds on what decoding one entry costs. debug/dwarf decodes every field
+// an entry's abbreviation lists, those that take no bytes of .debug_info
+// too, and copies every string field up to its NUL, out of .debug_str for
+// each reference to it.
+const (
+	MaxDWARFAbbrevAttributes = 64
+
+	MaxDWARFStringRun = 64 << 10
+
+	MaxDWARFInfoRun = 1 << 20
+)
+
+// maxLEB128Len is the longest LEB128 number a 64-bit value needs. debug/dwarf
+// reads longer ones and keeps the low 64 bits; only a hostile file writes
+// one, to make every abbreviation table read from inside it rescan the run.
+const maxLEB128Len = 10
+
+var (
+	errOverlongLEB128    = errors.New("dwarf abbreviation has an overlong LEB128 number")
+	errTooManyAttributes = fmt.Errorf("dwarf abbreviation has more than %d attributes", MaxDWARFAbbrevAttributes)
+	errDWARFBudgetSpent  = errors.New("dwarf walk exceeded its work budget")
+	errDWARFRunTooLong   = errors.New("dwarf section has a run without a NUL longer than any real string")
+	errLEB128Truncated   = errors.New("truncated LEB128 number")
+)
+
 // dwarfReaderSections are the sections a dwarf.Reader decodes entries from.
 // Line tables, ranges, location lists and type units are only reached through
 // other dwarf.Data methods, which nothing here calls.
@@ -30,14 +56,14 @@ var dwarfReaderSections = []string{"abbrev", "info", "str", "line_str", "str_off
 
 var errRelocatableDWARF = errors.New("dwarf in a relocatable object needs relocations, which are not applied")
 
-// DWARF returns the debug information of f for walking with a dwarf.Reader,
+// DWARF returns the debug information of f for walking with a Reader,
 // within the caps above.
 //
 // Unlike elf.File.DWARF it applies no relocation sections. A linked
 // executable or shared object already has its debug sections relocated, and
 // applying a hostile file's relocations reads relocation and symbol tables
 // that no cap bounds. A relocatable object, which does need them, is refused.
-func DWARF(f *elf.File) (*dwarf.Data, error) {
+func DWARF(f *elf.File) (*DWARFData, error) {
 	if f.Type == elf.ET_REL {
 		return nil, errRelocatableDWARF
 	}
@@ -56,6 +82,9 @@ func DWARF(f *elf.File) (*dwarf.Data, error) {
 	if err := dwarfParseCostWithinCap(data["info"], data["abbrev"]); err != nil {
 		return nil, err
 	}
+	if err := stringRunsWithinCap(data); err != nil {
+		return nil, err
+	}
 	d, err := dwarf.New(data["abbrev"], nil, nil, data["info"], nil, nil, nil, data["str"])
 	if err != nil {
 		return nil, err
@@ -65,7 +94,36 @@ func DWARF(f *elf.File) (*dwarf.Data, error) {
 			_ = d.AddSection(".debug_"+name, b)
 		}
 	}
-	return d, nil
+	strs := uint64(len(data["info"]) + len(data["str"]) + len(data["line_str"]))
+	work, stringBytes := walkBudgetFor(uint64(len(data["info"])), strs)
+	return BudgetedDWARF(d, work, stringBytes), nil
+}
+
+// stringRunsWithinCap refuses string data debug/dwarf would copy too much
+// of per field: a field copies from its offset to the next NUL, and every
+// field of every entry can name the same long run.
+func stringRunsWithinCap(data map[string][]byte) error {
+	for name, limit := range map[string]int{"str": MaxDWARFStringRun, "line_str": MaxDWARFStringRun, "info": MaxDWARFInfoRun} {
+		if longestNulFreeRun(data[name]) > limit {
+			return fmt.Errorf("%s: %w", name, errDWARFRunTooLong)
+		}
+	}
+	return nil
+}
+
+// longestNulFreeRun returns the length of b's longest run of bytes that are
+// not NUL.
+func longestNulFreeRun(b []byte) int {
+	longest := 0
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, 0)
+		if i < 0 {
+			return max(longest, len(b))
+		}
+		longest = max(longest, i)
+		b = b[i+1:]
+	}
+	return longest
 }
 
 type sizedSection struct {
@@ -127,8 +185,7 @@ func isReaderSection(suffix string) bool {
 }
 
 // zdebugDeclaredSize returns the uncompressed size a .zdebug_* section's
-// "ZLIB" header declares. A section without that header is read raw by
-// debug/elf, so its stored size is what it costs.
+// "ZLIB" header declares.
 func zdebugDeclaredSize(s *elf.Section) uint64 {
 	if s.Type == elf.SHT_NOBITS || s.ReaderAt == nil {
 		return s.Size
@@ -151,7 +208,11 @@ func dwarfParseCostWithinCap(info, abbrev []byte) error {
 	slices.Sort(offsets)
 	var cost uint64
 	for _, off := range slices.Compact(offsets) {
-		cost += abbrevTableCost(abbrev, off)
+		c, err := abbrevTableCost(abbrev, off)
+		if err != nil {
+			return err
+		}
+		cost += c
 		if cost > MaxDWARFAbbrevCost {
 			return fmt.Errorf("dwarf abbreviation tables too costly to parse: over %d bytes", MaxDWARFAbbrevCost)
 		}
@@ -270,56 +331,72 @@ const formImplicitConst = 0x21
 
 // abbrevTableCost returns what dwarf.New allocates to parse the abbreviation
 // table at off: an entry per abbreviation and a field per attribute.
-func abbrevTableCost(abbrev []byte, off uint64) uint64 {
+func abbrevTableCost(abbrev []byte, off uint64) (uint64, error) {
 	if off >= uint64(len(abbrev)) {
-		return 0
+		return 0, nil
 	}
 	b := abbrev[off:]
 	var cost uint64
 	for {
-		id, ok := uleb(&b)
-		if !ok || id&math.MaxUint32 == 0 {
-			return cost
+		id, err := uleb(&b)
+		if err != nil || id&math.MaxUint32 == 0 {
+			return cost, overlong(err)
 		}
-		if _, ok := uleb(&b); !ok || len(b) == 0 {
-			return cost
+		if _, err := uleb(&b); err != nil || len(b) == 0 {
+			return cost, overlong(err)
 		}
 		b = b[1:]
 		cost += abbrevEntryCost
-		for {
-			attr, ok1 := uleb(&b)
-			form, ok2 := uleb(&b)
-			if !ok1 || !ok2 || (attr == 0 && form == 0) {
+		for attrs := 0; ; attrs++ {
+			attr, err := uleb(&b)
+			if err != nil {
+				return cost, overlong(err)
+			}
+			form, err := uleb(&b)
+			if err != nil {
+				return cost, overlong(err)
+			}
+			if attr == 0 && form == 0 {
 				break
 			}
+			if attrs == MaxDWARFAbbrevAttributes {
+				return 0, errTooManyAttributes
+			}
 			if form&math.MaxUint32 == formImplicitConst {
-				if _, ok := uleb(&b); !ok {
-					break
+				if _, err := uleb(&b); err != nil {
+					return cost, overlong(err)
 				}
 			}
 			cost += abbrevFieldCost
 			if cost > MaxDWARFAbbrevCost {
-				return cost
+				return cost, nil
 			}
 		}
 	}
 }
 
-// uleb consumes one LEB128 number from b the way debug/dwarf does: of any
-// length, keeping the low 64 bits, and failing only when b ends first. Signed
-// numbers have the same length, so it also skips those.
-func uleb(b *[]byte) (uint64, bool) {
+// overlong passes on errOverlongLEB128 and drops a truncation, which
+// dwarf.New reports itself.
+func overlong(err error) error {
+	if errors.Is(err, errOverlongLEB128) {
+		return err
+	}
+	return nil
+}
+
+// uleb consumes one LEB128 number from b, keeping the low 64 bits as
+// debug/dwarf does.
+func uleb(b *[]byte) (uint64, error) {
 	var v uint64
-	var shift uint
 	for i, c := range *b {
-		if shift < 64 {
-			v |= uint64(c&0x7f) << shift
+		if i == maxLEB128Len {
+			return 0, errOverlongLEB128
 		}
-		shift += 7
+		v |= uint64(c&0x7f) << (7 * uint(i))
 		if c&0x80 == 0 {
 			*b = (*b)[i+1:]
-			return v, true
+			return v, nil
 		}
 	}
-	return 0, false
+	return 0, errLEB128Truncated
 }

@@ -25,7 +25,7 @@ func TestDWARFLoadsFromARealBinary(t *testing.T) {
 	if !hasDebug {
 		t.Skip("fixture binary was built without DWARF")
 	}
-	if _, err := safeelf.DWARF(f); err != nil {
+	if _, err := safeelf.DWARF(f.File); err != nil {
 		t.Errorf("a normal Go binary's DWARF must load within the caps: %v", err)
 	}
 }

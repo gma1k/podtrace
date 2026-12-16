@@ -290,6 +290,9 @@ func (c *Collector) finish(e *events.Event) {
 	p := c.open[id]
 	delete(c.open, id)
 	endpoint := c.endpoints[id]
+	if endpoint == "" {
+		endpoint = e.Target
+	}
 	delete(c.endpoints, id)
 	c.markFinished(id)
 

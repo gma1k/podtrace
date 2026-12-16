@@ -634,12 +634,23 @@ int fexit_h2_tcp_sendmsg(u64 *ctx)
 	return h2_tcp_sendmsg_return(ctx, (long)rc);
 }
 
+static __always_inline void h2_note_go_reader(u64 sk)
+{
+	if (!bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_task_pt_regs) || !grpc_go_process_known())
+		return;
+	u64 key = process_scoped_id(task_goroutine());
+	if (!key || bpf_map_lookup_elem(&go_tls_read_args, &key))
+		return;
+	go_reader_note(key, sk);
+}
+
 SEC("kprobe/tcp_recvmsg")
 int kprobe_h2_tcp_recvmsg(struct pt_regs *ctx)
 {
 	if (!http_should_trace())
 		return 0;
 	h2_stash_message(ctx, &h2_recv_base, 1);
+	h2_note_go_reader((u64)PT_REGS_PARM1(ctx));
 	return 0;
 }
 

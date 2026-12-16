@@ -58,8 +58,8 @@ type fakeAttacher struct {
 func installFakeAttacher(t *testing.T, fail func(c attachCall) error) *fakeAttacher {
 	t.Helper()
 	f := &fakeAttacher{fail: fail}
-	origAttach, origPreload := attachToExecutable, preloadSymbols
-	attachToExecutable = func(_ *link.Executable, symbol string, prog *ebpf.Program, opts *link.UprobeOptions, ret bool) (link.Link, error) {
+	origAttach := attachToExecutable
+	attachToExecutable = func(_ *executable, symbol string, prog *ebpf.Program, opts *link.UprobeOptions, ret bool) (link.Link, error) {
 		c := attachCall{symbol: symbol, prog: prog, ret: ret}
 		if opts != nil {
 			c.addr, c.cookie, c.refCtr, c.pid = opts.Address, opts.Cookie, opts.RefCtrOffset, opts.PID
@@ -76,10 +76,9 @@ func installFakeAttacher(t *testing.T, fail func(c attachCall) error) *fakeAttac
 		f.links = append(f.links, l)
 		return l, nil
 	}
-	preloadSymbols = func(*link.Executable) {}
 	sharedUprobes = &uprobeRegistry{sites: map[uprobeSite]*sharedUprobe{}}
 	t.Cleanup(func() {
-		attachToExecutable, preloadSymbols = origAttach, origPreload
+		attachToExecutable = origAttach
 		sharedUprobes = &uprobeRegistry{sites: map[uprobeSite]*sharedUprobe{}}
 	})
 	return f

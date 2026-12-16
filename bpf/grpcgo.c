@@ -14,6 +14,7 @@
 #define GRPC_GO_WH_STREAM(ctx)    ((u32)(ctx)->bx)
 #define GRPC_GO_SRV_FRAME(ctx)    ((u64)(ctx)->di)
 #define GRPC_GO_CLI_FRAME(ctx)    ((u64)(ctx)->bx)
+#define GRPC_GO_GOROUTINE(ctx)    ((u64)(ctx)->r14)
 #define GRPC_GO_SUPPORTED 1
 #elif defined(__TARGET_ARCH_arm64) || defined(__aarch64__)
 #define GRPC_GO_RECV(ctx)         ((u64)(ctx)->regs[0])
@@ -22,6 +23,7 @@
 #define GRPC_GO_WH_STREAM(ctx)    ((u32)(ctx)->regs[1])
 #define GRPC_GO_SRV_FRAME(ctx)    ((u64)(ctx)->regs[3])
 #define GRPC_GO_CLI_FRAME(ctx)    ((u64)(ctx)->regs[1])
+#define GRPC_GO_GOROUTINE(ctx)    ((u64)(ctx)->regs[28])
 #define GRPC_GO_SUPPORTED 1
 #endif
 
@@ -129,10 +131,24 @@ static __always_inline u64 grpc_go_conn_from_tuple(void)
 	return process_scoped_id(h);
 }
 
+static __always_inline u64 grpc_go_goroutine(struct pt_regs *ctx)
+{
+	return process_scoped_id(GRPC_GO_GOROUTINE(ctx));
+}
+
+static __always_inline u64 grpc_go_reader_conn(struct pt_regs *ctx)
+{
+	u64 g = grpc_go_goroutine(ctx);
+	u64 *framer = g ? bpf_map_lookup_elem(&grpc_go_reader_framers, &g) : NULL;
+	return framer ? *framer : grpc_go_conn_from_tuple();
+}
+
 static __always_inline u64 grpc_go_conn(struct pt_regs *ctx, u64 recv, u32 kind)
 {
 	u64 cookie = bpf_get_attach_cookie(ctx);
 	struct grpc_go_field_offsets *o = bpf_map_lookup_elem(&grpc_go_offsets, &cookie);
+	if (o && (o->flags & GRPC_GO_TRACK_FRAMER))
+		return kind == GRPC_GO_RECV_LOOPY ? 0 : grpc_go_reader_conn(ctx);
 	if (!o || !recv)
 		return grpc_go_conn_from_tuple();
 	u32 off = kind == GRPC_GO_RECV_LOOPY ? o->loopy_framer :
@@ -141,6 +157,43 @@ static __always_inline u64 grpc_go_conn(struct pt_regs *ctx, u64 recv, u32 kind)
 	if (bpf_probe_read_user(&framer, sizeof(framer), (void *)(recv + off)) != 0 || !framer)
 		return grpc_go_conn_from_tuple();
 	return process_scoped_id(framer);
+}
+
+static __always_inline int grpc_go_tracks_framer(struct pt_regs *ctx)
+{
+	u64 cookie = bpf_get_attach_cookie(ctx);
+	struct grpc_go_field_offsets *o = bpf_map_lookup_elem(&grpc_go_offsets, &cookie);
+	return o && (o->flags & GRPC_GO_TRACK_FRAMER);
+}
+
+static __always_inline void grpc_go_mark_process(void)
+{
+	u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	if (bpf_map_lookup_elem(&grpc_go_procs, &tgid))
+		return;
+	u8 one = 1;
+	bpf_map_update_elem(&grpc_go_procs, &tgid, &one, BPF_ANY);
+}
+
+static __always_inline u64 grpc_go_reader_wire(struct pt_regs *ctx, u64 conn)
+{
+	u64 g = grpc_go_goroutine(ctx);
+	u64 *wire = g ? bpf_map_lookup_elem(&go_reader_conns, &g) : NULL;
+	if (!wire)
+		return 0;
+	u64 w = *wire;
+	if (conn) {
+		u64 *known = bpf_map_lookup_elem(&grpc_go_wire_conns, &conn);
+		if (!known || *known != w)
+			bpf_map_update_elem(&grpc_go_wire_conns, &conn, &w, BPF_ANY);
+	}
+	return w;
+}
+
+static __always_inline u64 grpc_go_writer_wire(u64 conn)
+{
+	u64 *wire = conn ? bpf_map_lookup_elem(&grpc_go_wire_conns, &conn) : NULL;
+	return wire ? *wire : 0;
 }
 
 static __always_inline int grpc_pair_key_build(struct grpc_pair_key *k, u64 conn, u32 stream)
@@ -155,16 +208,15 @@ static __always_inline int grpc_pair_key_build(struct grpc_pair_key *k, u64 conn
 
 static const struct grpc_pair_val grpc_pair_val_zero = {};
 
-static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 stream, u8 inbound,
-					    u64 conn)
+static __always_inline struct grpc_go_scratch *grpc_go_parse(u64 fields, u64 n, u32 stream)
 {
 	if (!fields || n == 0)
-		return;
+		return NULL;
 
 	u32 zero = 0;
 	struct grpc_go_scratch *s = bpf_map_lookup_elem(&grpc_go_scratch_map, &zero);
 	if (!s)
-		return;
+		return NULL;
 	scratch_claim(SCRATCH_OWNER_GRPC_GO);
 	__builtin_memset(s, 0, sizeof(*s));
 
@@ -173,14 +225,22 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 		.n = n < GRPC_HF_MAX ? (u32)n : GRPC_HF_MAX,
 	};
 	bpf_loop(GRPC_HF_MAX, grpc_hf_cb, &c, 0);
+	s->stream = stream;
+	s->start_ns = bpf_ktime_get_ns();
+	return s;
+}
 
+static __always_inline void grpc_go_complete(void *ctx, struct grpc_go_scratch *s, u8 inbound, u64 conn,
+					     u64 wire)
+{
+	u32 stream = s->stream;
 	u32 pid = agent_ns_tgid();
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	struct grpc_pair_key pk;
 	int have_key = grpc_pair_key_build(&pk, conn, stream);
 
 	if (s->have_path) {
-		u64 start_ns = bpf_ktime_get_ns();
+		u64 start_ns = s->start_ns;
 		if (have_key) {
 			bpf_map_update_elem(&grpc_go_pairs, &pk, &grpc_pair_val_zero, BPF_ANY);
 			struct grpc_pair_val *pv = bpf_map_lookup_elem(&grpc_go_pairs, &pk);
@@ -204,6 +264,8 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 			e->bytes = 0;
 			e->tcp_state = HTTP_TRANSPORT_H2_TLS | HTTP_ROLE_KNOWN | (inbound ? HTTP_ROLE_SERVER : 0);
 			e->correlation_id = start_ns;
+			e->l7_conn = wire;
+			e->l7_stream = stream;
 			bpf_probe_read_kernel_str(e->target, sizeof(e->target), s->path);
 			if (!scratch_held(SCRATCH_OWNER_GRPC_GO))
 				return;
@@ -222,6 +284,8 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 			e->error = code >= 500 ? code : 0;
 			e->bytes = 0;
 			e->tcp_state = HTTP_TRANSPORT_H2_TLS | HTTP_ROLE_KNOWN | (inbound ? 0 : HTTP_ROLE_SERVER);
+			e->l7_conn = wire;
+			e->l7_stream = stream;
 			bpf_probe_read_kernel_str(e->details, sizeof(e->details), s->status);
 			if (!scratch_held(SCRATCH_OWNER_GRPC_GO))
 				return;
@@ -241,6 +305,27 @@ static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 st
 	}
 }
 
+static __always_inline void grpc_go_process(void *ctx, u64 fields, u64 n, u32 stream, u8 inbound,
+					    u64 conn, u64 wire)
+{
+	struct grpc_go_scratch *s = grpc_go_parse(fields, n, stream);
+	if (s)
+		grpc_go_complete(ctx, s, inbound, conn, wire);
+}
+
+static __always_inline void grpc_go_defer(struct pt_regs *ctx, u64 fields, u64 n, u32 stream)
+{
+	u64 g = grpc_go_goroutine(ctx);
+	if (!g)
+		return;
+	struct grpc_go_scratch *s = grpc_go_parse(fields, n, stream);
+	if (!s || !(s->have_path || s->have_status) || !scratch_held(SCRATCH_OWNER_GRPC_GO)) {
+		bpf_map_delete_elem(&grpc_go_pending_headers, &g);
+		return;
+	}
+	bpf_map_update_elem(&grpc_go_pending_headers, &g, s, BPF_ANY);
+}
+
 static __always_inline u32 grpc_go_stream_from_frame(u64 frame)
 {
 	u64 hf = 0;
@@ -252,7 +337,7 @@ static __always_inline u32 grpc_go_stream_from_frame(u64 frame)
 	return sid;
 }
 
-static __always_inline void grpc_go_process_frame(void *ctx, u64 frame, u8 inbound, u64 conn)
+static __always_inline void grpc_go_process_frame(struct pt_regs *ctx, u64 frame, u8 inbound, u64 conn)
 {
 	if (!frame)
 		return;
@@ -261,7 +346,8 @@ static __always_inline void grpc_go_process_frame(void *ctx, u64 frame, u8 inbou
 		return;
 	if (bpf_probe_read_user(&flen, sizeof(flen), (void *)(frame + GRPC_METAFRAME_FIELDS_LEN)) != 0)
 		return;
-	grpc_go_process(ctx, fptr, flen, grpc_go_stream_from_frame(frame), inbound, conn);
+	grpc_go_process(ctx, fptr, flen, grpc_go_stream_from_frame(frame), inbound, conn,
+			grpc_go_reader_wire(ctx, conn));
 }
 
 SEC("uprobe/grpc_go_write_header")
@@ -269,8 +355,14 @@ int uprobe_grpc_go_write_header(struct pt_regs *ctx)
 {
 	if (!http_should_trace())
 		return 0;
-	grpc_go_process(ctx, GRPC_GO_HF_PTR(ctx), GRPC_GO_HF_LEN(ctx), GRPC_GO_WH_STREAM(ctx), 0,
-			grpc_go_conn(ctx, GRPC_GO_RECV(ctx), GRPC_GO_RECV_LOOPY));
+	grpc_go_mark_process();
+	if (grpc_go_tracks_framer(ctx)) {
+		grpc_go_defer(ctx, GRPC_GO_HF_PTR(ctx), GRPC_GO_HF_LEN(ctx), GRPC_GO_WH_STREAM(ctx));
+		return 0;
+	}
+	u64 conn = grpc_go_conn(ctx, GRPC_GO_RECV(ctx), GRPC_GO_RECV_LOOPY);
+	grpc_go_process(ctx, GRPC_GO_HF_PTR(ctx), GRPC_GO_HF_LEN(ctx), GRPC_GO_WH_STREAM(ctx), 0, conn,
+			grpc_go_writer_wire(conn));
 	return 0;
 }
 
@@ -279,6 +371,7 @@ int uprobe_grpc_go_server_headers(struct pt_regs *ctx)
 {
 	if (!http_should_trace())
 		return 0;
+	grpc_go_mark_process();
 	grpc_go_process_frame(ctx, GRPC_GO_SRV_FRAME(ctx), 1,
 			      grpc_go_conn(ctx, GRPC_GO_RECV(ctx), GRPC_GO_RECV_SERVER));
 	return 0;
@@ -289,8 +382,42 @@ int uprobe_grpc_go_client_headers(struct pt_regs *ctx)
 {
 	if (!http_should_trace())
 		return 0;
+	grpc_go_mark_process();
 	grpc_go_process_frame(ctx, GRPC_GO_CLI_FRAME(ctx), 1,
 			      grpc_go_conn(ctx, GRPC_GO_RECV(ctx), GRPC_GO_RECV_CLIENT));
+	return 0;
+}
+
+SEC("uprobe/grpc_go_framer_read")
+int uprobe_grpc_go_framer_read(struct pt_regs *ctx)
+{
+	if (!http_should_trace())
+		return 0;
+	grpc_go_mark_process();
+	u64 g = grpc_go_goroutine(ctx);
+	u64 framer = process_scoped_id(GRPC_GO_RECV(ctx));
+	if (!g || !framer)
+		return 0;
+	u64 *known = bpf_map_lookup_elem(&grpc_go_reader_framers, &g);
+	if (known && *known == framer)
+		return 0;
+	bpf_map_update_elem(&grpc_go_reader_framers, &g, &framer, BPF_ANY);
+	return 0;
+}
+
+SEC("uprobe/grpc_go_framer_write_headers")
+int uprobe_grpc_go_framer_write_headers(struct pt_regs *ctx)
+{
+	u64 g = grpc_go_goroutine(ctx);
+	if (!g)
+		return 0;
+	struct grpc_go_scratch *pending = bpf_map_lookup_elem(&grpc_go_pending_headers, &g);
+	if (!pending)
+		return 0;
+	scratch_claim(SCRATCH_OWNER_GRPC_GO);
+	u64 conn = process_scoped_id(GRPC_GO_RECV(ctx));
+	grpc_go_complete(ctx, pending, 0, conn, grpc_go_writer_wire(conn));
+	bpf_map_delete_elem(&grpc_go_pending_headers, &g);
 	return 0;
 }
 
@@ -304,5 +431,11 @@ int uprobe_grpc_go_server_headers(struct pt_regs *ctx) { return 0; }
 
 SEC("uprobe/grpc_go_client_headers")
 int uprobe_grpc_go_client_headers(struct pt_regs *ctx) { return 0; }
+
+SEC("uprobe/grpc_go_framer_read")
+int uprobe_grpc_go_framer_read(struct pt_regs *ctx) { return 0; }
+
+SEC("uprobe/grpc_go_framer_write_headers")
+int uprobe_grpc_go_framer_write_headers(struct pt_regs *ctx) { return 0; }
 
 #endif

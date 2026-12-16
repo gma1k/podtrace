@@ -15,11 +15,11 @@ func goSymbolFileOffset(exePath, symbol string) (offset uint64, ok bool) {
 	if !ok {
 		return 0, false
 	}
-	fn := bin.table.LookupFunc(symbol)
-	if fn == nil {
+	entry, _, found := bin.funcs.Lookup(symbol)
+	if !found {
 		return 0, false
 	}
-	return bin.fileOffset(fn.Entry)
+	return bin.fileOffset(entry)
 }
 
 // executableExportsSSL reports whether the ELF at path exposes the OpenSSL
@@ -31,7 +31,7 @@ func executableExportsSSL(path string) (exports bool) {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	return hasSymbolNamed(f, "SSL_write")
+	return hasSymbolNamed(f.File, "SSL_write")
 }
 
 // vaddrToFileOffset maps a virtual address to its executable file offset using
@@ -61,15 +61,15 @@ func goFuncReturnOffsets(exePath, symbol string) (entryOff uint64, retOffs []uin
 	if !ok || (bin.machine != elf.EM_X86_64 && bin.machine != elf.EM_AARCH64) {
 		return 0, nil, false
 	}
-	fn := bin.table.LookupFunc(symbol)
-	if fn == nil || fn.End <= fn.Entry || fn.End-fn.Entry > maxGoFunctionSize {
+	entry, end, found := bin.funcs.Lookup(symbol)
+	if !found || end <= entry || end-entry > maxGoFunctionSize {
 		return 0, nil, false
 	}
-	entryOff, ok = bin.fileOffset(fn.Entry)
+	entryOff, ok = bin.fileOffset(entry)
 	if !ok {
 		return 0, nil, false
 	}
-	code, ok := bin.readText(exePath, fn.Entry, fn.End)
+	code, ok := bin.readText(exePath, entry, end)
 	if !ok {
 		return 0, nil, false
 	}
@@ -85,7 +85,7 @@ func goFuncReturnOffsets(exePath, symbol string) (entryOff uint64, retOffs []uin
 		retPositions = arm64ReturnPositions(code)
 	}
 	for _, pos := range retPositions {
-		if off, ok2 := bin.fileOffset(fn.Entry + pos); ok2 {
+		if off, ok2 := bin.fileOffset(entry + pos); ok2 {
 			retOffs = append(retOffs, off)
 		}
 	}
@@ -93,9 +93,7 @@ func goFuncReturnOffsets(exePath, symbol string) (entryOff uint64, retOffs []uin
 }
 
 // x86ReturnPositions decodes x86-64 code and returns the byte position of
-// every RET instruction. An instruction the decoder cannot read fails the
-// whole scan: the RETs after it would be missed, leaving entry probes whose
-// state no return ever clears.
+// every RET instruction.
 func x86ReturnPositions(code []byte) ([]uint64, bool) {
 	var out []uint64
 	for pos := 0; pos < len(code); {

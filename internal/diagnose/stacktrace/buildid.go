@@ -365,7 +365,7 @@ func readIndexedFile(opener, path string) (f *indexedFile, id BuildID, ok bool) 
 		return nil, BuildID{}, false
 	}
 	defer func() { _ = raw.Close() }()
-	ef, err := elf.NewFile(raw)
+	ef, err := safeelf.NewFile(raw)
 	if err != nil {
 		return nil, BuildID{}, false
 	}

@@ -45,7 +45,7 @@ func goVersionOf(t *testing.T, secs ...rawSection) (string, bool) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	return GoVersion(f)
+	return GoVersion(f.File)
 }
 
 func buildInfoSection(data []byte) rawSection {
@@ -69,7 +69,7 @@ func TestGoVersionOfThisBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if got, ok := GoVersion(f); !ok || got != runtime.Version() {
+	if got, ok := GoVersion(f.File); !ok || got != runtime.Version() {
 		t.Fatalf("GoVersion = (%q, %v), want %q", got, ok, runtime.Version())
 	}
 }

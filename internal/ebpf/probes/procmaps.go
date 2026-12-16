@@ -59,16 +59,22 @@ func sameHostFile(a, b string) bool {
 	return os.SameFile(ai, bi)
 }
 
+// maxMappingsResolved bounds the mappings one scan of a process's maps
+// resolves to host files.
+const maxMappingsResolved = 256
+
 // mappedFilesMatching returns the resolved host paths of every file-backed
 // mapping in pid's address space whose pathname contains one of patterns,
 // deduplicated by inode so the several segments a shared library is mapped
-// through yield one attach target.
+// through yield one attach target. It resolves at most maxMappingsResolved
+// mappings.
 func mappedFilesMatching(pid uint32, patterns []string) []string {
 	started, timed := processStartTimeOf(pid)
 
 	var paths []string
 	seen := make(map[string]struct{})
 	mapped := make(map[mappedFileID]struct{})
+	resolutions := 0
 
 	err := procmaps.ScanProcess(pid, func(e procmaps.Entry) bool {
 		if !e.Named() || !containsAnyPattern(e.Path, patterns) {
@@ -77,6 +83,9 @@ func mappedFilesMatching(pid uint32, patterns []string) []string {
 		id := mappedFileID{device: e.Device, inode: e.Inode}
 		if _, dup := mapped[id]; dup && e.Inode != 0 {
 			return true
+		}
+		if resolutions++; resolutions > maxMappingsResolved {
+			return false
 		}
 		resolved := resolveMappedFile(pid, e)
 		key := inodeKey(resolved)

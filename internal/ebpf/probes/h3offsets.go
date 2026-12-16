@@ -54,7 +54,7 @@ func h3OffsetsFromDWARF(exePath string, pid uint32) (h3FieldOffsets, bool) {
 
 // h3OffsetsFromData reads the four field offsets from d. Every definition of
 // a struct must agree.
-func h3OffsetsFromData(d *dwarf.Data) (result h3FieldOffsets, ok bool) {
+func h3OffsetsFromData(d *safeelf.DWARFData) (result h3FieldOffsets, ok bool) {
 	defer recoverParse("h3OffsetsFromData")
 	type want struct {
 		dst   *uint32
@@ -149,7 +149,7 @@ func readGoVersion(exePath string) (version string, ok bool) {
 		return "", false
 	}
 	defer func() { _ = f.Close() }()
-	return safeelf.GoVersion(f)
+	return safeelf.GoVersion(f.File)
 }
 
 // goMinorVersion parses the minor version from a "go1.23.4" string.
