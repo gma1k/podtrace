@@ -9,6 +9,22 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.9](https://github.com/gma1k/podtrace/compare/v0.15.8...v0.15.9) (2026-12-17)
+
+
+### Bug Fixes
+
+* bind l7 events to their own socket and pin h2 connection roles ([#627](https://github.com/gma1k/podtrace/issues/627)) ([1c80371](https://github.com/gma1k/podtrace/commit/1c803712f6fae886d8ba5c78078ca351db7ab12d))
+* bound attach-layer parsing work and count each gRPC call once ([#628](https://github.com/gma1k/podtrace/issues/628)) ([49ea18d](https://github.com/gma1k/podtrace/commit/49ea18d6e52d6ab466a9a4c20cd607bcb31d0b30))
+* bound per-process uprobes and gate events before side effects ([#629](https://github.com/gma1k/podtrace/issues/629)) ([ab1243c](https://github.com/gma1k/podtrace/commit/ab1243c145ad554bb845c74b11dc1d06886b773c))
+* count events ring drops and share bpf maps fairly across tenants ([#626](https://github.com/gma1k/podtrace/issues/626)) ([81d874e](https://github.com/gma1k/podtrace/commit/81d874ee0ebb8bf47dea97acb8f5137489eb54d2))
+
+
+### Maintenance
+
+* **deps:** update go modules, go 1.27.5, kubernetes 0.37.4, golangci-lint 2.16.0, test images and github actions ([#624](https://github.com/gma1k/podtrace/issues/624)) ([c4135f8](https://github.com/gma1k/podtrace/commit/c4135f837e824536e8b6e13d80828f6a050ed286))
+* **deps:** update test and docs images ([#630](https://github.com/gma1k/podtrace/issues/630)) ([b4b4eff](https://github.com/gma1k/podtrace/commit/b4b4eff60ea32efa1f534886e0076ffe92287453))
+
 ## [0.15.8](https://github.com/gma1k/podtrace/compare/v0.15.7...v0.15.8) (2026-12-08)
 
 
