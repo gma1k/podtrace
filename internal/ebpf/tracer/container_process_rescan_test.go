@@ -25,12 +25,16 @@ type rescanWorld struct {
 	idents    map[uint32]processIdentity
 	full      map[uint32]int
 	scoped    pidLinks
+	unscoped  map[exeKey]bool
+	verdicts  map[uint32]int
+	onVerdict func(pid uint32)
 	tr        *Tracer
 }
 
 func newRescanWorld(t *testing.T, idents map[uint32]processIdentity) *rescanWorld {
 	t.Helper()
-	w := &rescanWorld{t: t, idents: idents, full: map[uint32]int{}, scoped: pidLinks{}}
+	w := &rescanWorld{t: t, idents: idents, full: map[uint32]int{}, scoped: pidLinks{},
+		unscoped: map[exeKey]bool{}, verdicts: map[uint32]int{}}
 	pids := make([]uint32, 0, len(idents))
 	for pid := range idents {
 		pids = append(pids, pid)
@@ -38,6 +42,14 @@ func newRescanWorld(t *testing.T, idents map[uint32]processIdentity) *rescanWorl
 	slices.Sort(pids)
 	w.cgroupDir = fakeContainerProc(t, rescanContainerID, pids, map[uint32]string{})
 	origIdent, origAttach, origScoped, origStart := readProcessIdentity, attachPIDGroupUprobes, attachProcessScopedProbes, processStartTime
+	origNeeded := processScopedProbesNeeded
+	processScopedProbesNeeded = func(pid uint32) bool {
+		w.verdicts[pid]++
+		if w.onVerdict != nil {
+			w.onVerdict(pid)
+		}
+		return !w.unscoped[w.idents[pid].exe]
+	}
 	readProcessIdentity = func(pid uint32) (processIdentity, bool) {
 		ident, ok := w.idents[pid]
 		return ident, ok
@@ -57,6 +69,7 @@ func newRescanWorld(t *testing.T, idents map[uint32]processIdentity) *rescanWorl
 	}
 	t.Cleanup(func() {
 		readProcessIdentity, attachPIDGroupUprobes, attachProcessScopedProbes, processStartTime = origIdent, origAttach, origScoped, origStart
+		processScopedProbesNeeded = origNeeded
 	})
 	w.tr = &Tracer{collection: &ebpf.Collection{}}
 	w.tr.setCgroupPaths([]string{w.cgroupDir})
@@ -217,9 +230,10 @@ func TestProcessScopedProbesOfAReusedPidAreDetached(t *testing.T) {
 	w := newRescanWorld(t, map[uint32]processIdentity{10: {100, executableNo(1)}})
 	w.target()
 	set := w.set()
+	set.scopedNeed = map[exeKey]bool{executableNo(1): true}
 	w.idents[11] = processIdentity{999, executableNo(1)}
 	w.tr.containerAttachMu.Lock()
-	w.tr.attachScopedProcess(rescanContainerID, set, 11, processIdentity{110, executableNo(1)}, processStarts{11: 110})
+	w.tr.attachScopedProcess(rescanContainerID, set, 11, processIdentity{110, executableNo(1)}, processStarts{11: 110}, true)
 	w.tr.containerAttachMu.Unlock()
 	if w.scoped.closes(11) != 1 {
 		t.Fatal("links attached through a reused pid were kept")
@@ -236,7 +250,7 @@ func TestRescannedLinksAreClosedWhenTheTracerStopsOrTheContainerLeaves(t *testin
 	w.idents[11] = processIdentity{110, executableNo(1)}
 	w.idents[12] = processIdentity{120, executableNo(2)}
 	w.tr.probesClosed = true
-	w.tr.attachScopedProcess(rescanContainerID, set, 11, w.idents[11], processStarts{11: 110})
+	w.tr.attachScopedProcess(rescanContainerID, set, 11, w.idents[11], processStarts{11: 110}, true)
 	w.tr.attachRescannedBinaries(rescanContainerID, set, []uint32{12}, w.idents, processStarts{12: 120})
 	if w.scoped.closes(11) != 1 {
 		t.Error("a process-scoped link attached after stop was kept")
@@ -247,7 +261,7 @@ func TestRescannedLinksAreClosedWhenTheTracerStopsOrTheContainerLeaves(t *testin
 		t.Error("a binary attached after stop was recorded")
 	}
 	w.tr.intentionallyDisabled = map[probes.ProbeGroup]struct{}{probes.GroupTLS: {}}
-	w.tr.attachScopedProcess(rescanContainerID, set, 11, w.idents[11], processStarts{11: 110})
+	w.tr.attachScopedProcess(rescanContainerID, set, 11, w.idents[11], processStarts{11: 110}, true)
 	if w.scoped.closes(11) != 2 {
 		t.Error("a process-scoped link attached while TLS was being disabled was kept")
 	}

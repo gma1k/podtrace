@@ -77,7 +77,7 @@ func (t *Tracer) applyDNSNamePressure(flags dnsNamePressureFlags, occupancy [len
 		if under {
 			logger.Info("DNS hostname cache is nearly full; pods with many names now keep only their newest",
 				zap.String("map", dnsNameStores[family]), zap.Uint32("entries", o.entries),
-				zap.Uint32("capacity", o.capacity), zap.Int("names_kept_per_writer", dnsResolvedCgroupFloor))
+				zap.Uint32("capacity", o.capacity), zap.Int("names_kept_per_cgroup", dnsResolvedCgroupFloor))
 		} else {
 			logger.Info("DNS hostname cache pressure has cleared",
 				zap.String("map", dnsNameStores[family]), zap.Uint32("entries", o.entries))

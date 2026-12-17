@@ -161,19 +161,54 @@ func TestAPodResolvingManyNamesOnlyReplacesItsOwnOldestNames(t *testing.T) {
 	}
 }
 
-func TestTheDecoderUsesItsOwnSlotsSoItNeverRacesTheKernel(t *testing.T) {
+func TestTheDecoderCountsOnTheKernelsCursor(t *testing.T) {
 	m := newNameCacheMaps()
 	m.cache.rememberV4(7, ipv4Of(1), "a.example")
 	m.cache.rememberV4(7, ipv4Of(2), "b.example")
-	if s := m.slotV4(t, 7, ipv4Of(1)); s != dnsResolvedCgroupBudget {
-		t.Errorf("the decoder's first slot is %d, want %d, after the kernel's", s, dnsResolvedCgroupBudget)
+	if s := m.slotV4(t, 7, ipv4Of(1)); s != 0 {
+		t.Errorf("the first slot is %d, want 0", s)
 	}
-	if s := m.slotV4(t, 7, ipv4Of(2)); s != dnsResolvedCgroupBudget+1 {
-		t.Errorf("the decoder's second slot is %d, want %d", s, dnsResolvedCgroupBudget+1)
+	if s := m.slotV4(t, 7, ipv4Of(2)); s != 1 {
+		t.Errorf("the second slot is %d, want 1", s)
 	}
 	ck := dnsNameCursorKey(7, dnsNameFamilyV4)
-	if binary.NativeEndian.Uint32(ck[12:16]) != dnsNameWriterUser {
-		t.Error("the decoder must count on its own cursor, not the kernel's")
+	if binary.NativeEndian.Uint32(ck[12:16]) != dnsNameWriterKernel {
+		t.Error("the decoder must count on the kernel's cursor")
+	}
+}
+
+func TestDecoderNamesReplaceTheKernelsOldestSoACgroupHoldsOneBudget(t *testing.T) {
+	m := newNameCacheMaps()
+	const cg = uint64(13)
+	for i := 0; i < dnsResolvedCgroupBudget; i++ {
+		ip := ipv4Of(i)
+		key := dnsResolvedKeyV4(cg, ip)
+		v := dnsResolvedValueWithSlot(fmt.Sprintf("k%d.example", i), uint32(i))
+		m.v4.rows[string(key[:])] = v[:]
+		var addr [16]byte
+		copy(addr[:], ip)
+		sk := dnsNameSlotKey(cg, uint32(i), dnsNameFamilyV4)
+		m.slots.rows[string(sk[:])] = addr[:]
+	}
+	ck := dnsNameCursorKey(cg, dnsNameFamilyV4)
+	m.cursor.rows[string(ck[:])] = binary.NativeEndian.AppendUint32(nil, dnsResolvedCgroupBudget)
+
+	const extra = 5
+	for i := 0; i < extra; i++ {
+		m.cache.rememberV4(cg, ipv4Of(dnsResolvedCgroupBudget+i), fmt.Sprintf("d%d.example", i))
+	}
+
+	if got := m.v4.rowsOf(cg); got != dnsResolvedCgroupBudget {
+		t.Errorf("the cgroup holds %d names after the kernel filled its ring and the decoder added %d, want %d",
+			got, extra, dnsResolvedCgroupBudget)
+	}
+	for i := 0; i < extra; i++ {
+		if _, ok := m.nameV4(t, cg, ipv4Of(i)); ok {
+			t.Errorf("the kernel's oldest name %d survived the decoder's writes", i)
+		}
+	}
+	if _, ok := m.nameV4(t, cg, ipv4Of(extra)); !ok {
+		t.Error("a kernel name newer than the decoder's writes was dropped")
 	}
 }
 
@@ -196,8 +231,8 @@ func TestANameTheKernelAlreadyHoldsIsLeftInItsSlot(t *testing.T) {
 	if name, _ := m.nameV4(t, 9, ipv4Of(5)); name != "other.example" {
 		t.Errorf("a new name for the address was not stored, got %q", name)
 	}
-	if s := m.slotV4(t, 9, ipv4Of(5)); s != dnsResolvedCgroupBudget {
-		t.Errorf("the new name sits in slot %d, want the decoder's first slot", s)
+	if s := m.slotV4(t, 9, ipv4Of(5)); s != 0 {
+		t.Errorf("the new name sits in slot %d, want the first slot", s)
 	}
 }
 
@@ -222,15 +257,15 @@ func TestTheRingWrapsAtTheBudget(t *testing.T) {
 	m := newNameCacheMaps()
 	ck := dnsNameCursorKey(3, dnsNameFamilyV6)
 	m.cursor.rows[string(ck[:])] = binary.NativeEndian.AppendUint32(nil, 2*dnsResolvedCgroupBudget+4)
-	if got := m.cache.nextSlot(3, dnsNameFamilyV6); got != dnsResolvedCgroupBudget+4 {
-		t.Errorf("slot %d, want %d", got, dnsResolvedCgroupBudget+4)
+	if got := m.cache.nextSlot(3, dnsNameFamilyV6); got != 4 {
+		t.Errorf("slot %d, want 4", got)
 	}
 	m.cursor.rows[string(ck[:])] = binary.NativeEndian.AppendUint32(nil, ^uint32(0))
-	if got := m.cache.nextSlot(3, dnsNameFamilyV6); got != dnsResolvedCgroupBudget+(^uint32(0))%dnsResolvedCgroupBudget {
-		t.Errorf("slot %d at the counter's wrap", got)
+	if got := m.cache.nextSlot(3, dnsNameFamilyV6); got != dnsResolvedCgroupBudget-1 {
+		t.Errorf("slot %d at the counter's wrap, want %d", got, dnsResolvedCgroupBudget-1)
 	}
-	if got := m.cache.nextSlot(3, dnsNameFamilyV6); got != dnsResolvedCgroupBudget {
-		t.Errorf("slot %d after the counter wrapped, want the first decoder slot", got)
+	if got := m.cache.nextSlot(3, dnsNameFamilyV6); got != 0 {
+		t.Errorf("slot %d after the counter wrapped, want the first slot", got)
 	}
 }
 

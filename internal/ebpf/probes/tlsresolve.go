@@ -272,6 +272,17 @@ func AttachProcessScopedProbes(coll *ebpf.Collection, pid uint32) []link.Link {
 	return links
 }
 
+// ProcessScopedProbesNeeded reports whether another process of pid's binary
+// gets uprobes of its own from AttachProcessScopedProbes: a Go binary without
+// DWARF has layout sites per process, and a binary with a separate debug file
+// has uprobes at offsets filtered to each process.
+func ProcessScopedProbesNeeded(pid uint32) bool {
+	if pid == 0 {
+		return false
+	}
+	return mayHaveProcessLayouts(filepath.Join(config.ProcBasePath, fmt.Sprintf("%d", pid), "exe")) || hasDebugFile(pid)
+}
+
 // hasDebugFile reports whether pid's executable has a separate debug file in
 // its rootfs, the only source of process-scoped uprobes.
 func hasDebugFile(pid uint32) (found bool) {

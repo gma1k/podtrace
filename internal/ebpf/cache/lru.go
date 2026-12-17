@@ -14,6 +14,7 @@ type cacheEntry struct {
 	pid        uint32
 	name       string
 	startTicks uint64
+	cgroupID   uint64
 	storedAt   time.Time
 	expiresAt  time.Time
 	element    *list.Element
@@ -58,8 +59,17 @@ func (c *LRUCache) GetProcess(pid uint32, startTicks uint64) (string, bool) {
 // It serves a process that has already exited, which cannot be identified
 // any more, without reaching back to whatever held the pid long ago.
 func (c *LRUCache) GetRecent(pid uint32, maxAge time.Duration) (string, bool) {
+	return c.GetRecentInCgroup(pid, maxAge, 0)
+}
+
+// GetRecentInCgroup is GetRecent for a pid that must have been in cgroupID
+// when its name was cached, so a pid another pod's process held is not named
+// with that process.
+func (c *LRUCache) GetRecentInCgroup(pid uint32, maxAge time.Duration, cgroupID uint64) (string, bool) {
 	now := time.Now()
-	return c.lookup(pid, func(e *cacheEntry) bool { return now.Sub(e.storedAt) < maxAge })
+	return c.lookup(pid, func(e *cacheEntry) bool {
+		return now.Sub(e.storedAt) < maxAge && (cgroupID == 0 || e.cgroupID == cgroupID)
+	})
 }
 
 func (c *LRUCache) lookup(pid uint32, usable func(*cacheEntry) bool) (string, bool) {
@@ -97,6 +107,12 @@ func (c *LRUCache) Set(pid uint32, name string) {
 
 // SetProcess caches name for the process instance (pid, startTicks).
 func (c *LRUCache) SetProcess(pid uint32, startTicks uint64, name string) {
+	c.SetProcessInCgroup(pid, startTicks, 0, name)
+}
+
+// SetProcessInCgroup caches name for the process instance (pid, startTicks)
+// running in cgroupID, 0 when its cgroup is not known.
+func (c *LRUCache) SetProcessInCgroup(pid uint32, startTicks, cgroupID uint64, name string) {
 	if !validation.ValidatePID(pid) {
 		return
 	}
@@ -109,6 +125,7 @@ func (c *LRUCache) SetProcess(pid uint32, startTicks uint64, name string) {
 		entry := elem.Value.(*cacheEntry)
 		entry.name = name
 		entry.startTicks = startTicks
+		entry.cgroupID = cgroupID
 		entry.storedAt = now
 		entry.expiresAt = now.Add(c.ttl)
 		c.list.MoveToFront(elem)
@@ -123,6 +140,7 @@ func (c *LRUCache) SetProcess(pid uint32, startTicks uint64, name string) {
 		pid:        pid,
 		name:       name,
 		startTicks: startTicks,
+		cgroupID:   cgroupID,
 		storedAt:   now,
 		expiresAt:  now.Add(c.ttl),
 	}

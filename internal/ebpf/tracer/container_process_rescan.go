@@ -19,6 +19,10 @@ import (
 // and attaches through one process per executable.
 const containerProcessRescanInterval = 10 * time.Second
 
+// maxScopedProcessesPerContainer bounds how many processes of one container
+// hold process-scoped uprobes of their own.
+const maxScopedProcessesPerContainer = 256
+
 // processIdentity tells a process apart from an earlier one that held its pid,
 // and from the binary the same pid ran before an exec.
 type processIdentity struct {
@@ -51,6 +55,10 @@ type scopedProcess struct {
 // variable so tests can stand in for it.
 var attachProcessScopedProbes = probes.AttachProcessScopedProbes
 
+// processScopedProbesNeeded tells whether a binary's further processes get
+// uprobes of their own, a variable so tests can stand in for it.
+var processScopedProbesNeeded = probes.ProcessScopedProbesNeeded
+
 // rescanContainerProcessesLoop rescans every targeted container until ctx ends.
 func (t *Tracer) rescanContainerProcessesLoop(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
@@ -66,10 +74,10 @@ func (t *Tracer) rescanContainerProcessesLoop(ctx context.Context, every time.Du
 }
 
 // rescanContainerProcesses brings every targeted container's uprobes up to
-// date with the processes it runs now.
+// date with the processes it runs now. It holds containerAttachMu for one
+// container at a time, so a target change waits for one container's rescan,
+// not for the node's.
 func (t *Tracer) rescanContainerProcesses() {
-	t.containerAttachMu.Lock()
-	defer t.containerAttachMu.Unlock()
 	t.probeGroupsMu.Lock()
 	ids := make([]string, 0, len(t.containerUprobes))
 	for id := range t.containerUprobes {
@@ -78,7 +86,9 @@ func (t *Tracer) rescanContainerProcesses() {
 	t.probeGroupsMu.Unlock()
 	slices.Sort(ids)
 	for _, id := range ids {
+		t.containerAttachMu.Lock()
 		t.rescanContainer(id)
+		t.containerAttachMu.Unlock()
 	}
 }
 
@@ -87,6 +97,7 @@ type rescanPlan struct {
 	full    []uint32
 	scoped  []uint32
 	closing []link.Link
+	linked  int
 }
 
 // rescanContainer reconciles one container: a process running a binary no
@@ -126,8 +137,31 @@ func (t *Tracer) rescanContainer(id string) {
 	if scopedDisabled {
 		return
 	}
+	room := maxScopedProcessesPerContainer - plan.linked
+	waiting := 0
 	for _, pid := range plan.scoped {
-		t.attachScopedProcess(id, set, pid, idents[pid], starts)
+		switch t.attachScopedProcess(id, set, pid, idents[pid], starts, room > 0) {
+		case scopedLinked:
+			room--
+		case scopedWaiting:
+			waiting++
+		}
+	}
+	t.noteScopedWaiting(id, set, waiting)
+}
+
+// noteScopedWaiting logs once per episode that processes of a container wait
+// for room under maxScopedProcessesPerContainer.
+func (t *Tracer) noteScopedWaiting(id string, set *containerUprobeSet, waiting int) {
+	t.probeGroupsMu.Lock()
+	warned := set.scopedCapWarned
+	set.scopedCapWarned = waiting > 0
+	t.probeGroupsMu.Unlock()
+	if waiting > 0 && !warned {
+		logger.Warn("Container runs more processes needing their own uprobes than the per-container bound; the extra processes get them as others exit",
+			zap.String("container_id", id),
+			zap.Int("bound", maxScopedProcessesPerContainer),
+			zap.Int("waiting_processes", waiting))
 	}
 }
 
@@ -139,6 +173,10 @@ func (s *containerUprobeSet) planRescan(idents map[uint32]processIdentity) resca
 		if cur, ok := idents[pid]; !ok || cur != sp.ident {
 			plan.closing = append(plan.closing, sp.links...)
 			delete(s.scoped, pid)
+			continue
+		}
+		if len(sp.links) > 0 {
+			plan.linked++
 		}
 	}
 	for pid, rep := range s.reps {
@@ -192,29 +230,79 @@ func (t *Tracer) attachRescannedBinaries(id string, set *containerUprobeSet, pid
 		zap.String("container_id", id), zap.Uint32s("pids", pids))
 }
 
+// scopedOutcome is what attachScopedProcess did for a process.
+type scopedOutcome int
+
+const (
+	scopedNone scopedOutcome = iota
+	scopedLinked
+	scopedWaiting
+)
+
 // attachScopedProcess attaches the process-scoped uprobes for one more process
 // of an attached binary.
-func (t *Tracer) attachScopedProcess(id string, set *containerUprobeSet, pid uint32, ident processIdentity, starts processStarts) {
+func (t *Tracer) attachScopedProcess(id string, set *containerUprobeSet, pid uint32, ident processIdentity,
+	starts processStarts, room bool) scopedOutcome {
+	need, known := t.scopedNeedOf(set, ident.exe)
+	if !known {
+		need = processScopedProbesNeeded(pid)
+		if cur, ok := readProcessIdentity(pid); !ok || cur != ident {
+			return scopedNone
+		}
+		t.rememberScopedNeed(set, ident.exe, need)
+	}
+	if !need {
+		t.commitScopedProcess(id, set, pid, ident, nil)
+		return scopedNone
+	}
+	if !room {
+		return scopedWaiting
+	}
 	ls := attachProcessScopedProbes(t.collection, pid)
 	if !starts.sameProcess(pid) {
 		closeLinks(ls)
-		return
+		return scopedNone
 	}
+	if !t.commitScopedProcess(id, set, pid, ident, ls) || len(ls) == 0 {
+		return scopedNone
+	}
+	logger.Debug("Process-scoped uprobes attached",
+		zap.String("container_id", id), zap.Uint32("pid", pid), zap.Int("links", len(ls)))
+	return scopedLinked
+}
+
+// commitScopedProcess records pid's process-scoped links in set, closing them
+// instead when the set or the TLS group went away meanwhile.
+func (t *Tracer) commitScopedProcess(id string, set *containerUprobeSet, pid uint32, ident processIdentity, ls []link.Link) bool {
 	t.probeGroupsMu.Lock()
 	defer t.probeGroupsMu.Unlock()
-	if t.probesClosed || t.containerUprobes[id] != set {
+	_, disabled := t.intentionallyDisabled[probes.GroupTLS]
+	if t.probesClosed || t.containerUprobes[id] != set || disabled {
 		closeLinks(ls)
-		return
-	}
-	if _, disabled := t.intentionallyDisabled[probes.GroupTLS]; disabled {
-		closeLinks(ls)
-		return
+		return false
 	}
 	set.scoped[pid] = scopedProcess{ident: ident, links: ls}
-	if len(ls) > 0 {
-		logger.Debug("Process-scoped uprobes attached",
-			zap.String("container_id", id), zap.Uint32("pid", pid), zap.Int("links", len(ls)))
+	return true
+}
+
+// scopedNeedOf returns the remembered verdict of processScopedProbesNeeded
+// for a binary of the set.
+func (t *Tracer) scopedNeedOf(set *containerUprobeSet, exe exeKey) (need, known bool) {
+	t.probeGroupsMu.Lock()
+	defer t.probeGroupsMu.Unlock()
+	need, known = set.scopedNeed[exe]
+	return need, known
+}
+
+// rememberScopedNeed records a binary's verdict, so its later processes are
+// not opened again.
+func (t *Tracer) rememberScopedNeed(set *containerUprobeSet, exe exeKey, need bool) {
+	t.probeGroupsMu.Lock()
+	defer t.probeGroupsMu.Unlock()
+	if set.scopedNeed == nil {
+		set.scopedNeed = map[exeKey]bool{}
 	}
+	set.scopedNeed[exe] = need
 }
 
 // recordRepresentative records that pid's attach covered its binary. The

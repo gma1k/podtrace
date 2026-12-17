@@ -84,6 +84,7 @@ type quicRecord struct {
 	addr   net.IP
 	dport  uint16
 	lport  uint16
+	egress bool
 	comm   string
 	pkt    []byte
 	length int
@@ -95,6 +96,9 @@ func (r quicRecord) bytes() []byte {
 	binary.LittleEndian.PutUint64(data[8:], r.cgroup)
 	binary.LittleEndian.PutUint32(data[16:], r.pid)
 	data[20] = 2
+	if r.egress {
+		data[21] = 1
+	}
 	if r.v6 {
 		data[20] = 10
 		copy(data[24:40], r.addr.To16())

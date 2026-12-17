@@ -10,6 +10,7 @@ import (
 
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/metricsexporter"
+	"github.com/gma1k/podtrace/internal/proccgroup"
 	"github.com/gma1k/podtrace/internal/procfs"
 	"github.com/gma1k/podtrace/internal/validation"
 )
@@ -123,6 +124,10 @@ func (f *CgroupFilter) HasTargets() bool {
 	return false
 }
 
+// namespaceRoot is where this process's cgroup namespace root sits in the
+// host hierarchy.
+var namespaceRoot = proccgroup.NamespaceRoot
+
 func (f *CgroupFilter) IsPIDInCgroup(pid uint32) bool {
 	configuredTargets, generation := f.snapshotTargets()
 	if len(configuredTargets) == 0 {
@@ -154,6 +159,9 @@ func (f *CgroupFilter) IsPIDInCgroup(pid uint32) bool {
 	if pidCgroupPath == "" {
 		f.storeResult(pid, pidCacheEntry{result: false, generation: generation})
 		return false
+	}
+	if hostPath, ok := proccgroup.HostPath(pidCgroupPath, namespaceRoot); ok {
+		pidCgroupPath = hostPath
 	}
 
 	normalizedPID := NormalizeCgroupPath(pidCgroupPath)

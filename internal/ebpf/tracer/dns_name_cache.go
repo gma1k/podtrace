@@ -14,7 +14,7 @@ import (
 const (
 	dnsResolvedCgroupBudget = 8192
 	dnsNameNoSlot           = ^uint32(0)
-	dnsNameWriterUser       = 1
+	dnsNameWriterKernel     = 0
 	dnsNameFamilyV4         = 2
 	dnsNameFamilyV6         = 10
 	dnsResolvedValueLen     = dnsResolvedNameLen + 8
@@ -28,10 +28,12 @@ type dnsNameMap interface {
 }
 
 // dnsNameCache writes the hostnames the payload decoder recovers into the
-// kernel's per-cgroup hostname cache (dns_resolved, dns_resolved6), keeping
-// the same rule the kernel keeps: each cgroup owns a ring of slots, and a
-// new name of that cgroup replaces the oldest name of that same cgroup, so
-// a pod that resolves many names can never push out another pod's names.
+// kernel's per-cgroup hostname cache (dns_resolved, dns_resolved6), in the
+// same ring of slots the kernel writes its own names to: a new name of a
+// cgroup replaces the oldest name of that same cgroup, whichever writer
+// stored it, so a cgroup holds at most dnsResolvedCgroupBudget names per
+// address family. A response goes either to the decoder or to the kernel's
+// compact path, never to both, so the two writers share one budget.
 type dnsNameCache struct {
 	v4, v6   dnsNameMap
 	slots    dnsNameMap
@@ -54,10 +56,10 @@ func (c *dnsNameCache) underPressure(family uint32) bool {
 	return c.pressure[1].Load()
 }
 
-// dnsNameFloorSlot is the decoder's slot dnsResolvedCgroupFloor names
-// before slot, in the same ring.
+// dnsNameFloorSlot is the slot dnsResolvedCgroupFloor names before slot, in
+// the same ring.
 func dnsNameFloorSlot(slot uint32) uint32 {
-	return dnsResolvedCgroupBudget + (slot-dnsResolvedCgroupBudget+dnsResolvedCgroupBudget-dnsResolvedCgroupFloor)%dnsResolvedCgroupBudget
+	return (slot + dnsResolvedCgroupBudget - dnsResolvedCgroupFloor) % dnsResolvedCgroupBudget
 }
 
 func newDNSNameCache(coll *ebpf.Collection) *dnsNameCache {
@@ -103,7 +105,7 @@ func dnsNameCursorKey(cgroupID uint64, family uint32) [16]byte {
 	var key [16]byte
 	binary.NativeEndian.PutUint64(key[0:8], cgroupID)
 	binary.NativeEndian.PutUint32(key[8:12], family)
-	binary.NativeEndian.PutUint32(key[12:16], dnsNameWriterUser)
+	binary.NativeEndian.PutUint32(key[12:16], dnsNameWriterKernel)
 	return key
 }
 
@@ -150,8 +152,10 @@ func (c *dnsNameCache) remember(store dnsNameMap, key []byte, cgroupID uint64, f
 	_ = store.Update(key, value[:], ebpf.UpdateAny)
 }
 
-// nextSlot hands out the decoder's next slot of cgroupID's ring. Only the
-// payload reader goroutine writes here, so a read and a write are enough.
+// nextSlot hands out the next slot of cgroupID's ring from the cursor the
+// kernel counts on. Userspace cannot add to a map value atomically, so a
+// kernel write landing between the read and the write here can be handed
+// the same slot.
 func (c *dnsNameCache) nextSlot(cgroupID uint64, family uint32) uint32 {
 	if c.slots == nil || c.cursor == nil {
 		return dnsNameNoSlot
@@ -164,7 +168,7 @@ func (c *dnsNameCache) nextSlot(cgroupID uint64, family uint32) uint32 {
 	if err := c.cursor.Update(ck[:], next+1, ebpf.UpdateAny); err != nil {
 		return dnsNameNoSlot
 	}
-	return dnsResolvedCgroupBudget + next%dnsResolvedCgroupBudget
+	return next % dnsResolvedCgroupBudget
 }
 
 // recycle drops the name that last used slot, unless that name has been

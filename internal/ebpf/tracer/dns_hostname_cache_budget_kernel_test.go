@@ -163,7 +163,13 @@ func TestKernelOnePodsLookupsCannotPushOutAnotherPodsHostnames(t *testing.T) {
 	if counts, names = hostnamesByCgroup(t, tr); names[noisy.id][[4]byte(ip)] != "decoded.test" {
 		t.Error("the decoder's hostname was not stored")
 	}
-	if counts[noisy.id] != dnsResolvedCgroupBudget+1 {
-		t.Errorf("the noisy pod holds %d hostnames after one decoder write, want %d", counts[noisy.id], dnsResolvedCgroupBudget+1)
+	if counts[noisy.id] != dnsResolvedCgroupBudget {
+		t.Errorf("the noisy pod holds %d hostnames after one decoder write, want its one budget of %d", counts[noisy.id], dnsResolvedCgroupBudget)
+	}
+	if _, ok := names[noisy.id][answeredIP(extra+1)]; ok {
+		t.Error("the decoder's write did not replace the oldest name the kernel stored")
+	}
+	if _, ok := names[noisy.id][answeredIP(extra+2)]; !ok {
+		t.Error("the decoder's write replaced more than the oldest name")
 	}
 }

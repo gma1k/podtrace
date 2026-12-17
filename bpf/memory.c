@@ -81,6 +81,14 @@ static __always_inline int oom_mark_victim(void *ctx, int use_kfunc) {
 		bpf_task_release(victim);
 	} else {
 		e->cgroup_id = 0;
+		u64 pid_tgid = bpf_get_current_pid_tgid();
+		if ((u32)pid_tgid == e->pid || (u32)(pid_tgid >> 32) == e->pid) {
+			struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+			victim_tgid = (u32)(pid_tgid >> 32);
+			e->cgroup_id = bpf_get_current_cgroup_id();
+			e->net_ns_id = BPF_CORE_READ(task, nsproxy, net_ns, ns.inum);
+			e->pid = task_ns_tgid(task, victim_tgid);
+		}
 	}
 	if (bpf_core_field_exists(tp->__data_loc_comm)) {
 		u32 comm_loc = BPF_CORE_READ(tp, __data_loc_comm);

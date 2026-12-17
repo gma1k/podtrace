@@ -57,3 +57,23 @@ func TestSetProcessReplacesTheIdentityOfAnExistingEntry(t *testing.T) {
 		t.Fatalf("GetProcess = %q, %v", name, ok)
 	}
 }
+
+func TestGetRecentInCgroupServesOnlyTheCgroupTheNameWasCachedFor(t *testing.T) {
+	c := NewLRUCache(8, time.Hour)
+	t.Cleanup(c.Close)
+	c.SetProcessInCgroup(4242, 100, 7, "tenant-a")
+
+	if name, ok := c.GetRecentInCgroup(4242, time.Minute, 7); !ok || name != "tenant-a" {
+		t.Fatalf("GetRecentInCgroup(same cgroup) = %q, %v", name, ok)
+	}
+	if _, ok := c.GetRecentInCgroup(4242, time.Minute, 8); ok {
+		t.Fatal("another cgroup's event was served the cached name")
+	}
+	if name, ok := c.GetRecentInCgroup(4242, time.Minute, 0); !ok || name != "tenant-a" {
+		t.Fatalf("a lookup asking for no cgroup = %q, %v", name, ok)
+	}
+	c.SetProcess(4242, 900, "unbound")
+	if _, ok := c.GetRecentInCgroup(4242, time.Minute, 7); ok {
+		t.Fatal("a name cached without a cgroup was served for a cgroup")
+	}
+}
