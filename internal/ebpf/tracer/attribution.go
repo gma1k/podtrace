@@ -35,7 +35,7 @@ func (t *Tracer) attributeProcessName(event *events.Event) string {
 	if !pidInEventCgroup(event) {
 		return attributionSourceNone
 	}
-	event.ProcessName = t.getProcessNameQuick(event.PID)
+	event.ProcessName = t.getProcessNameInCgroup(event.PID, event.CgroupID)
 	if event.ProcessName != "" {
 		return attributionSourceProcFallback
 	}
@@ -49,6 +49,17 @@ func pidInEventCgroup(event *events.Event) bool {
 	}
 	cgroupID, ok := procCgroupID(event.PID)
 	return !ok || cgroupID == event.CgroupID
+}
+
+// pidStillInEventCgroup reports whether the event's pid is in the event's
+// cgroup now, refusing a pid whose cgroup cannot be read: what it names would
+// be read from a process that may not be the one that emitted the event.
+func pidStillInEventCgroup(event *events.Event) bool {
+	if event.CgroupID == 0 {
+		return true
+	}
+	cgroupID, ok := procCgroupID(event.PID)
+	return ok && cgroupID == event.CgroupID
 }
 
 // procCgroupID resolves a pid's cgroup v2 id from /proc/<pid>/cgroup;

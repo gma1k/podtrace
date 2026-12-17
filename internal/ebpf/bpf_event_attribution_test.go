@@ -105,6 +105,12 @@ func TestOOMVictimIsAttributedToItsOwnProcessAndCgroup(t *testing.T) {
 	if !regexp.MustCompile(`\}\s*else\s*\{\s*e->cgroup_id = 0;`).MatchString(body[lookup:]) {
 		t.Error("when the victim cannot be found the event must not keep the cgroup of the task that triggered the OOM")
 	}
+	fallback := body[lookup:]
+	guard := strings.Index(fallback, "if ((u32)pid_tgid == e->pid || (u32)(pid_tgid >> 32) == e->pid)")
+	current := strings.Index(fallback, "bpf_get_current_cgroup_id()")
+	if guard < 0 || current < guard {
+		t.Error("without the task kfunc the event may take the current task's cgroup only when the current task is the victim")
+	}
 }
 
 func TestStaleGethostbynameCallDoesNotSilenceItsThread(t *testing.T) {

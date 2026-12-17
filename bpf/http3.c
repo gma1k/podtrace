@@ -89,7 +89,7 @@ static __always_inline void quic_ship(struct __sk_buff *skb, u8 is_v6, u32 addr_
 	rec->pid = (egress && task_pid) ? agent_ns_tgid() : 0;
 	__builtin_memset(rec->comm, 0, sizeof(rec->comm));
 	rec->family = is_v6 ? 10 : 2;
-	rec->_pad = 0;
+	rec->egress = egress;
 	rec->dport = k.dport;
 	rec->lport = k.lport;
 	__builtin_memcpy(rec->daddr6, k.daddr6, 16);

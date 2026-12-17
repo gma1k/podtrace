@@ -138,11 +138,11 @@ func TestUnderPressureAPodKeepsOnlyItsNewestNames(t *testing.T) {
 	}
 }
 
-func TestTheFloorSlotStaysInTheDecodersRing(t *testing.T) {
+func TestTheFloorSlotStaysInTheRing(t *testing.T) {
 	for _, tc := range []struct{ slot, want uint32 }{
-		{dnsResolvedCgroupBudget, 2*dnsResolvedCgroupBudget - dnsResolvedCgroupFloor},
-		{dnsResolvedCgroupBudget + dnsResolvedCgroupFloor, dnsResolvedCgroupBudget},
-		{2*dnsResolvedCgroupBudget - 1, 2*dnsResolvedCgroupBudget - 1 - dnsResolvedCgroupFloor},
+		{0, dnsResolvedCgroupBudget - dnsResolvedCgroupFloor},
+		{dnsResolvedCgroupFloor, 0},
+		{dnsResolvedCgroupBudget - 1, dnsResolvedCgroupBudget - 1 - dnsResolvedCgroupFloor},
 	} {
 		if got := dnsNameFloorSlot(tc.slot); got != tc.want {
 			t.Errorf("dnsNameFloorSlot(%d) = %d, want %d", tc.slot, got, tc.want)

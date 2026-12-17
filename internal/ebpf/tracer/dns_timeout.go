@@ -229,8 +229,12 @@ func writeDNSInflightCounts(m dnsInflightCountMap, known []uint64, live map[uint
 }
 
 // buildDNSTimeoutEvent turns one timed-out dns_inflight entry into an event,
-// applying the same protections as the main pipeline.
+// applying the same protections as the main pipeline. The gate runs first, so
+// a refused cgroup costs no procfs read and no redaction.
 func (t *Tracer) buildDNSTimeoutEvent(key dnsFlowKey, val dnsQueryState, now, age uint64) *events.Event {
+	if !t.cgroupFilterBypassed.Load() && !t.cgroupAllows(&events.Event{PID: val.PID, CgroupID: key.CgroupID}) {
+		return nil
+	}
 	ev := &events.Event{
 		Timestamp:    now,
 		PID:          val.PID,
@@ -250,9 +254,6 @@ func (t *Tracer) buildDNSTimeoutEvent(key dnsFlowKey, val dnsQueryState, now, ag
 	ev.ProcessName = validation.SanitizeProcessName(ev.ProcessName)
 	if t.piiRedactor != nil {
 		t.piiRedactor.Redact(ev)
-	}
-	if !t.cgroupAllows(ev) {
-		return nil
 	}
 	return ev
 }

@@ -200,7 +200,6 @@ struct dns_resolved_key {
 #define DNS_NAME_PRESSURE_V6 1
 #define DNS_NAME_NO_SLOT 0xffffffffU
 #define DNS_NAME_WRITER_KERNEL 0
-#define DNS_NAME_WRITER_USER 1
 
 struct dns_resolved_name {
 	char name[MAX_STRING_LEN];
@@ -478,7 +477,7 @@ struct quic_initial_record {
 	u64 cgroup_id;
 	u32 pid;
 	u8  family;
-	u8  _pad;
+	u8  egress;
 	u16 dport;
 	u8  daddr6[16];
 	u16 pktlen;

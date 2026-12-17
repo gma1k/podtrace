@@ -121,7 +121,7 @@ type Tracer struct {
 	h3ParkedMu                    sync.Mutex
 	h3Parked                      []h3ParkedTxn
 	quicReader                    recordReader
-	dnsPayloadReader              *ringbuf.Reader
+	dnsPayloadReader              recordReader
 	dnsNames                      *dnsNameCache
 	filter                        *filter.CgroupFilter
 	containerID                   string
@@ -207,6 +207,9 @@ type containerUprobeSet struct {
 	reps     map[uint32]processIdentity
 	binaries map[exeKey]struct{}
 	scoped   map[uint32]scopedProcess
+
+	scopedNeed      map[exeKey]bool
+	scopedCapWarned bool
 }
 
 func newContainerUprobeSet(pids []uint32) *containerUprobeSet {
@@ -567,6 +570,12 @@ func (t *Tracer) attachGroupUprobes(g probes.ProbeGroup) []link.Link {
 func (t *Tracer) reattachContainerGroupUprobes(g probes.ProbeGroup) int {
 	t.containerAttachMu.Lock()
 	defer t.containerAttachMu.Unlock()
+	return t.reattachContainerGroupUprobesLocked(g)
+}
+
+// reattachContainerGroupUprobesLocked is reattachContainerGroupUprobes for a
+// caller that holds containerAttachMu.
+func (t *Tracer) reattachContainerGroupUprobesLocked(g probes.ProbeGroup) int {
 	type target struct {
 		id     string
 		pids   []uint32
@@ -1086,7 +1095,7 @@ func NewTracer(tracerOpts ...Option) (*Tracer, error) {
 		h3Assembler:                   h3asm,
 		h3SectionStash:                h3stash,
 		quicReader:                    asRecordReader(quicrd),
-		dnsPayloadReader:              dnspayrd,
+		dnsPayloadReader:              asRecordReader(dnspayrd),
 		dnsNames:                      dnsNames,
 		filter:                        filter.NewCgroupFilter(),
 		processNameCache:              processCache,
@@ -2040,27 +2049,56 @@ func discardStack(stackMap *ebpf.Map, event *events.Event) {
 func (t *Tracer) processAndDispatch(ctx context.Context, event *events.Event,
 	eventChan chan<- *events.Event, stackMap *ebpf.Map, ec *eventCounters,
 	processingStart time.Time) {
+	if t.admitParsed(event, stackMap, ec) {
+		t.dispatchAdmitted(ctx, event, eventChan, stackMap, ec, processingStart)
+	}
+}
+
+// admitParsed counts a parsed event and passes it through the cgroup target
+// gate.
+func (t *Tracer) admitParsed(event *events.Event, stackMap *ebpf.Map, ec *eventCounters) bool {
 	ec.parsed.Add(1)
-	if !t.admitEvent(event, ec) {
-		discardStack(stackMap, event)
-		parser.PutEvent(event)
+	resolveOOMVictimCgroup(event)
+	return t.admitOrRelease(event, stackMap, ec)
+}
+
+// resolveOOMVictimCgroup names the cgroup of an OOM kill the kernel could not
+// attribute: without the task kfunc the kernel knows the victim's cgroup only
+// when the victim is the task that ran out of memory. Its pid is then the
+// host's, and the victim is read while it still exits.
+func resolveOOMVictimCgroup(event *events.Event) {
+	if event.Type != events.EventOOMKill || event.CgroupID != 0 || event.PID == 0 {
 		return
 	}
+	if id, ok := procCgroupID(event.PID); ok {
+		event.CgroupID = id
+	}
+}
 
+// admitOrRelease passes an event through the cgroup target gate, releasing it
+// when refused.
+func (t *Tracer) admitOrRelease(event *events.Event, stackMap *ebpf.Map, ec *eventCounters) bool {
+	if t.admitEvent(event, ec) {
+		return true
+	}
+	discardStack(stackMap, event)
+	parser.PutEvent(event)
+	return false
+}
+
+// dispatchAdmitted enriches an event the gate admitted (stack, process name,
+// redaction) and forwards it to eventChan.
+func (t *Tracer) dispatchAdmitted(ctx context.Context, event *events.Event,
+	eventChan chan<- *events.Event, stackMap *ebpf.Map, ec *eventCounters,
+	processingStart time.Time) {
 	resolveAndConsumeStack(stackMap, event)
 	attributionSource := t.attributeProcessName(event)
 	event.ProcessName = validation.SanitizeProcessName(event.ProcessName)
 
 	if isLikelyTransientComm(event.ProcessName) {
-		resolved := false
-		if data, err := procfs.ReadFile(fmt.Sprintf("%d/comm", event.PID)); err == nil {
-			real := strings.TrimSpace(string(data))
-			if real != "" && !isLikelyTransientComm(real) {
-				event.ProcessName = validation.SanitizeProcessName(real)
-				resolved = true
-			}
-		}
-		if !resolved {
+		if real, ok := settledComm(event); ok {
+			event.ProcessName = validation.SanitizeProcessName(real)
+		} else {
 			event.ProcessName = "runc-bootstrap[" + event.ProcessName + "]"
 		}
 	}
@@ -2071,6 +2109,7 @@ func (t *Tracer) processAndDispatch(ctx context.Context, event *events.Event,
 		cache.SnapshotCPUTime(event.PID)
 	}
 
+	sanitizeAnsweredNames(event)
 	event.BoundText()
 	if t.piiRedactor != nil {
 		t.piiRedactor.Redact(event)
@@ -2099,6 +2138,18 @@ func (t *Tracer) processAndDispatch(ctx context.Context, event *events.Event,
 		metricsexporter.RecordRingBufferDrop()
 		t.reportDrop("channel_full", 1)
 		parser.PutEvent(event)
+	}
+}
+
+// sanitizeAnsweredNames replaces the control characters and invalid UTF-8 in
+// the fields that carry names a DNS server answered with.
+func sanitizeAnsweredNames(event *events.Event) {
+	switch event.Type {
+	case events.EventDNS, events.EventDNSQuery:
+		event.Target = sanitize.Terminal(event.Target)
+		event.Details = sanitize.Terminal(event.Details)
+	case events.EventConnect:
+		event.Details = sanitize.Terminal(event.Details)
 	}
 }
 
@@ -2203,6 +2254,9 @@ func (t *Tracer) handleH2Record(ctx context.Context, raw []byte, eventChan chan<
 func (t *Tracer) dispatchDecoded(ctx context.Context, evs []*events.Event, eventChan chan<- *events.Event,
 	stackMap *ebpf.Map, ec *eventCounters) {
 	for _, ev := range evs {
+		if !t.admitParsed(ev, stackMap, ec) {
+			continue
+		}
 		now := time.Now()
 		t.dispatchJoined(ctx, t.grpcCoverage.decoded(ev, now), eventChan, stackMap, ec, now)
 	}
@@ -2213,7 +2267,9 @@ func (t *Tracer) dispatchDecoded(ctx context.Context, evs []*events.Event, event
 func (t *Tracer) dispatchJoined(ctx context.Context, evs []*events.Event, eventChan chan<- *events.Event,
 	stackMap *ebpf.Map, ec *eventCounters, now time.Time) {
 	for _, ev := range evs {
-		t.processAndDispatch(ctx, ev, eventChan, stackMap, ec, now)
+		if t.admitOrRelease(ev, stackMap, ec) {
+			t.dispatchAdmitted(ctx, ev, eventChan, stackMap, ec, now)
+		}
 	}
 	for _, ev := range t.grpcCoverage.takeDropped() {
 		discardStack(stackMap, ev)
@@ -2227,11 +2283,11 @@ func (t *Tracer) handleEventRecord(ctx context.Context, raw []byte, eventChan ch
 	stackMap *ebpf.Map, ec *eventCounters, processingStart time.Time) {
 	defer recoverReaderPanic("event reader")
 	event := parser.ParseEvent(raw)
-	if event == nil {
+	if event == nil || !t.admitParsed(event, stackMap, ec) {
 		return
 	}
 	if !isGRPCProbeEvent(event) || !t.joinsGRPC() {
-		t.processAndDispatch(ctx, event, eventChan, stackMap, ec, processingStart)
+		t.dispatchAdmitted(ctx, event, eventChan, stackMap, ec, processingStart)
 		return
 	}
 	t.dispatchJoined(ctx, t.grpcCoverage.probe(event, processingStart), eventChan, stackMap, ec, processingStart)
@@ -2336,14 +2392,26 @@ func (t *Tracer) runDNSPayloadReader(ctx context.Context, eventChan chan<- *even
 
 		func() {
 			defer recoverReaderPanic("dns payload")
-			rec, ok := dns.ParseRecord(record.RawSample)
-			if !ok {
-				return
-			}
-			t.populateDNSResolved(rec)
-			t.processAndDispatch(ctx, buildDNSEventFromRecord(rec), eventChan, stackMap, ec, time.Now())
+			t.handleDNSPayloadRecord(ctx, record.RawSample, eventChan, stackMap, ec)
 		}()
 	}
+}
+
+// handleDNSPayloadRecord decodes one DNS payload record and, once the gate
+// admits its event, stores its hostnames for the cgroup's connects and sends
+// the event on.
+func (t *Tracer) handleDNSPayloadRecord(ctx context.Context, raw []byte, eventChan chan<- *events.Event,
+	stackMap *ebpf.Map, ec *eventCounters) {
+	rec, ok := dns.ParseRecord(raw)
+	if !ok {
+		return
+	}
+	ev := buildDNSEventFromRecord(rec)
+	if !t.admitParsed(ev, stackMap, ec) {
+		return
+	}
+	t.populateDNSResolved(rec)
+	t.dispatchAdmitted(ctx, ev, eventChan, stackMap, ec, time.Now())
 }
 
 func dnsResolvedKeyV4(cgroupID uint64, ip4 net.IP) [16]byte {
@@ -2728,6 +2796,15 @@ type quicFlowKey struct {
 	addr   [16]byte
 	port   uint16
 	lport  uint16
+	egress bool
+}
+
+// quicAdmissionKey names one new-flow allowance: a cgroup's Initials it
+// sends and those it receives are counted apart, so peers flooding a server
+// pod with Initials cannot use up what its own outbound connections need.
+type quicAdmissionKey struct {
+	cgroup uint64
+	egress bool
 }
 
 // quicFlowState accumulates the Initial packets of one flow until the SNI is
@@ -2755,15 +2832,16 @@ const (
 )
 
 // quicFlowTable is the QUIC Initial reassembly state of one reader: the
-// flows, least recently seen first, and each cgroup's new-flow allowance.
+// flows, least recently seen first, and each cgroup's new-flow allowance per
+// direction.
 type quicFlowTable struct {
 	flows      map[quicFlowKey]*quicFlowState
 	order      *list.List
-	admissions map[uint64]*quicAdmission
+	admissions map[quicAdmissionKey]*quicAdmission
 	refused    uint64
 }
 
-// quicAdmission is a cgroup's token bucket of new flows.
+// quicAdmission is a cgroup's token bucket of new flows in one direction.
 type quicAdmission struct {
 	tokens float64
 	at     time.Time
@@ -2773,7 +2851,7 @@ func newQUICFlowTable() *quicFlowTable {
 	return &quicFlowTable{
 		flows:      make(map[quicFlowKey]*quicFlowState),
 		order:      list.New(),
-		admissions: make(map[uint64]*quicAdmission),
+		admissions: make(map[quicAdmissionKey]*quicAdmission),
 	}
 }
 
@@ -2800,15 +2878,15 @@ func (t *quicFlowTable) touch(st *quicFlowState, now time.Time) {
 	t.order.MoveToBack(st.elem)
 }
 
-// admit takes one new flow from a cgroup's allowance.
-func (t *quicFlowTable) admit(cgroup uint64, now time.Time) bool {
-	a := t.admissions[cgroup]
+// admit takes one new flow from an allowance.
+func (t *quicFlowTable) admit(key quicAdmissionKey, now time.Time) bool {
+	a := t.admissions[key]
 	if a == nil {
 		if len(t.admissions) >= quicMaxAdmissions {
 			t.forgetIdleAdmissions(now)
 		}
 		a = &quicAdmission{tokens: quicNewFlowBurst, at: now}
-		t.admissions[cgroup] = a
+		t.admissions[key] = a
 	}
 	if elapsed := now.Sub(a.at).Seconds(); elapsed > 0 {
 		a.tokens = min(quicNewFlowBurst, a.tokens+elapsed*quicNewFlowsPerSecond)
@@ -2825,9 +2903,9 @@ func (t *quicFlowTable) admit(cgroup uint64, now time.Time) bool {
 // forgetIdleAdmissions drops the allowances that have refilled: a cgroup
 // with a full bucket is indistinguishable from one never seen.
 func (t *quicFlowTable) forgetIdleAdmissions(now time.Time) {
-	for cgroup, a := range t.admissions {
+	for key, a := range t.admissions {
 		if a.tokens+now.Sub(a.at).Seconds()*quicNewFlowsPerSecond >= quicNewFlowBurst {
-			delete(t.admissions, cgroup)
+			delete(t.admissions, key)
 		}
 	}
 }
@@ -2836,15 +2914,16 @@ func (t *quicFlowTable) forgetIdleAdmissions(now time.Time) {
 // stamped at stamp belongs to, or nil when the packet would open a new flow
 // past its cgroup's allowance.
 func (t *quicFlowTable) flowFor(key quicFlowKey, stamp uint64, now time.Time) *quicFlowState {
+	allowance := quicAdmissionKey{cgroup: key.cgroup, egress: key.egress}
 	st := t.flows[key]
 	if st != nil && stamp > st.windowStart && stamp-st.windowStart > quicInitialWindowNs {
-		if !t.admit(key.cgroup, now) {
+		if !t.admit(allowance, now) {
 			return nil
 		}
 		st.flow, st.packets, st.done, st.windowStart = quicinitial.Flow{}, 0, false, stamp
 	}
 	if st == nil {
-		if !t.admit(key.cgroup, now) {
+		if !t.admit(allowance, now) {
 			return nil
 		}
 		t.evict(now)
@@ -2920,6 +2999,7 @@ func quicInitialEvent(flows *quicFlowTable, data []byte, now time.Time) *events.
 		addr:   v6,
 		port:   dport,
 		lport:  binary.LittleEndian.Uint16(data[42:44]),
+		egress: data[21] != 0,
 	}
 	st := flows.flowFor(key, binary.LittleEndian.Uint64(data[0:8]), now)
 	if st == nil || st.done {
@@ -3028,6 +3108,20 @@ func (t *Tracer) stop() {
 	}
 }
 
+// settledComm re-reads the comm of an event whose kernel comm was a
+// transient one, only while its pid is still in the event's cgroup.
+func settledComm(event *events.Event) (string, bool) {
+	if !pidStillInEventCgroup(event) {
+		return "", false
+	}
+	data, err := procfs.ReadFile(fmt.Sprintf("%d/comm", event.PID))
+	if err != nil {
+		return "", false
+	}
+	real := strings.TrimSpace(string(data))
+	return real, real != "" && !isLikelyTransientComm(real)
+}
+
 func isLikelyTransientComm(name string) bool {
 	if len(name) != 1 {
 		return false
@@ -3039,9 +3133,15 @@ func isLikelyTransientComm(name string) bool {
 // getProcessNameQuick names the process holding pid. Names are cached per
 // process instance, pid plus start time, so a pid the kernel hands to a new
 // process, possibly in another pod, is not labelled with its predecessor's
-// name. A process that has already exited cannot be identified; it is named
-// from the cache only if the entry is as recent as the pid cache's TTL.
+// name.
 func (t *Tracer) getProcessNameQuick(pid uint32) string {
+	return t.getProcessNameInCgroup(pid, 0)
+}
+
+// getProcessNameInCgroup is getProcessNameQuick for an event of cgroupID: an
+// exited process is named from the cache only if its name was cached while
+// it ran in that cgroup. A cgroupID of 0 asks for no cgroup.
+func (t *Tracer) getProcessNameInCgroup(pid uint32, cgroupID uint64) string {
 	if !validation.ValidatePID(pid) {
 		return ""
 	}
@@ -3057,7 +3157,7 @@ func (t *Tracer) getProcessNameQuick(pid uint32) string {
 		if name, ok := t.processNameCache.GetProcess(pid, stat.StartTicks); ok {
 			return name
 		}
-	} else if name, ok := t.processNameCache.GetRecent(pid, time.Duration(config.PIDCacheTTLSeconds)*time.Second); ok {
+	} else if name, ok := t.processNameCache.GetRecentInCgroup(pid, time.Duration(config.PIDCacheTTLSeconds)*time.Second, cgroupID); ok {
 		return name
 	}
 
@@ -3081,7 +3181,7 @@ func (t *Tracer) getProcessNameQuick(pid uint32) string {
 
 	sanitized := validation.SanitizeProcessName(name)
 	if statErr == nil {
-		t.processNameCache.SetProcess(pid, stat.StartTicks, sanitized)
+		t.processNameCache.SetProcessInCgroup(pid, stat.StartTicks, cgroupID, sanitized)
 	}
 	return sanitized
 }
@@ -3292,6 +3392,8 @@ func (t *Tracer) EnableProbeGroup(g probes.ProbeGroup) error {
 	}
 	newLinks = append(newLinks, t.attachGroupUprobes(g)...)
 
+	t.containerAttachMu.Lock()
+	defer t.containerAttachMu.Unlock()
 	t.probeGroupsMu.Lock()
 	if t.probesClosed {
 		t.probeGroupsMu.Unlock()
@@ -3304,7 +3406,7 @@ func (t *Tracer) EnableProbeGroup(g probes.ProbeGroup) error {
 	delete(t.detachWarned, g)
 	t.probeGroupsMu.Unlock()
 
-	containerLinks := t.reattachContainerGroupUprobes(g)
+	containerLinks := t.reattachContainerGroupUprobesLocked(g)
 
 	logger.Info("Probe group re-attached",
 		zap.String("group", string(g)),

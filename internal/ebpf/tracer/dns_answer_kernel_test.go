@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf/ringbuf"
+
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/dns"
 	"github.com/gma1k/podtrace/internal/ebpf/kernelagg"
@@ -173,13 +175,14 @@ func dnsTracer(t *testing.T, payload bool, w fsWorker) *Tracer {
 
 func readPayloadRecords(t *testing.T, tr *Tracer) []dns.Record {
 	t.Helper()
-	if tr.dnsPayloadReader == nil {
+	reader, ok := tr.dnsPayloadReader.(*ringbuf.Reader)
+	if !ok {
 		t.Fatal("full answers are on and there is no payload reader")
 	}
 	var out []dns.Record
 	for {
-		tr.dnsPayloadReader.SetDeadline(time.Now().Add(200 * time.Millisecond))
-		rec, err := tr.dnsPayloadReader.Read()
+		reader.SetDeadline(time.Now().Add(200 * time.Millisecond))
+		rec, err := reader.Read()
 		if err != nil {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return out
