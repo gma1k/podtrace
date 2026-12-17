@@ -130,11 +130,11 @@ jobs:
           - kernel: "5.15"
             image: ghcr.io/cilium/ci-kernels:5.15@sha256:bcf59f0dac62dfdcf2daec02a3cc8d03ed68a72e519913c191bfd609bde4b16e
           - kernel: "6.1"
-            image: ghcr.io/cilium/ci-kernels:6.1@sha256:46c272739528b7070999692accc4aee742705cffdac2862a4d7d780a31d3eec3
+            image: ghcr.io/cilium/ci-kernels:6.1@sha256:480a13156d66db968de78028bfe733ff87dea4f2278c97cf1c77c73f9202a19b
           - kernel: "6.6"
-            image: ghcr.io/cilium/ci-kernels:6.6@sha256:0e660b01c922bab999245cd79d3c47eb74b77f9b85b9bf5a47dd92a530a4a130
+            image: ghcr.io/cilium/ci-kernels:6.6@sha256:ae954a9cff6b383edcf7efeebb84cfdc8b13845c6325682f71c346e13a0bd187
           - kernel: "6.12"
-            image: ghcr.io/cilium/ci-kernels:6.12@sha256:0845b631b4396741f27f21fcd4c9fe8b0296f6b7daf768a6c2d07f65f7d7b18b
+            image: ghcr.io/cilium/ci-kernels:6.12@sha256:c4c3ec1b693e3ceeca5ca4b6e336857ed71506ac686a3eb03a6a68e6228f73ec
 
     steps:
       - name: Download the verifier bundle
