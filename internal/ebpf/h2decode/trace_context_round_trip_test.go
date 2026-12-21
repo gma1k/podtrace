@@ -34,8 +34,8 @@ func TestTraceParentSurvivesCapturedResponseHeaders(t *testing.T) {
 	d := New()
 	d.SetCaptureHeaders([]string{"content-type"})
 	be, ibe := newBlockEncoder(), newBlockEncoder()
-	d.Ingest(rec(91, DirEgress, 0, 1, be.encode(reqFields("GET", "/x")...)))
-	ev := singleEvent(t, d.Ingest(rec(91, DirIngress, 0, 1, ibe.encode(
+	d.Ingest(rec(91, DirIngress, 0, 1, be.encode(reqFields("GET", "/x")...)))
+	ev := singleEvent(t, d.Ingest(rec(91, DirEgress, 0, 1, ibe.encode(
 		hf(":status", "200"),
 		hf("traceparent", roundTripTraceParent),
 		hf("content-type", "text/plain")))))

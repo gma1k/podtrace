@@ -105,7 +105,7 @@ kubectl -n podtrace-test exec busybox-test -- sh -c 'for i in $(seq 1 50); do wg
 
 ```bash
 kubectl create ns podtrace-cross
-kubectl -n podtrace-cross run nginx-cross --image=nginx:1.31@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d --labels app=podtrace-e2e --port 80
+kubectl -n podtrace-cross run nginx-cross --image=nginx:1.31@sha256:d7651a0bea498cc758e97b83fd83bfd43971169f4a5ef8009ccda1cec48813e7 --labels app=podtrace-e2e --port 80
 kubectl -n podtrace-cross expose pod nginx-cross --name nginx-cross --port 80
 kubectl -n podtrace-test label pod alpine-test app=podtrace-e2e --overwrite
 kubectl -n podtrace-test label pod busybox-test app=podtrace-e2e --overwrite

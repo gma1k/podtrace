@@ -56,34 +56,29 @@ const (
 const (
 	methodMax        = 16
 	pathMax          = 2048
-	statusMax        = 16
+	grpcStatusMax    = 16
 	traceparentMax   = 64
 	capturedValueMax = 64
 )
 
-// boundedField returns a header value cut to max bytes with its control
-// characters replaced by spaces.
-func boundedField(v string, max int) string {
-	v = events.TruncateString(v, max)
-	if strings.IndexFunc(v, isControl) < 0 {
-		return v
-	}
-	return strings.Map(func(r rune) rune {
-		if isControl(r) {
-			return ' '
-		}
-		return r
-	}, v)
-}
-
-func isControl(r rune) bool {
-	return r < 0x20 || r == 0x7f
-}
-
 // validTraceparent reports whether a traceparent value fits the W3C length
 // and holds no control characters.
 func validTraceparent(v string) bool {
-	return len(v) <= traceparentMax && strings.IndexFunc(v, isControl) < 0
+	return len(v) <= traceparentMax && !events.HasControl(v)
+}
+
+// validStatus reports whether a :status value is the three-digit code RFC
+// 9113 §8.3.2 requires.
+func validStatus(v string) bool {
+	if len(v) != 3 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // unknownPathPlaceholder stands in for a request :path that was HPACK-indexed
@@ -620,13 +615,15 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		}
 		switch {
 		case f.Name == ":method":
-			method = boundedField(f.Value, methodMax)
+			method = events.BoundField(f.Value, methodMax)
 		case f.Name == ":path":
-			path = boundedField(f.Value, pathMax)
+			path = events.BoundField(f.Value, pathMax)
 		case f.Name == ":status":
-			status = boundedField(f.Value, statusMax)
+			if validStatus(f.Value) {
+				status = f.Value
+			}
 		case f.Name == "grpc-status":
-			grpcStatus = boundedField(f.Value, statusMax)
+			grpcStatus = events.BoundField(f.Value, grpcStatusMax)
 		case strings.EqualFold(f.Name, "traceparent"):
 			if validTraceparent(f.Value) {
 				traceparent = f.Value
@@ -641,7 +638,7 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 				}
 				if !captured[i] {
 					captured[i] = true
-					extra = append(extra, want+": "+boundedField(f.Value, capturedValueMax))
+					extra = append(extra, want+": "+events.BoundField(f.Value, capturedValueMax))
 				}
 				break
 			}
@@ -650,6 +647,10 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 
 	if side := rec.side(); side != roleUnknown {
 		st.role = side
+	}
+	responseTraceparent := ""
+	if rec.Direction == DirEgress {
+		responseTraceparent = traceparent
 	}
 	switch {
 	case path != "":
@@ -671,13 +672,13 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 			return nil
 		}
 		if grpcStatus == "" && d.isGRPCStreamLocked(rec, grpc) {
-			d.holdGRPCResponseLocked(rec, status, traceparent, extra)
+			d.holdGRPCResponseLocked(rec, status, responseTraceparent, extra)
 			return nil
 		}
 		if grpcStatus != "" {
 			extra = append(extra, "grpc-status: "+grpcStatus)
 		}
-		ev := d.buildResponseLocked(rec, status, traceparent, extra)
+		ev := d.buildResponseLocked(rec, status, responseTraceparent, extra)
 		if ev != nil && ev.Error == 0 {
 			if code, err := strconv.Atoi(grpcStatus); err == nil && code > 0 && code <= maxGrpcStatusCode {
 				ev.Error = safeconv.IntToInt32(code)

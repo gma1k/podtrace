@@ -53,10 +53,10 @@ func NewSectionStash(ttl time.Duration, capacity int) *SectionStash {
 	}
 }
 
-// Put stores a section; sections carrying neither pseudo-headers nor a
-// traceparent (trailer blocks) are not worth holding.
+// Put stores a section; sections carrying no pseudo-header (trailer blocks)
+// are not worth holding.
 func (s *SectionStash) Put(key SectionKey, sec Section) {
-	if sec.Method == "" && sec.Status == 0 && sec.Traceparent == "" {
+	if sec.Method == "" && sec.Status == 0 {
 		return
 	}
 	s.mu.Lock()
@@ -148,7 +148,7 @@ func EnrichTxn(txn *h3decode.Txn, sec Section) bool {
 		txn.Path = sec.Path
 		changed = true
 	}
-	if txn.Traceparent == "" && sec.Traceparent != "" {
+	if txn.Traceparent == "" && sec.Traceparent != "" && sec.Method != "" {
 		txn.Traceparent = sec.Traceparent
 		changed = true
 	}

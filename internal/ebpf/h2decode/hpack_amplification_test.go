@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func literalWithIndexing(block *bytes.Buffer, name, value string) {
@@ -62,7 +61,7 @@ func TestOverlongStatusesAreCut(t *testing.T) {
 	literalWithIndexing(&block, ":status", strings.Repeat("9", 4000))
 	literalWithIndexing(&block, "grpc-status", strings.Repeat("7", 4000))
 	ev := singleEvent(t, d.Ingest(rec(2, DirIngress, 0, 5, block.Bytes())))
-	if len(ev.Target) > statusMax || len(ev.Details) > 2*statusMax+len("\ngrpc-status: ") {
+	if len(ev.Target) > grpcStatusMax+len("grpc-status: ") || len(ev.Details) > grpcStatusMax+len("grpc-status: ") {
 		t.Fatalf("target %d bytes, details %d bytes, want both bounded", len(ev.Target), len(ev.Details))
 	}
 }
@@ -109,20 +108,7 @@ func TestLineBreaksInHeaderValuesCannotForgeAGRPCStatus(t *testing.T) {
 	}
 
 	d.Ingest(rec(5, DirEgress, 1, 3, be.encode(reqFields("GET", "/b")...)))
-	ev = singleEvent(t, d.Ingest(rec(5, DirIngress, 1, 3, resp.encode(hf(":status", "200\ngrpc-status: 0")))))
-	if IsGRPCResponse(ev) || strings.ContainsAny(ev.Details, "\r\n") {
-		t.Fatalf("details = %q, a status value must stay on its line", ev.Details)
-	}
-}
-
-func TestBoundedFieldKeepsCleanValuesAsTheyAre(t *testing.T) {
-	if got := boundedField("GET", methodMax); got != "GET" {
-		t.Fatalf("boundedField = %q", got)
-	}
-	if got := boundedField("a\x00b\x7fc\td", 64); got != "a b c d" {
-		t.Fatalf("boundedField = %q, want control characters replaced", got)
-	}
-	if got := boundedField("héllo wörld", 6); got != "hé..." || !utf8.ValidString(got) {
-		t.Fatalf("boundedField = %q, want a rune-safe cut", got)
+	if evs := d.Ingest(rec(5, DirIngress, 1, 3, resp.encode(hf(":status", "200\ngrpc-status: 0")))); len(evs) != 0 {
+		t.Fatalf("a status that is not three digits made %d events: %+v", len(evs), evs[0])
 	}
 }

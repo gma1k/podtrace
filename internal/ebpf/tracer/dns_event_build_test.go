@@ -45,7 +45,7 @@ func TestBuildDNSEventFromRecord_ResolvedIPsJoined(t *testing.T) {
 			},
 		},
 	}
-	e := buildDNSEventFromRecord(rec)
+	e := buildDNSEventFromRecord(rec, rec.Answers())
 	if e.Type != events.EventDNS || e.CgroupID != 42 || e.PID != 7 {
 		t.Errorf("header fields wrong: %+v", e)
 	}
@@ -68,7 +68,7 @@ func TestBuildDNSEventFromRecord_CNAMEFallback(t *testing.T) {
 			},
 		},
 	}
-	e := buildDNSEventFromRecord(rec)
+	e := buildDNSEventFromRecord(rec, rec.Answers())
 	if e.Details != "canonical.example" {
 		t.Errorf("Details = %q, want CNAME fallback", e.Details)
 	}

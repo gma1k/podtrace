@@ -36,6 +36,16 @@ func TestCredentialScannersStayLinearOnHostileText(t *testing.T) {
 		{"escaped json keys", redactEscapedJSONCredentials, `\"token\":`, 16 << 10},
 		{"xml tags", redactXMLCredentials, `<token>`, 16 << 10},
 		{"flags", redactFlagCredentials, ` --token`, 16 << 10},
+		{"json container arrays", redactJSONCredentials, `{"auth":["a",{`, 16 << 10},
+		{"escaped json unclosed containers", redactEscapedJSONCredentials, `{\"auth\":[\"a\",{`, 16 << 10},
+		{"escaped json unclosed credential", redactEscapedJSONCredentials, `{\"token\":[`, 16 << 10},
+		{"escaped json strings in arrays", redactEscapedJSONCredentials, `\"auth\":[\"a`, 16 << 10},
+		{"xml cdata", redactXMLCredentials, `<token><![CDATA[`, 16 << 10},
+		{"yaml block indicators on one line", redactYAMLCredentials, "token: | ", 16 << 10},
+		{"yaml block indicator comments", redactYAMLCredentials, "token: | #", 16 << 10},
+		{"yaml block indicators", redactYAMLCredentials, "token: |\n", 16 << 10},
+		{"card digit groups", redactCardNumbers, "1 ", 16 << 10},
+		{"card-shaped groups", redactCardNumbers, "4111 1111 1111 1112 ", 16 << 10},
 	} {
 		short := fastestRun(c.transform, strings.Repeat(c.unit, c.small/len(c.unit))+" token")
 		long := fastestRun(c.transform, strings.Repeat(c.unit, growth*c.small/len(c.unit))+" token")

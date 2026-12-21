@@ -91,7 +91,7 @@ func (d *Decoder) ParseRecord(data []byte) (*Txn, bool) {
 			off := hdrValOffset + slot*hdrValMax
 			t.Headers = append(t.Headers, Header{
 				Name:  d.headerNames[slot],
-				Value: string(data[off : off+vlen]),
+				Value: events.BoundField(string(data[off:off+vlen]), hdrValMax),
 			})
 		}
 	}
@@ -123,9 +123,12 @@ func ParseRecord(data []byte) (*Txn, bool) {
 		Status:      binary.LittleEndian.Uint16(data[28:30]),
 		IsClient:    data[30] != 0,
 		Flags:       data[35],
-		Method:      string(data[methodOffset : methodOffset+methodLen]),
-		Path:        string(data[pathOffset : pathOffset+pathLen]),
+		Method:      events.BoundField(string(data[methodOffset:methodOffset+methodLen]), methodMax),
+		Path:        events.BoundField(string(data[pathOffset:pathOffset+pathLen]), pathMax),
 		Traceparent: string(data[tpOffset : tpOffset+tpLen]),
+	}
+	if events.HasControl(t.Traceparent) {
+		t.Traceparent = ""
 	}
 	t.PeerIP, t.PeerPort = decodePeer(data[36], binary.LittleEndian.Uint16(data[38:40]),
 		data[peerOffset:peerOffset+16])

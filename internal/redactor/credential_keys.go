@@ -20,6 +20,13 @@ var credentialWords = map[string]bool{
 	"jsessionid": true, "phpsessid": true, "sessionid": true,
 }
 
+// shortCredentialWords are credential names short enough to sit inside
+// other words (bypass, compass, footprint), so they name a secret only as the
+// last word of a name: pass, db_pass, userPass, otp.
+var shortCredentialWords = map[string]bool{
+	"pass": true, "otp": true,
+}
+
 // credentialWordPairs are secrets spelled as two words: api_key, AccessKey,
 // session-id.
 var credentialWordPairs = map[string]bool{
@@ -85,7 +92,26 @@ func credentialKeyKind(name string) keyKind {
 			kind = pluralCredential
 		}
 	}
+	if last := lastWordKind(words); last == singularCredential || kind == notCredential {
+		return last
+	}
 	return kind
+}
+
+// lastWordKind reports whether, and how, the last of a name's words is a
+// short credential name.
+func lastWordKind(words []string) keyKind {
+	if len(words) == 0 {
+		return notCredential
+	}
+	switch last := words[len(words)-1]; {
+	case shortCredentialWords[last]:
+		return singularCredential
+	case shortCredentialWords[singular(last)]:
+		return pluralCredential
+	default:
+		return notCredential
+	}
 }
 
 // countValue reports whether a value is a bare number, which under a plural
@@ -126,6 +152,7 @@ func singular(w string) string {
 // credentialStems are lower-case fragments every credential name contains.
 var credentialStems = []string{
 	"pass", "pwd", "token", "key", "secret", "auth", "bearer", "sess", "sid", "sign", "cred", "cookie",
+	"otp",
 }
 
 // maxCredentialName bounds the part of a name that is read when looking for
@@ -238,12 +265,13 @@ func redactJSONCredentials(s string) string {
 		if valueStart >= len(s) || !credentialKey(key) {
 			continue
 		}
-		structured := s[valueStart] == '{' || s[valueStart] == '['
-		if structured && containerKey(key) {
-			continue
+		valueEnd, masked := 0, true
+		if s[valueStart] == '{' || s[valueStart] == '[' {
+			valueEnd, masked = structuredValueEnd(s, valueStart, key, false)
+		} else {
+			valueEnd = jsonScalarEnd(s, valueStart)
 		}
-		valueEnd := jsonValueEnd(s, valueStart)
-		if valueEnd == valueStart || keepsValue(key, s[valueStart:valueEnd]) {
+		if !masked || valueEnd == valueStart || keepsValue(key, s[valueStart:valueEnd]) {
 			continue
 		}
 		b.WriteString(s[last : keyStart-1])
@@ -292,31 +320,12 @@ func isJSONSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
 }
 
-// jsonValueEnd returns the index just past the JSON value starting at i, or
-// len(s) when the value runs off the end of the text.
-func jsonValueEnd(s string, i int) int {
-	if i >= len(s) {
-		return i
-	}
+// jsonScalarEnd returns the index just past the JSON string, number or
+// literal starting at i, or len(s) when it runs off the end of the text.
+func jsonScalarEnd(s string, i int) int {
 	switch s[i] {
 	case '"':
 		return jsonStringEnd(s, i)
-	case '[', '{':
-		depth := 0
-		for j := i; j < len(s); j++ {
-			switch s[j] {
-			case '"':
-				j = jsonStringEnd(s, j) - 1
-			case '[', '{':
-				depth++
-			case ']', '}':
-				depth--
-				if depth == 0 {
-					return j + 1
-				}
-			}
-		}
-		return len(s)
 	default:
 		j := i
 		for j < len(s) && !strings.ContainsRune(" \t\r\n,}]\"{[", rune(s[j])) {
@@ -324,6 +333,49 @@ func jsonValueEnd(s string, i int) int {
 		}
 		return j
 	}
+}
+
+// structuredValueEnd returns the end of the array or object that opens at
+// i under the credential key key, and whether it is masked: a container
+// key's object is not, nor an array holding objects, since the members of
+// those are judged by their own keys; any other array or object is, whole.
+func structuredValueEnd(s string, i int, key string, escaped bool) (int, bool) {
+	if !containerKey(key) {
+		return bracketedEnd(s, i, escaped, false)
+	}
+	if s[i] == '{' {
+		return i, false
+	}
+	return bracketedEnd(s, i, escaped, true)
+}
+
+// bracketedEnd returns the index just past the array or object opening at
+// i, or len(s) when the value runs off the end of the text. In escaped JSON
+// strings are \"-quoted, and a bare quote closes the string the JSON sits
+// in, so it ends the value too. With stopAtObject, an object inside the
+// value stops the scan and ok is false.
+func bracketedEnd(s string, i int, escaped, stopAtObject bool) (end int, ok bool) {
+	depth := 0
+	for j := i; j < len(s); j++ {
+		switch c := s[j]; {
+		case !escaped && c == '"':
+			j = jsonStringEnd(s, j) - 1
+		case escaped && c == '\\' && j+1 < len(s) && s[j+1] == '"':
+			j = escapedStringEnd(s, j) - 1
+		case escaped && c == '"':
+			return j, true
+		case c == '{' && stopAtObject:
+			return j, false
+		case c == '[' || c == '{':
+			depth++
+		case c == ']' || c == '}':
+			depth--
+			if depth == 0 {
+				return j + 1, true
+			}
+		}
+	}
+	return len(s), true
 }
 
 // jsonStringEnd returns the index just past the string literal opening at i.

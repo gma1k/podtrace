@@ -178,7 +178,7 @@ jobs:
           persist-credentials: false
 
       - name: Install semgrep
-        run: pipx install semgrep==1.189.0
+        run: pipx install semgrep==1.190.0
 
       - name: Run semgrep (SARIF, advisory)
         run: |
