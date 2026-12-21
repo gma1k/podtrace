@@ -151,7 +151,7 @@ func pprofSymbol(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			word = word[:len(word)-1]
 		}
-		if pc, _ := strconv.ParseUint(string(word), 0, 64); pc != 0 {
+		if pc, parseErr := strconv.ParseUint(string(word), 0, strconv.IntSize); parseErr == nil && pc != 0 {
 			if f := runtime.FuncForPC(uintptr(pc)); f != nil {
 				fmt.Fprintf(&out, "%#x %s\n", pc, f.Name())
 			}

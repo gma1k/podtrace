@@ -242,6 +242,15 @@ func TestPprofSymbolResolvesProgramCounters(t *testing.T) {
 	}
 }
 
+func TestPprofSymbolSkipsCountersWiderThanAnAddress(t *testing.T) {
+	pc := reflect.ValueOf(pprofSymbol).Pointer()
+	query := fmt.Sprintf("0x1%016x+%#x", pc, pc)
+	body := servePprof(pprofSymbol, httptest.NewRequest(http.MethodGet, "/debug/pprof/symbol?"+query, nil)).Body.String()
+	if want := fmt.Sprintf("num_symbols: 1\n%#x ", pc); !strings.HasPrefix(body, want) || strings.Count(body, "\n") != 2 {
+		t.Fatalf("body %q, want only the in-range counter resolved", body)
+	}
+}
+
 func TestPprofSymbolBoundsTheRequestBody(t *testing.T) {
 	body := bytes.Repeat([]byte("0x1+"), maxSymbolRequestBytes/4+1)
 	rr := servePprof(pprofSymbol, httptest.NewRequest(http.MethodPost, "/debug/pprof/symbol", bytes.NewReader(body)))
