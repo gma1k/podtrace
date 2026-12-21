@@ -353,12 +353,12 @@ func TestPopulateDNSResolvedGoesThroughTheRing(t *testing.T) {
 		{Type: dns.TypeCNAME, Name: "svc.example", CNAME: "alias.example"},
 		{Type: dns.TypeA, Name: "svc.example", IP: "not-an-ip"},
 	}}}
-	tr.populateDNSResolved(rec)
+	tr.populateDNSResolved(rec, rec.Answers())
 	if name, ok := m.nameV4(t, 42, net.ParseIP("10.9.8.7").To4()); !ok || name != "svc.example" {
 		t.Errorf("A answer stored as %q (%v)", name, ok)
 	}
 	if m.v6.rowsOf(42) != 1 || len(m.slots.rows) != 2 {
 		t.Errorf("AAAA rows %d, slots %d; both answers must take a slot", m.v6.rowsOf(42), len(m.slots.rows))
 	}
-	(&Tracer{}).populateDNSResolved(rec)
+	(&Tracer{}).populateDNSResolved(rec, rec.Answers())
 }

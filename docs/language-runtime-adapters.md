@@ -179,8 +179,8 @@ Built-in redaction rules:
 |---|---|
 | Credential headers (`Cookie`, `Set-Cookie`, `Authorization`, `X-Api-Key`, …) | `<header>: ***` |
 | `password=<value>`, `token=<value>`, … (also percent-encoded `%3D`) | `password=***` |
-| `"password": <value>` in JSON, escaped JSON, and `password: <value>` in YAML or `'password': <value>` | value replaced by `***` |
-| `<password>value</password>` in XML, `--password <value>` command-line flags | value replaced by `***` |
+| `"password": <value>` in JSON, escaped JSON, and `password: <value>` in YAML or `'password': <value>`, block scalars (`password: \|`) included | value replaced by `***` |
+| `<password>value</password>` in XML, CDATA sections included, `--password <value>` command-line flags | value replaced by `***` |
 | Redis `AUTH`, `HELLO … AUTH` and `CONFIG SET requirepass` arguments | `AUTH ***` |
 | `?sig=`, `?key=`, `?code=` query parameters | `?sig=***` |
 | `Bearer <token>`, `Basic <credentials>` | `Bearer ***`, `Basic ***` |
@@ -188,18 +188,21 @@ Built-in redaction rules:
 | PEM private key blocks | `-----BEGIN PRIVATE KEY-----***-----END PRIVATE KEY-----` |
 | JWTs, AWS access key ids, GitHub, Slack and Stripe tokens, Google API keys | prefix kept, rest `***` |
 | Email addresses | `***@***` |
-| Luhn-valid card numbers | `****-****-****-****` |
+| Luhn-valid card numbers, also next to other digits (a CVV, an expiry, a quantity) | `****-****-****-****` |
 
 JSON, XML, YAML and flag rules match compound key names as well as the bare
 ones: `db_password`, `clientSecret`, `x-api-key` and `aws_secret_access_key`
 are masked, while names that describe a secret rather than hold it
-(`secretName`, `token_type`, `--token-file`) are kept. Plurals count too:
+(`secretName`, `token_type`, `--token-file`) are kept. The short names `pass`
+and `otp` count as the last word of a name (`pass`, `db_pass`, `userPass`),
+so `bypass` and `pass_through` are kept. Plurals count too:
 `passwords`, `tokens`, `secrets` and `apiKeys` are masked in every format, and
 a plural holding a bare number is kept as the count it is
 (`"prompt_tokens": 12`). JSON keys may contain spaces (`"db password"`). A
 JSON array or object under a secret key (`"password": {"value": …}`) is
-masked whole; under a key that groups credentials (`credentials`, `auth`,
-`session`) only its secret members are.
+masked whole, in escaped JSON too. Under a key that groups credentials
+(`credentials`, `auth`, `session`), an object keeps its non-secret members
+and only its secret ones are masked, and an array of values is masked whole.
 
 Each rule reads the text once, and the built-in rules skip text holding none
 of what they look for, so redaction costs a few microseconds for an ordinary

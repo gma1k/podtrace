@@ -96,6 +96,11 @@ code change. From then on, podtrace joins its events to the traces the SDK
 starts: every L7 event that carries a `traceparent` gets that trace id, and
 the response is joined to its request on the same connection.
 
+`traceparent` is a request header. Podtrace reads it from requests and from
+the responses a traced process sends. A response the process receives
+carries whatever its server chose, so its `traceparent` is not read, and a
+server cannot place the client's spans in a trace of its choice.
+
 ### Span synthesis for traffic with no trace context
 
 Traffic that carries no trace context produces no spans by default. Set

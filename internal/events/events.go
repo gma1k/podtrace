@@ -56,6 +56,31 @@ func TruncateString(s string, max int) string {
 	return cutRunes(s, max-3) + "..."
 }
 
+// BoundField returns a peer-supplied header value cut to max bytes with its
+// ASCII control characters replaced by spaces, so the value stays on the
+// one line of Target or Details it is written to.
+func BoundField(v string, max int) string {
+	v = TruncateString(v, max)
+	if !HasControl(v) {
+		return v
+	}
+	return strings.Map(func(r rune) rune {
+		if isControl(r) {
+			return ' '
+		}
+		return r
+	}, v)
+}
+
+// HasControl reports whether s holds an ASCII control character.
+func HasControl(s string) bool {
+	return strings.IndexFunc(s, isControl) >= 0
+}
+
+func isControl(r rune) bool {
+	return r < 0x20 || r == 0x7f
+}
+
 // cutRunes returns s truncated to at most n bytes, backing off to the nearest
 // rune boundary.
 func cutRunes(s string, n int) string {

@@ -502,7 +502,12 @@ func parseClientHello(hs []byte) (string, []string, bool) {
 	return sni, alpn, true
 }
 
-// parseALPNExtension reads the protocol names from an ALPN extension body.
+// maxALPNProtocols bounds the protocol names kept from one ClientHello.
+const maxALPNProtocols = 16
+
+// parseALPNExtension reads the protocol names from an ALPN extension body,
+// keeping those that are printable ASCII without a space or comma: the
+// event lists them comma-separated on one line.
 func parseALPNExtension(d []byte) []string {
 	if len(d) < 2 {
 		return nil
@@ -518,13 +523,45 @@ func parseALPNExtension(d []byte) []string {
 		if n == 0 || n > len(list) {
 			break
 		}
-		out = append(out, string(list[:n]))
+		if name := list[:n]; validALPN(name) && len(out) < maxALPNProtocols {
+			out = append(out, string(name))
+		}
 		list = list[n:]
 	}
 	return out
 }
 
-// parseSNIExtension reads the first host_name from a server_name extension body.
+func validALPN(name []byte) bool {
+	for _, c := range name {
+		if c <= ' ' || c >= 0x7f || c == ',' {
+			return false
+		}
+	}
+	return true
+}
+
+// maxHostNameLen is the longest DNS host name in text form.
+const maxHostNameLen = 253
+
+// validHostName reports whether an SNI host_name is a DNS host name: letters,
+// digits, hyphens, underscores and dots, at most maxHostNameLen bytes (RFC
+// 6066 §3 sends the name as ASCII, without a trailing dot).
+func validHostName(name []byte) bool {
+	if len(name) == 0 || len(name) > maxHostNameLen {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '.', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// parseSNIExtension reads the first host_name from a server_name extension
+// body; a name that is not a DNS host name counts as none.
 func parseSNIExtension(d []byte) (string, bool) {
 	if len(d) < 2 {
 		return "", false
@@ -543,6 +580,9 @@ func parseSNIExtension(d []byte) (string, bool) {
 			break
 		}
 		if nameType == 0x00 { // host_name
+			if !validHostName(d[p : p+nameLen]) {
+				return "", false
+			}
 			return string(d[p : p+nameLen]), true
 		}
 		p += nameLen

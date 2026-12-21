@@ -57,7 +57,7 @@ func TestUncorrelatedResponseWithTraceparent(t *testing.T) {
 	enc := newBlockEncoder()
 	tp := "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 	block := enc.encode(hf(":status", "200"), hf("traceparent", tp))
-	ev := singleEvent(t, d.Ingest(rec(3, DirIngress, 0, 1, block)))
+	ev := singleEvent(t, d.Ingest(rec(3, DirEgress, 0, 1, block)))
 	if ev.Type != events.EventHTTPResp {
 		t.Fatalf("type = %v, want response", ev.Type)
 	}

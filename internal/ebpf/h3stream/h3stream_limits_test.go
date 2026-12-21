@@ -192,7 +192,7 @@ func TestEmitCapturesTraceparent(t *testing.T) {
 
 	name := "traceparent"
 	value := "00-aabbccddeeff00112233445566778899-0011223344556677-01"
-	section := []byte{0x00, 0x00}
+	section := []byte{0x00, 0x00, 0xd1}
 	section = append(section, 0x27, byte(len(name)-7))
 	section = append(section, name...)
 	section = append(section, byte(len(value)))

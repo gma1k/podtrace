@@ -2406,11 +2406,12 @@ func (t *Tracer) handleDNSPayloadRecord(ctx context.Context, raw []byte, eventCh
 	if !ok {
 		return
 	}
-	ev := buildDNSEventFromRecord(rec)
+	answers := rec.Answers()
+	ev := buildDNSEventFromRecord(rec, answers)
 	if !t.admitParsed(ev, stackMap, ec) {
 		return
 	}
-	t.populateDNSResolved(rec)
+	t.populateDNSResolved(rec, answers)
 	t.dispatchAdmitted(ctx, ev, eventChan, stackMap, ec, time.Now())
 }
 
@@ -2428,12 +2429,14 @@ func dnsResolvedKeyV6(cgroupID uint64, ip6 net.IP) [24]byte {
 	return key
 }
 
-func (t *Tracer) populateDNSResolved(rec dns.Record) {
+// populateDNSResolved remembers, for the record's cgroup, the name each of
+// the query's answers (rec.Answers()) resolved.
+func (t *Tracer) populateDNSResolved(rec dns.Record, answers []dns.Answer) {
 	if t.dnsNames == nil {
 		return
 	}
 	name := rec.Name()
-	for _, a := range rec.Answers() {
+	for _, a := range answers {
 		switch a.Type {
 		case dns.TypeA:
 			if ip4 := net.ParseIP(a.IP).To4(); ip4 != nil {
@@ -2458,8 +2461,9 @@ func dnsResolvedValue(name string) [dnsResolvedNameLen]byte {
 
 // buildDNSEventFromRecord turns a decoded DNS payload record into the same
 // events.Event shape the compact BPF path emits, but with every resolved
-// address (A/AAAA) joined into Details instead of just the first.
-func buildDNSEventFromRecord(rec dns.Record) *events.Event {
+// address (A/AAAA) among the query's answers (rec.Answers()) joined into
+// Details instead of just the first.
+func buildDNSEventFromRecord(rec dns.Record, answers []dns.Answer) *events.Event {
 	e := &events.Event{
 		Timestamp:    rec.Timestamp,
 		PID:          rec.PID,
@@ -2476,10 +2480,10 @@ func buildDNSEventFromRecord(rec dns.Record) *events.Event {
 		KernelAggregated: rec.AggRecorded,
 	}
 
-	if ips := rec.ResolvedIPs(); len(ips) > 0 {
+	if ips := dns.ResolvedIPs(answers); len(ips) > 0 {
 		e.Details = strings.Join(ips, ", ")
 	} else {
-		for _, a := range rec.Answers() {
+		for _, a := range answers {
 			if a.CNAME != "" {
 				e.Details = sanitize.Terminal(a.CNAME)
 				break

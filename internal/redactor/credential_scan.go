@@ -16,8 +16,22 @@ var (
 	assignmentValue = regexp.MustCompile(`^(?:` + doubleQuotedValue + `|` + singleQuotedValue + `|[^\s&;,]+)`)
 	yamlValue       = regexp.MustCompile(`^(?:` + doubleQuotedValue + `|` + singleQuotedValue + `|[^\s,}]+)`)
 	flagValue       = regexp.MustCompile(`^(?:` + doubleQuotedValue + `|` + singleQuotedValue + `|[^\s"'\-][^\s"']*)`)
-	escapedValue    = regexp.MustCompile(`^(?:\\"(?:[^"\\]|\\\\\\\\|\\\\\\"|\\[^"\\])*(?:\\"|\\*$)|[^\s,}\]"\\{\[]+)`)
+	escapedValue    = regexp.MustCompile(`^(?:` + escapedStringPattern + `|[^\s,}\]"\\{\[]+)`)
+	escapedString   = regexp.MustCompile(`^` + escapedStringPattern)
 )
+
+// escapedStringPattern matches a \"-quoted string of escaped JSON, running
+// to the end of the text when its closing quote was cut off.
+const escapedStringPattern = `\\"(?:[^"\\]|\\\\\\\\|\\\\\\"|\\[^"\\])*(?:\\"|\\*$)`
+
+// escapedStringEnd returns the index just past the \"-quoted string that
+// opens at i, or just past its opening quote when it never closes.
+func escapedStringEnd(s string, i int) int {
+	if loc := escapedString.FindStringIndex(s[i:]); loc != nil {
+		return i + loc[1]
+	}
+	return i + 2
+}
 
 // redactCredentialAssignments masks the value of every name=value or
 // name%3Dvalue whose name ends in a credential name (password=, db_token=,
@@ -81,7 +95,17 @@ func credentialNameSuffix(text string) keyKind {
 	if strings.HasSuffix(folded, "s") && hasAnySuffix(folded[:len(folded)-1], credentialNameSpellings) {
 		return pluralCredential
 	}
-	return notCredential
+	return lastWordKind(keyWords(trailingName(text)))
+}
+
+// trailingName returns the name text ends in: its trailing run of letters,
+// digits, underscores, dots and hyphens.
+func trailingName(text string) string {
+	start := len(text)
+	for start > 0 && isKeyByte(text[start-1]) {
+		start--
+	}
+	return text[start:]
 }
 
 func hasAnySuffix(s string, suffixes []string) bool {
@@ -179,6 +203,7 @@ func redactYAMLCredentials(s string) string {
 		if keepsValue(s[keyStart:keyEnd], strings.Trim(s[valueStart:valueEnd], `"'`)) {
 			continue
 		}
+		valueEnd = yamlBlockScalarEnd(s, valueStart, valueEnd, keyStart, quoted)
 		b.WriteString(s[last:keyEnd])
 		if quoted {
 			b.WriteString("'")
@@ -191,6 +216,74 @@ func redactYAMLCredentials(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// yamlBlockScalarEnd returns the end of a value whose text, s[start:end],
+// may be a block scalar indicator (|, >-, |2+): then the value runs through
+// the rest of the indicator's line and the lines after it that are indented
+// deeper than its key, which starts at keyStart, with the blank lines among
+// them. Any other value keeps its end.
+func yamlBlockScalarEnd(s string, start, end, keyStart int, quoted bool) int {
+	if !yamlBlockIndicator(s[start:end]) {
+		return end
+	}
+	lineEnd := end
+	for lineEnd < len(s) && (s[lineEnd] == ' ' || s[lineEnd] == '\t' || s[lineEnd] == '\r') {
+		lineEnd++
+	}
+	if lineEnd < len(s) && s[lineEnd] == '#' {
+		k := strings.IndexByte(s[lineEnd:], '\n')
+		if k < 0 {
+			return len(s)
+		}
+		lineEnd += k
+	}
+	if lineEnd >= len(s) || s[lineEnd] != '\n' {
+		return end
+	}
+	keyColumn := keyStart - (strings.LastIndexByte(s[:keyStart], '\n') + 1)
+	if quoted {
+		keyColumn--
+	}
+	blockEnd := lineEnd
+	for next := lineEnd + 1; next < len(s); {
+		lineEnd = strings.IndexByte(s[next:], '\n')
+		if lineEnd < 0 {
+			lineEnd = len(s)
+		} else {
+			lineEnd += next
+		}
+		line := s[next:lineEnd]
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if strings.TrimSpace(line) != "" {
+			if indent <= keyColumn {
+				break
+			}
+			blockEnd = lineEnd
+		}
+		next = lineEnd + 1
+	}
+	return blockEnd
+}
+
+// yamlBlockIndicator reports whether v is a block scalar header: | or >,
+// then at most a chomping indicator and an indentation digit, in either order.
+func yamlBlockIndicator(v string) bool {
+	if v == "" || (v[0] != '|' && v[0] != '>') || len(v) > 3 {
+		return false
+	}
+	signs, digits := 0, 0
+	for i := 1; i < len(v); i++ {
+		switch c := v[i]; {
+		case c == '+' || c == '-':
+			signs++
+		case '1' <= c && c <= '9':
+			digits++
+		default:
+			return false
+		}
+	}
+	return signs <= 1 && digits <= 1
 }
 
 // yamlKeyBefore finds the name that ends before the colon at colon, looking
@@ -240,13 +333,29 @@ func redactEscapedJSONCredentials(s string) string {
 		if !ok {
 			continue
 		}
+		key := s[keyStart:keyEnd]
 		valueStart := skipJSONSpace(s, colon+1)
-		loc := escapedValue.FindStringIndex(s[valueStart:])
-		if loc == nil {
+		if valueStart >= len(s) {
 			continue
 		}
-		valueEnd := valueStart + loc[1]
-		if keepsValue(s[keyStart:keyEnd], strings.Trim(s[valueStart:valueEnd], `\"`)) {
+		var valueEnd int
+		if s[valueStart] == '[' || s[valueStart] == '{' {
+			if !credentialKey(key) {
+				continue
+			}
+			end, masked := structuredValueEnd(s, valueStart, key, true)
+			if !masked {
+				continue
+			}
+			valueEnd = end
+		} else {
+			loc := escapedValue.FindStringIndex(s[valueStart:])
+			if loc == nil {
+				continue
+			}
+			valueEnd = valueStart + loc[1]
+		}
+		if keepsValue(key, strings.Trim(s[valueStart:valueEnd], `\"`)) {
 			continue
 		}
 		b.WriteString(s[last : keyStart-2])
@@ -318,10 +427,7 @@ func redactXMLCredentials(s string) string {
 			close += k
 		}
 		valueStart := close + 1
-		valueEnd := len(s)
-		if k := strings.IndexByte(s[valueStart:], '<'); k >= 0 {
-			valueEnd = valueStart + k
-		}
+		valueEnd := xmlTextEnd(s, valueStart)
 		if valueEnd == valueStart || keepsValue(local, s[valueStart:valueEnd]) {
 			continue
 		}
@@ -334,6 +440,32 @@ func redactXMLCredentials(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+const (
+	cdataOpen  = "<![CDATA["
+	cdataClose = "]]>"
+)
+
+// xmlTextEnd returns the end of the element text that starts at i: the next
+// tag, read past CDATA sections, whose text is the element's too, or the end
+// of the text.
+func xmlTextEnd(s string, i int) int {
+	for {
+		k := strings.IndexByte(s[i:], '<')
+		if k < 0 {
+			return len(s)
+		}
+		i += k
+		if !strings.HasPrefix(s[i:], cdataOpen) {
+			return i
+		}
+		k = strings.Index(s[i+len(cdataOpen):], cdataClose)
+		if k < 0 {
+			return len(s)
+		}
+		i += len(cdataOpen) + k + len(cdataClose)
+	}
 }
 
 // redactFlagCredentials masks the value of every command-line flag whose

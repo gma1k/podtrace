@@ -15,7 +15,6 @@ type Rule struct {
 	Name      string
 	Pattern   *regexp.Regexp
 	Replace   string
-	Validate  func(match string) bool
 	Transform func(s string) string
 
 	prefilter func(folded string) bool
@@ -117,8 +116,8 @@ func (r *Redactor) RedactText(s string) string {
 	return r.applyRules(s)
 }
 
-// applyRules runs every rule over s. A rule without Validate uses a straight
-// regex replace (with $-group expansion).
+// applyRules runs every rule over s: its Transform, or else a regex replace
+// (with $-group expansion).
 func (r *Redactor) applyRules(s string) string {
 	folded, foldedValid := "", false
 	for _, rule := range r.rules {
@@ -141,16 +140,7 @@ func applyRule(rule Rule, s string) string {
 	if rule.Transform != nil {
 		return rule.Transform(s)
 	}
-	if rule.Validate == nil {
-		return rule.Pattern.ReplaceAllString(s, rule.Replace)
-	}
-	return rule.Pattern.ReplaceAllStringFunc(s, func(m string) string {
-		if !rule.Validate(m) {
-			return m
-		}
-		idx := rule.Pattern.FindStringSubmatchIndex(m)
-		return string(rule.Pattern.ExpandString(nil, rule.Replace, m, idx))
-	})
+	return rule.Pattern.ReplaceAllString(s, rule.Replace)
 }
 
 // foldCase lower-cases s the way the rules' case-insensitive matching
@@ -209,28 +199,23 @@ func holdsCardDigits(folded string) bool {
 // luhnValid reports whether the digits in s form a Luhn-valid sequence of a
 // plausible card length (13–19 digits).
 func luhnValid(s string) bool {
-	digits := make([]int, 0, len(s))
-	for _, c := range s {
-		if c >= '0' && c <= '9' {
-			digits = append(digits, int(c-'0'))
-		}
-	}
-	if len(digits) < 13 || len(digits) > 19 {
-		return false
-	}
-	sum := 0
+	sum, n := 0, 0
 	double := false
-	for i := len(digits) - 1; i >= 0; i-- {
-		d := digits[i]
+	for i := len(s) - 1; i >= 0; i-- {
+		if !isDigit(s[i]) {
+			continue
+		}
+		d := int(s[i] - '0')
 		if double {
 			if d *= 2; d > 9 {
 				d -= 9
 			}
 		}
 		sum += d
+		n++
 		double = !double
 	}
-	return sum%10 == 0
+	return n >= minCardDigits && n <= maxCardDigits && sum%10 == 0
 }
 
 // credentialKeyNames is the single source of truth for the key names whose
@@ -248,9 +233,7 @@ const sensitiveHeaderNames = `cookie|set-cookie|authorization|proxy-authorizatio
 	`x-auth-token|x-api-key|x-csrf-token|x-xsrf-token`
 
 // Captured payloads are prefixes BPF cut at a fixed size, so a secret's
-// closing quote may never have been captured. Each quoted-value alternative
-// therefore runs to its closing quote or, failing that, to the end of the
-// text: a cut-off secret is masked whole, never left behind.
+// closing quote may never have been captured.
 const (
 	doubleQuotedValue = `"(?:[^"\\]|\\.)*(?:"|\\?$)`
 	singleQuotedValue = `'[^']*(?:'|$)`
@@ -378,9 +361,7 @@ func defaultRules() []Rule {
 		},
 		{
 			Name:      "credit_card",
-			Pattern:   regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`),
-			Replace:   "****-****-****-****",
-			Validate:  luhnValid,
+			Transform: redactCardNumbers,
 			prefilter: holdsCardDigits,
 		},
 	}

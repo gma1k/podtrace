@@ -68,11 +68,11 @@ func TestDefaultRules_KeysDescribingASecretAreKept(t *testing.T) {
 }
 
 func TestDefaultRules_ContainerKeyKeepsItsNonSecretMembers(t *testing.T) {
-	got := Default().RedactText(`{"aws_credentials":{"user":"bob","secretKey":"hunter2"},"auth":["bob"]}`)
-	if strings.Contains(got, "hunter2") {
+	got := Default().RedactText(`{"aws_credentials":{"user":"bob","secretKey":"hunter2"},"auth":[{"user":"amy","password":"pw2"}]}`)
+	if strings.Contains(got, "hunter2") || strings.Contains(got, "pw2") {
 		t.Fatalf("still leaks: %q", got)
 	}
-	for _, keep := range []string{`"user":"bob"`, `"auth":["bob"]`, `"secretKey":"***"`} {
+	for _, keep := range []string{`"user":"bob"`, `"user":"amy"`, `"secretKey":"***"`, `"password":"***"`} {
 		if !strings.Contains(got, keep) {
 			t.Fatalf("got %q, want it to contain %q", got, keep)
 		}

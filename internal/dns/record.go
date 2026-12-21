@@ -94,36 +94,66 @@ func (r Record) Answers() []Answer {
 	if !r.answersQuery() {
 		return nil
 	}
-	owners := map[string]struct{}{strings.ToLower(r.Msg.QName): {}}
-	for grew := true; grew; {
-		grew = false
-		for _, a := range r.Msg.Answers {
-			if a.Type != TypeCNAME || a.CNAME == "" {
-				continue
-			}
-			if _, ok := owners[strings.ToLower(a.Name)]; !ok {
-				continue
-			}
-			target := strings.ToLower(a.CNAME)
-			if _, ok := owners[target]; !ok {
-				owners[target] = struct{}{}
-				grew = true
+	answers := r.Msg.Answers
+	owners := make([]string, len(answers))
+	aliases := make(map[string][]int)
+	for i, a := range answers {
+		owners[i] = foldName(a.Name)
+		if a.Type == TypeCNAME && a.CNAME != "" {
+			aliases[owners[i]] = append(aliases[owners[i]], i)
+		}
+	}
+	asked := foldName(r.Msg.QName)
+	reached := map[string]struct{}{asked: {}}
+	queue := []string{asked}
+	for len(queue) > 0 {
+		owner := queue[0]
+		queue = queue[1:]
+		for _, i := range aliases[owner] {
+			target := foldName(answers[i].CNAME)
+			if _, ok := reached[target]; !ok {
+				reached[target] = struct{}{}
+				queue = append(queue, target)
 			}
 		}
 	}
 	var out []Answer
-	for _, a := range r.Msg.Answers {
-		if _, ok := owners[strings.ToLower(a.Name)]; ok {
+	for i, a := range answers {
+		if _, ok := reached[owners[i]]; ok {
 			out = append(out, a)
 		}
 	}
 	return out
 }
 
+// foldName lower-cases the ASCII letters of a DNS name, the only letters
+// DNS compares without case (RFC 4343 §3).
+func foldName(name string) string {
+	i := 0
+	for i < len(name) && (name[i] < 'A' || name[i] > 'Z') {
+		i++
+	}
+	if i == len(name) {
+		return name
+	}
+	b := []byte(name)
+	for ; i < len(b); i++ {
+		if 'A' <= b[i] && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
 // ResolvedIPs returns the unique A/AAAA addresses among the query's
 // answers, in first-seen order. CNAME-only answers contribute no IPs.
 func (r Record) ResolvedIPs() []string {
-	answers := r.Answers()
+	return ResolvedIPs(r.Answers())
+}
+
+// ResolvedIPs returns the unique A/AAAA addresses among answers, in
+// first-seen order.
+func ResolvedIPs(answers []Answer) []string {
 	seen := make(map[string]struct{}, len(answers))
 	var ips []string
 	for _, a := range answers {

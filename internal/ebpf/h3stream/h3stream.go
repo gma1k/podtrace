@@ -22,7 +22,7 @@ type ConnKey struct {
 }
 
 // Section is what a decoded inbound field section contributes to its
-// transaction.
+// transaction. Traceparent is set only on a request section.
 type Section struct {
 	StreamID    uint64
 	Method      string
@@ -479,21 +479,29 @@ const (
 	sectionTraceparentMax = 64
 )
 
+// emit reports a decoded inbound section. Its traceparent is kept only when
+// the section is a request: an inbound response's traceparent was chosen by
+// the peer the traced process called, and must not pick the trace its client
+// spans join.
 func (a *Assembler) emit(key ConnKey, cs *connState, streamID uint64, fields []qpackdecode.HeaderField) {
 	sec := Section{StreamID: streamID}
+	var traceparent string
 	for _, f := range fields {
 		switch f.Name {
 		case ":method":
-			sec.Method = events.TruncateString(f.Value, sectionMethodMax)
+			sec.Method = events.BoundField(f.Value, sectionMethodMax)
 		case ":path":
-			sec.Path = events.TruncateString(f.Value, sectionPathMax)
+			sec.Path = events.BoundField(f.Value, sectionPathMax)
 		case ":status":
 			sec.Status = parseStatus(f.Value)
 		case "traceparent":
-			if len(f.Value) <= sectionTraceparentMax {
-				sec.Traceparent = f.Value
+			if len(f.Value) <= sectionTraceparentMax && !events.HasControl(f.Value) {
+				traceparent = f.Value
 			}
 		}
+	}
+	if sec.Method != "" {
+		sec.Traceparent = traceparent
 	}
 	if st := cs.streams[streamID]; st != nil && (sec.Method != "" || sec.Status >= 200) {
 		st.done = true

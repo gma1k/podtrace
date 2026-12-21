@@ -33,7 +33,7 @@ func TestAFullKernelDNSPayloadKeepsEveryAnswerInASmallDetailsField(t *testing.T)
 	answers := int(binary.BigEndian.Uint16(payload[6:8]))
 	rec := dns.Record{QueryName: "a", Msg: dns.Parse(payload)}
 
-	e := buildDNSEventFromRecord(rec)
+	e := buildDNSEventFromRecord(rec, rec.Answers())
 	if got := strings.Count(e.Details, ", ") + 1; got != answers {
 		t.Fatalf("Details has %d addresses, want all %d answers", got, answers)
 	}
@@ -45,7 +45,7 @@ func TestAFullKernelDNSPayloadKeepsEveryAnswerInASmallDetailsField(t *testing.T)
 func TestAnOversizedDNSPayloadStillYieldsABoundedDetailsField(t *testing.T) {
 	rec := dns.Record{QueryName: "a", Msg: dns.Parse(aaaaResponse(1<<12, 0))}
 
-	e := buildDNSEventFromRecord(rec)
+	e := buildDNSEventFromRecord(rec, rec.Answers())
 	if got := strings.Count(e.Details, ", ") + 1; got != 64 {
 		t.Fatalf("Details has %d addresses, want the parser's cap of 64", got)
 	}
