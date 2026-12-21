@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	pprofhttp "net/http/pprof"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -1037,11 +1036,11 @@ func StartServer() *Server {
 		wrap := func(h http.HandlerFunc) http.Handler {
 			return securityHeadersMiddleware(rateLimitMiddleware(h))
 		}
-		mux.Handle("/debug/pprof/", wrap(pprofhttp.Index))
-		mux.Handle("/debug/pprof/cmdline", wrap(pprofhttp.Cmdline))
-		mux.Handle("/debug/pprof/profile", wrap(pprofhttp.Profile))
-		mux.Handle("/debug/pprof/symbol", wrap(pprofhttp.Symbol))
-		mux.Handle("/debug/pprof/trace", wrap(pprofhttp.Trace))
+		mux.Handle("/debug/pprof/", wrap(pprofIndex))
+		mux.Handle("/debug/pprof/cmdline", wrap(pprofCmdline))
+		mux.Handle("/debug/pprof/profile", wrap(pprofCPUProfile))
+		mux.Handle("/debug/pprof/symbol", wrap(pprofSymbol))
+		mux.Handle("/debug/pprof/trace", wrap(pprofTrace))
 	}
 
 	addr := config.GetMetricsAddress()

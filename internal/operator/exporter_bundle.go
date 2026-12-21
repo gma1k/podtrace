@@ -140,7 +140,7 @@ func renderBundlePayload(policy *bundlePolicyInputs, ec *podtracev1alpha1.Export
 			return nil, nil, nil, fmt.Errorf("spec.splunk is required when type=splunk")
 		}
 		data["endpoint"] = qualifyServiceHost(ec.Spec.Splunk.Endpoint, ec.Namespace)
-		data["header_secret_name"] = "X-SF-TOKEN"
+		data["header_secret_name"] = bundle.SplunkHeaderName
 		ref := ec.Spec.Splunk.TokenSecretRef
 		return data, &ref, nil, nil
 
@@ -158,7 +158,7 @@ func renderBundlePayload(policy *bundlePolicyInputs, ec *podtracev1alpha1.Export
 		} else {
 			data["endpoint"] = "datadog-agent.datadog:4318"
 		}
-		data["header_secret_name"] = "DD-API-KEY"
+		data["header_secret_name"] = bundle.DataDogHeaderName
 		ref := ec.Spec.DataDog.APIKeySecretRef
 		return data, &ref, nil, nil
 
