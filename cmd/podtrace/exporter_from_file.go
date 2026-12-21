@@ -93,8 +93,8 @@ func readSecretHeaders(dir string) (map[string]string, error) {
 }
 
 var credentialHeaderNames = map[bundle.Type]string{
-	bundle.TypeSplunk:  "X-SF-TOKEN",
-	bundle.TypeDataDog: "DD-API-KEY",
+	bundle.TypeSplunk:  bundle.SplunkHeaderName,
+	bundle.TypeDataDog: bundle.DataDogHeaderName,
 }
 
 // otlpHeaders merges the payload's headers the way the agent does: plain

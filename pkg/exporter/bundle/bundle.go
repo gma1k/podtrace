@@ -44,6 +44,12 @@ const (
 	TypeDataDog Type = "datadog"
 )
 
+// Request headers the splunk and datadog types send their credential in.
+const (
+	SplunkHeaderName  = "X-SF-TOKEN"
+	DataDogHeaderName = "DD-API-KEY"
+)
+
 // OTLP transports an OTLP bundle may name. An empty protocol means HTTP.
 const (
 	ProtocolHTTP = "http"
