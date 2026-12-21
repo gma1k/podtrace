@@ -62,7 +62,7 @@ jobs:
       - name: Run gosec security scanner
         if: matrix.language == 'go'
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
           gosec -fmt sarif -out gosec-results.sarif -exclude-dir=test ./... || true
           python3 - <<'EOF'
           import json, sys
