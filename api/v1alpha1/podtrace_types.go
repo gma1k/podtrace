@@ -10,10 +10,12 @@ import (
 // has no bounded duration and remains active until the resource is deleted or
 // paused.
 // +kubebuilder:validation:XValidation:rule="[has(self.selector), has(self.podRefs), has(self.appSelector)].filter(x, x).size() == 1",message="exactly one of spec.selector, spec.podRefs, or spec.appSelector must be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.selector) || (has(self.selector.matchLabels) && size(self.selector.matchLabels) > 0) || (has(self.selector.matchExpressions) && size(self.selector.matchExpressions) > 0)",message="spec.selector must set matchLabels or matchExpressions; an empty selector would match every pod"
 type PodTraceSpec struct {
 	// +optional
 	Selector *metav1.LabelSelector `json:"selector,omitempty"`
 
+	// +kubebuilder:validation:MinItems=1
 	// +optional
 	PodRefs []PodRef `json:"podRefs,omitempty"`
 
@@ -26,6 +28,8 @@ type PodTraceSpec struct {
 	// ContainerName narrows tracing to one named container of each matched
 	// pod. Empty means every running container (including restartable-init
 	// sidecars and ephemeral containers) is traced.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	ContainerName string `json:"containerName,omitempty"`
 

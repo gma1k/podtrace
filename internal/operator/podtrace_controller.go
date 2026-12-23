@@ -76,23 +76,20 @@ func (r *PodTraceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if err := cleanupOrphanBundles(ctx, r.Client, &pt, ""); err != nil {
 			return ctrl.Result{}, err
 		}
-		if removeFinalizer(&pt) {
-			if err := r.Update(ctx, &pt); err != nil {
-				if res, handled := finalizerUpdateOutcome(err); handled {
-					return res, nil
-				}
-				return ctrl.Result{}, fmt.Errorf("clear finalizer: %w", err)
-			}
-		}
-		return ctrl.Result{}, nil
-	}
-	if ensureFinalizer(&pt) {
-		if err := r.Update(ctx, &pt); err != nil {
+		if _, err := patchFinalizer(ctx, r.Client, &pt, false); err != nil {
 			if res, handled := finalizerUpdateOutcome(err); handled {
 				return res, nil
 			}
-			return ctrl.Result{}, fmt.Errorf("set finalizer: %w", err)
+			return ctrl.Result{}, fmt.Errorf("clear finalizer: %w", err)
 		}
+		return ctrl.Result{}, nil
+	}
+	if added, err := patchFinalizer(ctx, r.Client, &pt, true); err != nil {
+		if res, handled := finalizerUpdateOutcome(err); handled {
+			return res, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("set finalizer: %w", err)
+	} else if added {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 

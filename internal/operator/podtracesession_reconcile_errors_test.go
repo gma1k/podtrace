@@ -88,7 +88,7 @@ func TestSessionReconcile_SetFinalizerError(t *testing.T) {
 	s := sessMoreSession(func(s *podtracev1alpha1.PodTraceSession) { s.Finalizers = nil })
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				if _, ok := obj.(*podtracev1alpha1.PodTraceSession); ok {
 					return errInternal()
 				}
@@ -107,7 +107,7 @@ func TestSessionReconcile_DeletionClearFinalizerError(t *testing.T) {
 	s := sessMoreSession(func(s *podtracev1alpha1.PodTraceSession) { s.DeletionTimestamp = &now })
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				if _, ok := obj.(*podtracev1alpha1.PodTraceSession); ok {
 					return errInternal()
 				}

@@ -288,41 +288,76 @@ func endpointSliceLookup(reader client.Reader) func(ip string, port uint16) (Pee
 			client.MatchingFields{endpointIPIndex: endpointKey(ip, port)}); err != nil {
 			return PeerIdentity{}, false
 		}
-		var best *discoveryv1.EndpointSlice
+		candidates := make([]peerCandidate, 0, len(slices.Items))
 		for i := range slices.Items {
 			slice := &slices.Items[i]
 			if slice.Labels[discoveryv1.LabelServiceName] == "" {
 				continue
 			}
-			if best == nil || preferSlice(slice, best) {
-				best = slice
-			}
+			candidates = append(candidates, peerCandidate{slice: slice})
 		}
-		if best == nil {
+		if len(candidates) == 0 {
 			return PeerIdentity{}, false
 		}
-		return PeerIdentity{Service: best.Labels[discoveryv1.LabelServiceName], Namespace: best.Namespace}, true
+		if len(candidates) > 1 {
+			for i := range candidates {
+				candidates[i].controllerDerived = controllerDerived(reader, candidates[i].slice)
+			}
+		}
+		best := candidates[0]
+		for _, candidate := range candidates[1:] {
+			if preferSlice(candidate, best) {
+				best = candidate
+			}
+		}
+		return PeerIdentity{Service: best.slice.Labels[discoveryv1.LabelServiceName], Namespace: best.slice.Namespace}, true
 	}
 }
 
 const endpointSliceControllerName = "endpointslice-controller.k8s.io"
 
+// peerCandidate is one EndpointSlice that lists the peer address.
+type peerCandidate struct {
+	slice *discoveryv1.EndpointSlice
+
+	controllerDerived bool
+}
+
+// controllerDerived reports whether the control plane, not a person, wrote
+// the slice's addresses.
+func controllerDerived(reader client.Reader, slice *discoveryv1.EndpointSlice) bool {
+	if slice.Labels[discoveryv1.LabelManagedBy] != endpointSliceControllerName {
+		return false
+	}
+	var service corev1.Service
+	key := client.ObjectKey{Namespace: slice.Namespace, Name: slice.Labels[discoveryv1.LabelServiceName]}
+	if err := reader.Get(context.Background(), key, &service); err != nil {
+		return false
+	}
+	return len(service.Spec.Selector) > 0
+}
+
 // preferSlice reports whether candidate names the far end better than
-// current.
-func preferSlice(candidate, current *discoveryv1.EndpointSlice) bool {
-	_, candidateHeadless := candidate.Labels[corev1.IsHeadlessService]
-	_, currentHeadless := current.Labels[corev1.IsHeadlessService]
+// current: a slice derived from a Service's selector first, then a
+// cluster-IP Service over a headless one, then a slice that only claims the
+// controller, then the smallest namespace and name.
+func preferSlice(candidate, current peerCandidate) bool {
+	if candidate.controllerDerived != current.controllerDerived {
+		return candidate.controllerDerived
+	}
+	_, candidateHeadless := candidate.slice.Labels[corev1.IsHeadlessService]
+	_, currentHeadless := current.slice.Labels[corev1.IsHeadlessService]
 	if candidateHeadless != currentHeadless {
 		return !candidateHeadless
 	}
-	candidateManaged := candidate.Labels[discoveryv1.LabelManagedBy] == endpointSliceControllerName
-	currentManaged := current.Labels[discoveryv1.LabelManagedBy] == endpointSliceControllerName
+	candidateManaged := candidate.slice.Labels[discoveryv1.LabelManagedBy] == endpointSliceControllerName
+	currentManaged := current.slice.Labels[discoveryv1.LabelManagedBy] == endpointSliceControllerName
 	if candidateManaged != currentManaged {
 		return candidateManaged
 	}
 	return lessNamespacedName(
-		candidate.Namespace, candidate.Labels[discoveryv1.LabelServiceName],
-		current.Namespace, current.Labels[discoveryv1.LabelServiceName])
+		candidate.slice.Namespace, candidate.slice.Labels[discoveryv1.LabelServiceName],
+		current.slice.Namespace, current.slice.Labels[discoveryv1.LabelServiceName])
 }
 
 // lessNamespacedName orders (namespace, name) pairs so a tie between

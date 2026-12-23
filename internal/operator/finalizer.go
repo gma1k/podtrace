@@ -39,6 +39,25 @@ func removeFinalizer(obj client.Object) bool {
 	return controllerutil.RemoveFinalizer(obj, FinalizerCleanup)
 }
 
+// patchFinalizer adds (or, with add false, removes) the cleanup finalizer by
+// patching metadata.finalizers alone.
+func patchFinalizer(ctx context.Context, c client.Client, obj client.Object, add bool) (bool, error) {
+	base, ok := obj.DeepCopyObject().(client.Object)
+	if !ok {
+		return false, fmt.Errorf("copy %T for the finalizer patch", obj)
+	}
+	var changed bool
+	if add {
+		changed = ensureFinalizer(obj)
+	} else {
+		changed = removeFinalizer(obj)
+	}
+	if !changed {
+		return false, nil
+	}
+	return true, c.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+}
+
 // finalizerUpdateOutcome classifies the error from a set/clear-finalizer
 // Update.
 func finalizerUpdateOutcome(err error) (ctrl.Result, bool) {

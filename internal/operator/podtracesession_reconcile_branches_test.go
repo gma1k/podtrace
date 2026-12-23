@@ -56,7 +56,7 @@ func TestSessionBranch_SetFinalizerConflictRequeues(t *testing.T) {
 		WithStatusSubresource(&podtracev1alpha1.PodTraceSession{}).
 		WithObjects(s).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				if _, ok := obj.(*podtracev1alpha1.PodTraceSession); ok {
 					return errConflict("podtracesessions", "s")
 				}

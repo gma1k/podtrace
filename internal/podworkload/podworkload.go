@@ -1,7 +1,9 @@
 package podworkload
 
 import (
+	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,7 +27,7 @@ func Of(pod *corev1.Pod) (kind, name string) {
 		return "ReplicaSet", owner.Name
 	}
 	if owner.Kind == "Job" {
-		if cronJob, ok := CronJobFromJob(owner.Name); ok {
+		if cronJob, ok := CronJobFromJob(owner.Name, pod.CreationTimestamp.Time); ok {
 			return "CronJob", cronJob
 		}
 		return "Job", owner.Name
@@ -35,26 +37,38 @@ func Of(pod *corev1.Pod) (kind, name string) {
 
 const cronJobNameMaxLength = 52
 
+// firstScheduledMinute is the earliest suffix the CronJob controller that
+// names Jobs by scheduled minute can have written: the controller arrived in
+// Kubernetes 1.20 (December 2020), and the seconds-based one before it was
+// removed in 1.23, below the supported floor.
+var firstScheduledMinute = time.Date(2020, time.December, 1, 0, 0, 0, 0, time.UTC).Unix() / 60
+
 // CronJobFromJob strips the scheduled-time suffix the CronJob controller
-// appends to the Jobs it creates (<cronjob>-<minutes since the epoch>, or
-// seconds on the legacy controller), so every run of one CronJob is the
-// same workload rather than a new one per run.
-func CronJobFromJob(jobName string) (string, bool) {
+// appends to the Jobs it creates (<cronjob>-<minutes since the epoch>), so
+// every run of one CronJob is the same workload rather than a new one per
+// run. A run is scheduled no later than its pod is created, so a suffix past
+// createdAt (or past now, when createdAt is unknown) is a build number or a
+// timestamp in other units, not a schedule, and so is one from before the
+// controller existed, such as a YYYYMMDD date.
+func CronJobFromJob(jobName string, createdAt time.Time) (string, bool) {
 	idx := strings.LastIndex(jobName, "-")
 	if idx < 1 || idx > cronJobNameMaxLength {
 		return "", false
 	}
-	if !isScheduledTimeSuffix(jobName[idx+1:]) {
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	if !isScheduledMinute(jobName[idx+1:], createdAt.Unix()/60) {
 		return "", false
 	}
 	return jobName[:idx], true
 }
 
-// isScheduledTimeSuffix matches a scheduled time in minutes (8 or 9 digits
-// until the year 3871) or legacy seconds (10 digits), without a leading
-// zero, which a formatted integer never has.
-func isScheduledTimeSuffix(s string) bool {
-	if len(s) < 8 || len(s) > 10 || s[0] == '0' {
+// isScheduledMinute matches a scheduled time in minutes, written without a
+// leading zero as a formatted integer always is, between the controller's
+// first run and latestMinute.
+func isScheduledMinute(s string, latestMinute int64) bool {
+	if len(s) < 8 || len(s) > 9 || s[0] == '0' {
 		return false
 	}
 	for _, c := range s {
@@ -62,7 +76,8 @@ func isScheduledTimeSuffix(s string) bool {
 			return false
 		}
 	}
-	return true
+	minute, err := strconv.ParseInt(s, 10, 64)
+	return err == nil && minute >= firstScheduledMinute && minute <= latestMinute
 }
 
 // ControllerOwnerRef returns the OwnerReference flagged as the

@@ -154,7 +154,7 @@ func sessionRBACLabels(s *podtracev1alpha1.PodTraceSession) map[string]string {
 // (when spec.selector is set) plus any cross-namespace podRefs.
 func sessionPodNamespaces(s *podtracev1alpha1.PodTraceSession, targets sessionTargets) []string {
 	set := map[string]struct{}{}
-	if s.Spec.Selector != nil {
+	if podtracev1alpha1.SelectorHasTerms(s.Spec.Selector) {
 		for _, ns := range targets.Namespaces {
 			if ns != "" && ns != s.Namespace {
 				set[ns] = struct{}{}

@@ -93,3 +93,25 @@ func TestWorkstationOnlyFlagsAreNotPassedToTheSpawnPod(t *testing.T) {
 		t.Errorf("a trace flag was dropped: %s", args)
 	}
 }
+
+func TestProxyCredentialsReachTheSpawnPodOnlyThroughItsSecret(t *testing.T) {
+	cmd := spawnFlagsCommand(t, nil)
+	t.Setenv("PODTRACE_EGRESS_HTTP_PROXY", " http://user:s3cr3t@proxy.corp:3128 ")
+	t.Setenv("PODTRACE_EGRESS_HTTPS_PROXY", "http://user:s3cr3t@proxy.corp:3129")
+	secretEnv := credentialFlags(cmd)
+	if secretEnv["PODTRACE_EGRESS_HTTP_PROXY"] != "http://user:s3cr3t@proxy.corp:3128" ||
+		secretEnv["PODTRACE_EGRESS_HTTPS_PROXY"] != "http://user:s3cr3t@proxy.corp:3129" {
+		t.Fatalf("secret env = %v", secretEnv)
+	}
+	if unforwarded := unforwardedEnv([]string{"PODTRACE_EGRESS_HTTP_PROXY=x", "PODTRACE_EGRESS_HTTPS_PROXY=x"}); len(unforwarded) != 0 {
+		t.Fatalf("proxy settings reported as not forwarded: %v", unforwarded)
+	}
+}
+
+func TestNoSettingIsBothCopiedIntoThePodSpecAndSentThroughTheSecret(t *testing.T) {
+	for _, name := range secretForwardedEnv {
+		if nodespawn.ForwardsEnv(name) {
+			t.Errorf("%s is both copied into the pod spec and sent through the Secret", name)
+		}
+	}
+}

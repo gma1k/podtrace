@@ -63,7 +63,7 @@ func TestFetchServiceByEndpoint_ListError(t *testing.T) {
 		return true, nil, fmt.Errorf("synthetic endpoints list failure")
 	})
 	sr := NewServiceResolver(clientset)
-	if svc := sr.fetchServiceByEndpoint(context.Background(), "10.1.1.1", 80); svc != nil {
+	if svc, _ := sr.fetchServiceByEndpoint(context.Background(), "10.1.1.1", 80); svc != nil {
 		t.Errorf("expected nil on endpoints list error, got %+v", svc)
 	}
 }

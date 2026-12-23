@@ -33,9 +33,11 @@ type PodTraceSessionSpecApplyConfiguration struct {
 	Selector          *v1.LabelSelectorApplyConfiguration `json:"selector,omitempty"`
 	PodRefs           []PodRefApplyConfiguration          `json:"podRefs,omitempty"`
 	NamespaceSelector *v1.LabelSelectorApplyConfiguration `json:"namespaceSelector,omitempty"`
-	ContainerName     *string                             `json:"containerName,omitempty"`
-	Duration          *metav1.Duration                    `json:"duration,omitempty"`
-	Filters           []apiv1alpha1.EventFilter           `json:"filters,omitempty"`
+	// ContainerName narrows tracing to one named container of each matched
+	// pod. Empty means every running container is traced.
+	ContainerName *string                   `json:"containerName,omitempty"`
+	Duration      *metav1.Duration          `json:"duration,omitempty"`
+	Filters       []apiv1alpha1.EventFilter `json:"filters,omitempty"`
 	// ExporterRef names the ExporterConfig this session ships spans to.
 	ExporterRef *corev1.LocalObjectReference `json:"exporterRef,omitempty"`
 	// TracerConfigRef pins every Job this session spawns to one

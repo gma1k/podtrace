@@ -46,10 +46,10 @@ spec:
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `selector` | LabelSelector | one of selector/podRefs | Pods labeled to diagnose. |
-| `podRefs` | `[{namespace, name}]` | one of selector/podRefs | Explicit pod list. An entry whose name is not a DNS-1123 subdomain, or whose namespace is not a DNS-1123 label, is rejected by the admission webhook; with the webhook off it is skipped and listed on the `Reconciled` condition (reason `InvalidPodRefs` when nothing else matched). |
+| `selector` | LabelSelector | one of selector/podRefs | Pods labeled to diagnose. Needs at least one `matchLabels` or `matchExpressions` entry; an empty selector is rejected. |
+| `podRefs` | `[{namespace, name}]` | one of selector/podRefs | Explicit pod list of at least one entry. An entry whose name is not a DNS-1123 subdomain, or whose namespace is not a DNS-1123 label, is rejected by the admission webhook; with the webhook off it is skipped and listed on the `Reconciled` condition (reason `InvalidPodRefs` when nothing else matched). |
 | `namespaceSelector` | LabelSelector | optional | Widens `selector` across namespaces. |
-| `containerName` | string | optional | Restrict to one container per pod. |
+| `containerName` | string | optional | Restrict to one container per pod. A container name: lowercase letters, digits and `-`, at most 63 characters. |
 | `duration` | Go duration string | required | Wall-clock run time, e.g. `"30s"`, `"5m"`, `"1h30m"`. The API server refuses a value Go cannot parse (`5`, `1d`, `forever`) or a negative one; the operator refuses `0s`, and the value is bounded by `TracerConfig.spec.session.maxDuration`. Every duration field in the podtrace CRDs follows the same format. |
 | `filters` | `[dns,net,fs,cpu,proc,crypto,usdt]` | optional | Event categories to record. Same mapping as PodTrace, see [Filter categories](crd-podtrace.md#filter-categories). |
 | `exporterRef.name` | string | required | Names an `ExporterConfig` in the same namespace. |
@@ -292,10 +292,12 @@ system namespace cannot resolve; see
 
 **Phase = `Failed` immediately:** check the `Degraded` condition first. The
 operator fails a session up front, without creating a Job, when it can never
-run: `InvalidDuration` (`spec.duration` is zero or negative) or
-`DurationTooLong` (the duration, after the node's
-`TracerConfig.spec.session.maxDuration` cap, exceeds the 24h a session Job can
-run). Otherwise read the Job's termination message:
+run: `InvalidDuration` (`spec.duration` is zero or negative), `NoTargets`
+(a session stored before the schema required a target, with an empty
+`spec.selector` or `spec.podRefs: []`, which would trace nothing or, for the
+empty selector, every pod in the namespace) or `DurationTooLong` (the
+duration, after the node's `TracerConfig.spec.session.maxDuration` cap,
+exceeds the 24h a session Job can run). Otherwise read the Job's termination message:
 ```bash
 kubectl -n podtrace-system get pods -l podtrace.io/session=<name> \
   -o jsonpath='{.items[*].status.containerStatuses[0].state.terminated.message}{"\n"}'

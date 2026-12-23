@@ -367,8 +367,7 @@ func (ic *InformerCache) GetServiceByEndpoint(ip string, port int) *ServiceInfo 
 	if ic == nil || ip == "" {
 		return nil
 	}
-	var best *ServiceInfo
-	bestHeadless := false
+	var candidates []serviceCandidate
 	for _, inf := range ic.endpointSliceInformers() {
 		var objs []interface{}
 		var err error
@@ -386,13 +385,23 @@ func (ic *InformerCache) GetServiceByEndpoint(ip string, port int) *ServiceInfo 
 			if info == nil {
 				continue
 			}
-			headless := isHeadlessService(es.Labels)
-			if best == nil || preferService(*info, headless, *best, bestHeadless) {
-				best, bestHeadless = info, headless
-			}
+			candidates = append(candidates, serviceCandidate{
+				info:     *info,
+				headless: isHeadlessService(es.Labels),
+				managed:  es.Labels[discoveryv1.LabelManagedBy] == endpointSliceControllerName,
+			})
 		}
 	}
-	return best
+	return pickService(candidates, func() string { return ic.podNamespaceForIP(ip) })
+}
+
+// podNamespaceForIP returns the namespace of the pod that holds ip, or ""
+// when no single pod in the cache does.
+func (ic *InformerCache) podNamespaceForIP(ip string) string {
+	if pod := ic.GetPodByIP(ip); pod != nil {
+		return pod.Namespace
+	}
+	return ""
 }
 
 // isHeadlessService reports the label the EndpointSlice and Endpoints
@@ -400,19 +409,6 @@ func (ic *InformerCache) GetServiceByEndpoint(ip string, port int) *ServiceInfo 
 func isHeadlessService(labels map[string]string) bool {
 	_, ok := labels[corev1.IsHeadlessService]
 	return ok
-}
-
-// preferService picks one Service when several back the same address. The
-// index iterates a map, so taking the first hit would flip target_service
-// between lookups.
-func preferService(candidate ServiceInfo, candidateHeadless bool, current ServiceInfo, currentHeadless bool) bool {
-	if candidateHeadless != currentHeadless {
-		return !candidateHeadless
-	}
-	if candidate.Namespace != current.Namespace {
-		return candidate.Namespace < current.Namespace
-	}
-	return candidate.Name < current.Name
 }
 
 func serviceForEndpointSlice(es *discoveryv1.EndpointSlice, port int) *ServiceInfo {

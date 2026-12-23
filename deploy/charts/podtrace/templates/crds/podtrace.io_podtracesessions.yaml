@@ -71,6 +71,11 @@ spec:
               reconciles this into one privileged Job per node hosting matched pods.
             properties:
               containerName:
+                description: |-
+                  ContainerName narrows tracing to one named container of each matched
+                  pod. Empty means every running container is traced.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               duration:
                 type: string
@@ -167,6 +172,7 @@ spec:
                   required:
                   - name
                   type: object
+                minItems: 1
                 type: array
               reportRef:
                 description: |-
@@ -352,6 +358,11 @@ spec:
             - message: exactly one of spec.selector or spec.podRefs must be set
               rule: '[has(self.selector), has(self.podRefs)].filter(x, x).size() ==
                 1'
+            - message: spec.selector must set matchLabels or matchExpressions; an
+                empty selector would match every pod
+              rule: '!has(self.selector) || (has(self.selector.matchLabels) && size(self.selector.matchLabels)
+                > 0) || (has(self.selector.matchExpressions) && size(self.selector.matchExpressions)
+                > 0)'
             - message: at least one of spec.exporterRef or spec.reportRef must be
                 set, otherwise the session has nowhere to put its output
               rule: has(self.reportRef) || (has(self.exporterRef) && has(self.exporterRef.name))

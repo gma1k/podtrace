@@ -50,12 +50,12 @@ func TestSessionReconcile_FinalizerClearNotFoundIsClean(t *testing.T) {
 		WithScheme(scheme).
 		WithObjects(session).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if _, ok := obj.(*podtracev1alpha1.PodTraceSession); ok {
 					return apierrors.NewNotFound(
 						schema.GroupResource{Group: "podtrace.io", Resource: "podtracesessions"}, obj.GetName())
 				}
-				return cl.Update(ctx, obj, opts...)
+				return cl.Patch(ctx, obj, patch, opts...)
 			},
 		}).
 		Build()

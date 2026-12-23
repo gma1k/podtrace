@@ -117,23 +117,20 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			}
 		}
 		forgetReportObservations(session.Namespace, session.Name)
-		if removeFinalizer(&session) {
-			if err := r.Update(ctx, &session); err != nil {
-				if res, handled := finalizerUpdateOutcome(err); handled {
-					return res, nil
-				}
-				return ctrl.Result{}, fmt.Errorf("clear finalizer: %w", err)
-			}
-		}
-		return ctrl.Result{}, nil
-	}
-	if ensureFinalizer(&session) {
-		if err := r.Update(ctx, &session); err != nil {
+		if _, err := patchFinalizer(ctx, r.Client, &session, false); err != nil {
 			if res, handled := finalizerUpdateOutcome(err); handled {
 				return res, nil
 			}
-			return ctrl.Result{}, fmt.Errorf("set finalizer: %w", err)
+			return ctrl.Result{}, fmt.Errorf("clear finalizer: %w", err)
 		}
+		return ctrl.Result{}, nil
+	}
+	if added, err := patchFinalizer(ctx, r.Client, &session, true); err != nil {
+		if res, handled := finalizerUpdateOutcome(err); handled {
+			return res, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("set finalizer: %w", err)
+	} else if added {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
@@ -148,6 +145,10 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if session.Spec.Duration.Duration <= 0 {
 		return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "InvalidDuration",
 			fmt.Sprintf("spec.duration must be greater than zero, got %s", session.Spec.Duration.Duration))
+	}
+
+	if !podtracev1alpha1.SelectorHasTerms(session.Spec.Selector) && len(session.Spec.PodRefs) == 0 {
+		return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "NoTargets", noTargetsMessage)
 	}
 
 	if session.Spec.ReportRef != nil && session.Spec.ReportRef.ObjectStore != nil {
@@ -512,7 +513,8 @@ func (r *PodTraceSessionReconciler) resolveSessionTargets(ctx context.Context, s
 	if err != nil {
 		return sessionTargets{}, err
 	}
-	if s.Spec.Selector == nil {
+	selects := podtracev1alpha1.SelectorHasTerms(s.Spec.Selector)
+	if !selects {
 		targetNamespaces, deniedNamespaces = nil, nil
 	}
 
@@ -522,7 +524,7 @@ func (r *PodTraceSessionReconciler) resolveSessionTargets(ctx context.Context, s
 	}
 	deniedNamespaces = mergeSortedNamespaceSets(deniedNamespaces, deniedRefNamespaces)
 
-	if s.Spec.Selector != nil {
+	if selects {
 		sel, err := metav1.LabelSelectorAsSelector(s.Spec.Selector)
 		if err != nil {
 			return sessionTargets{}, fmt.Errorf("invalid selector: %w", err)
@@ -1325,3 +1327,7 @@ func systemNamespaceForSession(tc *podtracev1alpha1.TracerConfig, fallback strin
 	}
 	return fallback
 }
+
+// noTargetsMessage explains a session stored, before the schema refused it,
+// with nothing to trace.
+const noTargetsMessage = "nothing to trace: spec.selector needs matchLabels or matchExpressions (an empty selector would match every pod), or spec.podRefs must name a pod"

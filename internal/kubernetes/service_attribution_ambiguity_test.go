@@ -88,23 +88,46 @@ func TestGetServiceByEndpoint_HeadlessOnlyAndUnlabelledSlices(t *testing.T) {
 }
 
 func TestPreferService_Ordering(t *testing.T) {
-	a := ServiceInfo{Namespace: "a", Name: "x"}
-	b := ServiceInfo{Namespace: "b", Name: "a"}
+	plain := func(namespace, name string) serviceCandidate {
+		return serviceCandidate{info: ServiceInfo{Namespace: namespace, Name: name}}
+	}
+	headless := func(namespace, name string) serviceCandidate {
+		c := plain(namespace, name)
+		c.headless = true
+		return c
+	}
+	managed := func(namespace, name string) serviceCandidate {
+		c := plain(namespace, name)
+		c.managed = true
+		return c
+	}
+	managedHeadless := func(namespace, name string) serviceCandidate {
+		c := headless(namespace, name)
+		c.managed = true
+		return c
+	}
 	cases := []struct {
-		name                  string
-		candidate, current    ServiceInfo
-		candHeadless, curHead bool
-		want                  bool
+		name               string
+		candidate, current serviceCandidate
+		owner              string
+		want               bool
 	}{
-		{"cluster ip beats headless", b, a, false, true, true},
-		{"headless loses to cluster ip", a, b, true, false, false},
-		{"lower namespace wins", a, b, false, false, true},
-		{"higher namespace loses", b, a, false, false, false},
-		{"lower name wins in a namespace", ServiceInfo{Namespace: "a", Name: "a"}, a, false, false, true},
-		{"equal does not replace", a, a, false, false, false},
+		{"cluster ip beats headless", plain("b", "a"), headless("a", "x"), "", true},
+		{"headless loses to cluster ip", headless("a", "x"), plain("b", "a"), "", false},
+		{"controller managed beats hand written", managed("b", "a"), plain("a", "x"), "", true},
+		{"hand written loses to controller managed", plain("a", "x"), managed("b", "a"), "", false},
+		{"cluster ip outranks controller managed", plain("b", "a"), managedHeadless("a", "x"), "", true},
+		{"lower namespace wins", plain("a", "x"), plain("b", "a"), "", true},
+		{"higher namespace loses", plain("b", "a"), plain("a", "x"), "", false},
+		{"lower name wins in a namespace", plain("a", "a"), plain("a", "x"), "", true},
+		{"equal does not replace", plain("a", "x"), plain("a", "x"), "", false},
+		{"owner namespace beats a lower namespace", plain("shop", "api"), plain("aaa", "decoy"), "shop", true},
+		{"lower namespace loses to the owner namespace", plain("aaa", "decoy"), plain("shop", "api"), "shop", false},
+		{"owner namespace beats a managed cluster ip", headless("shop", "api"), managed("aaa", "decoy"), "shop", true},
+		{"owner unknown to both falls through", plain("a", "x"), plain("b", "a"), "zzz", true},
 	}
 	for _, c := range cases {
-		if got := preferService(c.candidate, c.candHeadless, c.current, c.curHead); got != c.want {
+		if got := preferService(c.candidate, c.current, c.owner); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}

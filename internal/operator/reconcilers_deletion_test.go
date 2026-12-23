@@ -111,7 +111,7 @@ func TestMore_PodTrace_DeletionFinalizerConflictRequeues(t *testing.T) {
 		WithStatusSubresource(&podtracev1alpha1.PodTrace{}).
 		WithObjects(pt).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, _ client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				return errConflict("podtraces", pt.Name)
 			},
 		}).
@@ -137,7 +137,7 @@ func TestMore_PodTrace_DeletionFinalizerError(t *testing.T) {
 		WithStatusSubresource(&podtracev1alpha1.PodTrace{}).
 		WithObjects(pt).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, _ client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				return errInternal()
 			},
 		}).
@@ -260,7 +260,7 @@ func TestMore_Session_DeletionFinalizerConflictRequeues(t *testing.T) {
 		WithStatusSubresource(&podtracev1alpha1.PodTraceSession{}).
 		WithObjects(sess).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, _ client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				return errConflict("podtracesessions", sess.Name)
 			},
 		}).

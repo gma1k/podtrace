@@ -6,6 +6,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -23,6 +26,18 @@ func (r orderedReader) List(_ context.Context, list client.ObjectList, _ ...clie
 		typed.Items = append([]corev1.Service(nil), r.services...)
 	}
 	return nil
+}
+
+func (r orderedReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if service, ok := obj.(*corev1.Service); ok {
+		for _, candidate := range r.services {
+			if candidate.Namespace == key.Namespace && candidate.Name == key.Name {
+				*service = candidate
+				return nil
+			}
+		}
+	}
+	return apierrors.NewNotFound(schema.GroupResource{Resource: "services"}, key.Name)
 }
 
 func permutations[T any](items []T) [][]T {
@@ -52,10 +67,10 @@ func rankedSlice(namespace, service string, headless bool, managedBy string) dis
 	return *slice
 }
 
-func assertEverySliceOrderPicks(t *testing.T, slices []discoveryv1.EndpointSlice, wantNamespace, wantService string) {
+func assertEverySliceOrderPicks(t *testing.T, slices []discoveryv1.EndpointSlice, wantNamespace, wantService string, services ...corev1.Service) {
 	t.Helper()
 	for _, order := range permutations(slices) {
-		identity, ok := endpointSliceLookup(orderedReader{slices: order})("10.244.1.7", 8080)
+		identity, ok := endpointSliceLookup(orderedReader{slices: order, services: services})("10.244.1.7", 8080)
 		if !ok {
 			t.Fatalf("order %v did not resolve", sliceNames(order))
 		}
@@ -170,4 +185,53 @@ func TestSharedAddressSpaceIsClusterLocal(t *testing.T) {
 	if !isClusterLocalIP("fd00::1") {
 		t.Error("an IPv6 unique local address stopped being cluster-local")
 	}
+}
+
+func selectorService(namespace, name string, selector map[string]string) corev1.Service {
+	return corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec:       corev1.ServiceSpec{Selector: selector},
+	}
+}
+
+func TestEndpointSliceLookupIgnoresAForgedControllerLabelFromAnotherNamespace(t *testing.T) {
+	assertEverySliceOrderPicks(t, []discoveryv1.EndpointSlice{
+		rankedSlice("aaa", "decoy", false, endpointSliceControllerName),
+		rankedSlice("shop", "api", false, endpointSliceControllerName),
+	}, "shop", "api",
+		selectorService("aaa", "decoy", nil),
+		selectorService("shop", "api", map[string]string{"app": "api"}))
+}
+
+func TestEndpointSliceLookupPrefersASelectorDerivedHeadlessServiceOverAHandWrittenOne(t *testing.T) {
+	assertEverySliceOrderPicks(t, []discoveryv1.EndpointSlice{
+		rankedSlice("aaa", "decoy", false, ""),
+		rankedSlice("shop", "api-headless", true, endpointSliceControllerName),
+	}, "shop", "api-headless",
+		selectorService("shop", "api-headless", map[string]string{"app": "api"}))
+}
+
+func TestEndpointSliceLookupTreatsAMissingServiceAsUnproven(t *testing.T) {
+	assertEverySliceOrderPicks(t, []discoveryv1.EndpointSlice{
+		rankedSlice("aaa", "gone", false, endpointSliceControllerName),
+		rankedSlice("shop", "api", false, endpointSliceControllerName),
+	}, "shop", "api",
+		selectorService("shop", "api", map[string]string{"app": "api"}))
+}
+
+func TestEndpointSliceLookupSkipsServiceReadsForASingleSlice(t *testing.T) {
+	identity, ok := endpointSliceLookup(panickingGetReader{orderedReader{slices: []discoveryv1.EndpointSlice{
+		rankedSlice("shop", "api", false, endpointSliceControllerName),
+	}}})("10.244.1.7", 8080)
+	if !ok || identity.Namespace != "shop" || identity.Service != "api" {
+		t.Fatalf("got %+v, %v", identity, ok)
+	}
+}
+
+type panickingGetReader struct {
+	orderedReader
+}
+
+func (panickingGetReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	panic("a single candidate needs no Service read")
 }
