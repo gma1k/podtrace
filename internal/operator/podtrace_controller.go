@@ -198,7 +198,7 @@ func (r *PodTraceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			fmt.Sprintf("node %s: %s", node, msg))
 	} else if len(deniedNamespaces) > 0 && len(targetNamespaces) == 0 {
 		r.setCondition(&pt, ConditionDegraded, metav1.ConditionTrue, "CrossNamespaceNotGranted",
-			crossNamespaceDeniedMessage(pt.Namespace, deniedNamespaces))
+			crossNamespaceDeniedMessage(pt.Namespace, deniedNamespaces, podtracev1alpha1.NamespacesNamedBy(pt.Spec.NamespaceSelector)))
 	} else {
 		r.setCondition(&pt, ConditionDegraded, metav1.ConditionFalse, "Reconciled", "")
 	}
@@ -209,7 +209,7 @@ func (r *PodTraceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		fmt.Sprintf("%d node(s) reporting", len(pt.Status.NodeStatus)))
 	reconciledMessage := "exporter bundle up to date"
 	if len(deniedNamespaces) > 0 {
-		reconciledMessage += "; " + crossNamespaceDeniedMessage(pt.Namespace, deniedNamespaces)
+		reconciledMessage += "; " + crossNamespaceDeniedMessage(pt.Namespace, deniedNamespaces, podtracev1alpha1.NamespacesNamedBy(pt.Spec.NamespaceSelector))
 	}
 	r.setCondition(&pt, ConditionReconciled, metav1.ConditionTrue, "Reconciled", reconciledMessage)
 	pt.Status.ObservedGeneration = pt.Generation

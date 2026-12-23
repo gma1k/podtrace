@@ -167,19 +167,13 @@ func validateCrossNamespaceGrants(
 	}
 	sort.Strings(ungranted)
 	return admission.Warnings{fmt.Sprintf(
-		"spec.namespaceSelector matches namespace(s) %v that do not grant tracing to %q; the operator excludes them until they carry the annotation %s",
-		ungranted, sourceNamespace, podtracev1alpha1.AllowTracingFromAnnotation)}, nil
+		"spec.namespaceSelector matches %s that do not grant tracing to %q; the operator excludes them until they carry the annotation %s",
+		podtracev1alpha1.DescribeDeniedNamespaces(ungranted, podtracev1alpha1.NamespacesNamedBy(namespaceSelector)),
+		sourceNamespace, podtracev1alpha1.AllowTracingFromAnnotation)}, nil
 }
 
 // resolveTracerConfigRef verifies that an explicit spec.tracerConfigRef
 // names a TracerConfig that exists.
-//
-// Unset is valid and common: the operator then resolves each per-node Job
-// against the fleet targeting its node, falling back to "default". Only a
-// pin that cannot be honoured is rejected — left to the reconciler it would
-// fail the session terminally at run time, long after apply.
-//
-// TracerConfig is cluster-scoped, so the lookup carries no namespace.
 func resolveTracerConfigRef(ctx context.Context, c client.Client, ref *corev1.LocalObjectReference, sourceNamespace, operatorNamespace string) error {
 	if ref == nil || ref.Name == "" {
 		return nil

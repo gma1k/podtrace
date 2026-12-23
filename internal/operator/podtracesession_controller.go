@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -74,6 +75,12 @@ func (r *PodTraceSessionReconciler) reader() client.Reader {
 		return r.APIReader
 	}
 	return r.Client
+}
+
+// writer is the client the session's Jobs and RBAC are created and updated
+// through.
+func (r *PodTraceSessionReconciler) writer() client.Client {
+	return withLiveReads(r.Client, r.APIReader)
 }
 
 func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -167,7 +174,7 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		switch {
 		case len(targets.DeniedNamespaces) > 0:
 			reason = "CrossNamespaceNotGranted"
-			message = crossNamespaceDeniedMessage(session.Namespace, targets.DeniedNamespaces)
+			message = crossNamespaceDeniedMessage(session.Namespace, targets.DeniedNamespaces, sessionNamedNamespaces(&session))
 		case len(targets.InvalidPodRefs) > 0:
 			reason = "InvalidPodRefs"
 			message = invalidPodRefsMessage(targets.InvalidPodRefs)
@@ -253,6 +260,9 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		_ = r.Status().Update(ctx, &session)
 		return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
 	}
+	if res, held, err := r.holdForCapacity(ctx, &session, tc, targets.Nodes); held || err != nil {
+		return res, err
+	}
 	for _, ns := range resolved.namespaces {
 		if err := ensureSessionExporterBundleIfReferenced(ctx, r.Client, r.reader(), &session, &ec, ns, refreshBundle); err != nil {
 			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "BundleSync", err.Error())
@@ -266,7 +276,7 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
 		}
 
-		if err := ensureSessionServiceAccount(ctx, r.Client, &session, ns); err != nil {
+		if err := ensureSessionServiceAccount(ctx, r.writer(), &session, ns); err != nil {
 			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "SessionSA", err.Error())
 			_ = r.Status().Update(ctx, &session)
 			return ctrl.Result{}, err
@@ -285,7 +295,7 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			ns := resolved.namespaceForNode(node, r.SystemNamespace)
 			nodesByNamespace[ns] = append(nodesByNamespace[ns], node)
 		}
-		if err := ensureSessionReportStaging(ctx, r.Client, &session, nodesByNamespace); err != nil {
+		if err := ensureSessionReportStaging(ctx, r.writer(), &session, nodesByNamespace); err != nil {
 			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "SessionRBAC", err.Error())
 			_ = r.Status().Update(ctx, &session)
 			return ctrl.Result{}, err
@@ -300,57 +310,15 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		_ = r.Status().Update(ctx, &session)
 		return ctrl.Result{}, err
 	}
-	if err := ensureSessionReportRBAC(ctx, r.Client, &session, r.Scheme, resolved.namespaces); err != nil {
+	if err := ensureSessionReportRBAC(ctx, r.writer(), &session, r.Scheme, resolved.namespaces); err != nil {
 		r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "SessionRBAC", err.Error())
 		_ = r.Status().Update(ctx, &session)
 		return ctrl.Result{}, err
 	}
-	if err := ensureSessionPodReadRBAC(ctx, r.Client, &session, r.Scheme, sessionPodNamespaces(&session, targets), resolved.namespaces); err != nil {
+	if err := ensureSessionPodReadRBAC(ctx, r.writer(), &session, r.Scheme, sessionPodNamespaces(&session, targets), resolved.namespaces); err != nil {
 		r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "SessionRBAC", err.Error())
 		_ = r.Status().Update(ctx, &session)
 		return ctrl.Result{}, err
-	}
-
-	cap := effectiveMaxConcurrentSessionsPerNode(tc)
-
-	if cap > 0 {
-		exceeded, err := r.nodesAtCapacity(ctx, targets.Nodes, cap, session.Namespace, session.Name)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if len(exceeded) > 0 {
-			message := fmt.Sprintf("nodes at max concurrency (%d): %v", cap, exceeded)
-			if deadline := sessionPendingDeadline(&session); len(session.Status.Jobs) == 0 && !deadline.IsZero() && r.now().After(deadline) {
-				return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "NodeCapacityDeadlineExceeded",
-					fmt.Sprintf("%s; no slot freed within %s of creation", message, pendingMatchDeadline))
-			}
-			if session.Status.State == "" {
-				session.Status.State = podtracev1alpha1.SessionStatePending
-			}
-			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "NodeCapacity", message)
-			_ = r.Status().Update(ctx, &session)
-			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-		}
-	}
-
-	if limit := effectiveMaxActiveSessionsPerNamespace(tc); limit > 0 && len(session.Status.Jobs) == 0 {
-		active, admitted, err := r.activeSessionsInNamespace(ctx, &session)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if !admitted && active >= int(limit) {
-			message := fmt.Sprintf("namespace %s already runs %d session(s), the most TracerConfig %s allows at once", session.Namespace, active, tc.Name)
-			if deadline := sessionPendingDeadline(&session); !deadline.IsZero() && r.now().After(deadline) {
-				return ctrl.Result{}, r.failSessionTerminally(ctx, &session, "NamespaceCapacityDeadlineExceeded",
-					fmt.Sprintf("%s; no session ended within %s of creation", message, pendingMatchDeadline))
-			}
-			if session.Status.State == "" {
-				session.Status.State = podtracev1alpha1.SessionStatePending
-			}
-			r.setCondition(&session, ConditionDegraded, metav1.ConditionTrue, "NamespaceCapacity", message)
-			_ = r.Status().Update(ctx, &session)
-			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-		}
 	}
 
 	completedNodes := completedSessionNodes(session.Status.Jobs)
@@ -383,7 +351,7 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	reconciledMessage := fmt.Sprintf("%d Job(s) on %d node(s)", len(jobs), len(targets.Nodes))
 	if len(targets.DeniedNamespaces) > 0 {
-		reconciledMessage += "; " + crossNamespaceDeniedMessage(session.Namespace, targets.DeniedNamespaces)
+		reconciledMessage += "; " + crossNamespaceDeniedMessage(session.Namespace, targets.DeniedNamespaces, sessionNamedNamespaces(&session))
 	}
 	if len(targets.InvalidPodRefs) > 0 {
 		reconciledMessage += "; " + invalidPodRefsMessage(targets.InvalidPodRefs)
@@ -428,6 +396,11 @@ func (r *PodTraceSessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.secretToPodTraceSessions),
+		).
+		Watches(
+			&batchv1.Job{},
+			handler.EnqueueRequestsFromMapFunc(r.heldSessionsForFreedSlot),
+			builder.WithPredicates(sessionSlotFreedPredicate()),
 		).
 		WithOptions(defaultControllerOptions()).
 		Complete(r)
@@ -639,6 +612,16 @@ func (r *PodTraceSessionReconciler) resolveSessionTargets(ctx context.Context, s
 	}, nil
 }
 
+// sessionNamedNamespaces returns the namespaces the session's author named:
+// those of its podRefs and the ones its namespaceSelector pins by name.
+func sessionNamedNamespaces(s *podtracev1alpha1.PodTraceSession) map[string]struct{} {
+	refNamespaces := make([]string, 0, len(s.Spec.PodRefs))
+	for _, ref := range s.Spec.PodRefs {
+		refNamespaces = append(refNamespaces, ref.Namespace)
+	}
+	return podtracev1alpha1.NamespacesNamedBy(s.Spec.NamespaceSelector, refNamespaces...)
+}
+
 // mergeSortedNamespaceSets unions two sorted namespace lists, keeping
 // the result sorted and duplicate-free. Both inputs may be nil.
 func mergeSortedNamespaceSets(a, b []string) []string {
@@ -697,9 +680,73 @@ func (r *PodTraceSessionReconciler) resolveTracerConfig(ctx context.Context) (*p
 	return &tc, nil
 }
 
+// heldSessionResync is how often a session waiting for a slot is looked at
+// again.
+const heldSessionResync = time.Minute
+
+// holdForCapacity keeps a session that has not started Pending while a node
+// it needs already runs maxConcurrentSessionsPerNode sessions, or its
+// namespace runs maxActiveSessionsPerNamespace.
+func (r *PodTraceSessionReconciler) holdForCapacity(ctx context.Context, session *podtracev1alpha1.PodTraceSession, tc *podtracev1alpha1.TracerConfig, nodes []string) (ctrl.Result, bool, error) {
+	if len(session.Status.Jobs) > 0 {
+		return ctrl.Result{}, false, nil
+	}
+	if cap := effectiveMaxConcurrentSessionsPerNode(tc); cap > 0 {
+		exceeded, err := r.nodesAtCapacity(ctx, nodes, cap, session)
+		if err != nil {
+			return ctrl.Result{}, false, err
+		}
+		if len(exceeded) > 0 {
+			return r.holdSession(ctx, session, reasonNodeCapacity,
+				fmt.Sprintf("nodes at max concurrency (%d): %v", cap, exceeded), "no slot freed")
+		}
+	}
+	if limit := effectiveMaxActiveSessionsPerNamespace(tc); limit > 0 {
+		active, admitted, err := r.activeSessionsInNamespace(ctx, session)
+		if err != nil {
+			return ctrl.Result{}, false, err
+		}
+		if !admitted && active >= int(limit) {
+			return r.holdSession(ctx, session, reasonNamespaceCapacity,
+				fmt.Sprintf("namespace %s already runs %d session(s), the most TracerConfig %s allows at once", session.Namespace, active, tc.Name),
+				"no session ended")
+		}
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// holdSession marks a session Pending on reason, or fails it once it has
+// waited past the pending deadline.
+func (r *PodTraceSessionReconciler) holdSession(ctx context.Context, session *podtracev1alpha1.PodTraceSession, reason, message, notHappened string) (ctrl.Result, bool, error) {
+	if deadline := sessionPendingDeadline(session); !deadline.IsZero() && r.now().After(deadline) {
+		return ctrl.Result{}, true, r.failSessionTerminally(ctx, session, reason+"DeadlineExceeded",
+			fmt.Sprintf("%s; %s within %s of creation", message, notHappened, pendingMatchDeadline))
+	}
+	if session.Status.State == "" {
+		session.Status.State = podtracev1alpha1.SessionStatePending
+	}
+	r.setCondition(session, ConditionDegraded, metav1.ConditionTrue, reason, message)
+	_ = r.Status().Update(ctx, session)
+	return ctrl.Result{RequeueAfter: heldSessionResync}, true, nil
+}
+
+// sessionJobRunning reports whether a session Job still holds its slot: it
+// has neither succeeded nor failed past its backoff limit, so a Job that is
+// retrying a failed pod still counts.
+func sessionJobRunning(j *batchv1.Job) bool {
+	return !jobSucceeded(j) && !jobFailed(j)
+}
+
+// ownSessionJob reports whether j is one of s's own Jobs. Its name derives
+// from the session's UID, which a later session of the same name does not
+// share.
+func ownSessionJob(j *batchv1.Job, s *podtracev1alpha1.PodTraceSession) bool {
+	return j.Name == SessionJobName(s.UID, j.Labels[LabelNodeName])
+}
+
 // nodesAtCapacity returns the subset of the candidate node list whose
-// current active-session Job count is >= cap.
-func (r *PodTraceSessionReconciler) nodesAtCapacity(ctx context.Context, candidates []string, cap int32, selfNS, selfName string) ([]string, error) {
+// current active-session Job count, not counting self's own Jobs, is >= cap.
+func (r *PodTraceSessionReconciler) nodesAtCapacity(ctx context.Context, candidates []string, cap int32, self *podtracev1alpha1.PodTraceSession) ([]string, error) {
 	namespaces, err := sessionSystemNamespaces(ctx, r.Client, r.SystemNamespace)
 	if err != nil {
 		return nil, err
@@ -713,15 +760,10 @@ func (r *PodTraceSessionReconciler) nodesAtCapacity(ctx context.Context, candida
 		}); err != nil {
 			return nil, fmt.Errorf("list session Jobs in %s: %w", ns, err)
 		}
-		for _, j := range jobs.Items {
-			if j.Status.Succeeded > 0 || j.Status.Failed > 0 {
-				continue
-			}
-			if j.Labels[LabelSessionName] == selfName && j.Labels[LabelSessionNS] == selfNS {
-				continue
-			}
+		for i := range jobs.Items {
+			j := &jobs.Items[i]
 			node, ok := j.Labels[LabelNodeName]
-			if !ok {
+			if !ok || !sessionJobRunning(j) || ownSessionJob(j, self) {
 				continue
 			}
 			counts[node]++
@@ -758,15 +800,18 @@ func (r *PodTraceSessionReconciler) activeSessionsInNamespace(ctx context.Contex
 		}
 		for i := range jobs.Items {
 			job := &jobs.Items[i]
-			if jobSucceeded(job) || jobFailed(job) {
+			if !sessionJobRunning(job) {
 				continue
 			}
-			name := job.Labels[LabelSessionName]
-			if name == s.Name {
+			if ownSessionJob(job, s) {
 				admitted = true
 				continue
 			}
-			others[name] = struct{}{}
+			session := job.Labels[LabelSessionUID]
+			if session == "" {
+				session = job.Labels[LabelSessionName]
+			}
+			others[session] = struct{}{}
 		}
 	}
 	return len(others), admitted, nil
@@ -878,7 +923,7 @@ func (r *PodTraceSessionReconciler) ensureJobs(ctx context.Context, s *podtracev
 				Namespace: resolved.namespaceForNode(node, r.SystemNamespace),
 			},
 		}
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, job, func() error {
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), job, func() error {
 			job.Labels = mergeLabels(job.Labels, map[string]string{
 				LabelManagedBy:    ManagedByValue,
 				LabelComponent:    ComponentSession,

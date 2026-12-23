@@ -72,8 +72,11 @@ func TestManagerOptions_AppliesOptionalSettings(t *testing.T) {
 	if got.WebhookServer == nil {
 		t.Error("a webhook cert dir must start the webhook server")
 	}
-	if len(got.Cache.ByObject) != 5 {
-		t.Errorf("cache.ByObject has %d entries, want the 5 trimmed or filtered kinds", len(got.Cache.ByObject))
+	if len(got.Cache.ByObject) != 13 {
+		t.Errorf("cache.ByObject has %d entries, want the 13 trimmed or filtered kinds", len(got.Cache.ByObject))
+	}
+	if got.Cache.DefaultTransform == nil {
+		t.Error("every other kind must be cached without its managedFields")
 	}
 }
 

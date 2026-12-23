@@ -108,7 +108,7 @@ func TestNodesAtCapacity_CountsOnlySystemNamespaceJobs(t *testing.T) {
 		capacityJob("fleet-b", "pts-real-n2", "n2"),
 	)
 
-	over, err := r.nodesAtCapacity(context.Background(), []string{"n1", "n2"}, 1, "default", "s")
+	over, err := r.nodesAtCapacity(context.Background(), []string{"n1", "n2"}, 1, sessionNamed("default", "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestNodesAtCapacity_TracerConfigListErrorIsReturned(t *testing.T) {
 		}).Build()
 	r := &PodTraceSessionReconciler{Client: c, Scheme: scheme, SystemNamespace: sessMoreSysNS}
 
-	if _, err := r.nodesAtCapacity(context.Background(), []string{"n1"}, 1, "default", "s"); err == nil {
+	if _, err := r.nodesAtCapacity(context.Background(), []string{"n1"}, 1, sessionNamed("default", "s")); err == nil {
 		t.Fatal("the capacity count must fail when the system namespaces cannot be resolved")
 	}
 }
@@ -260,7 +260,7 @@ func TestNodesAtCapacity_JobListErrorIsReturned(t *testing.T) {
 		}).Build()
 	r := &PodTraceSessionReconciler{Client: c, Scheme: scheme, SystemNamespace: sessMoreSysNS}
 
-	if _, err := r.nodesAtCapacity(context.Background(), []string{"n1"}, 1, "default", "s"); err == nil {
+	if _, err := r.nodesAtCapacity(context.Background(), []string{"n1"}, 1, sessionNamed("default", "s")); err == nil {
 		t.Fatal("a failed session Job list must be returned")
 	}
 }

@@ -75,7 +75,7 @@ func TestEnvtestTheOperatorCachesNoSecretAnnotations(t *testing.T) {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "applied", Namespace: ns,
-			Labels: map[string]string{"app": "billing"},
+			Labels: map[string]string{"app": "billing", LabelSessionName: "s"},
 			Annotations: map[string]string{
 				"kubectl.kubernetes.io/last-applied-configuration": `{"data":{"token":"czNjcjN0"}}`,
 			},
@@ -91,8 +91,11 @@ func TestEnvtestTheOperatorCachesNoSecretAnnotations(t *testing.T) {
 	if cached.Annotations != nil || cached.Data != nil {
 		t.Errorf("cached Secret keeps annotations %v and data %v", cached.Annotations, cached.Data)
 	}
-	if cached.Labels["app"] != "billing" {
-		t.Error("cached Secret lost its labels")
+	if cached.Labels[LabelSessionName] != "s" {
+		t.Error("cached Secret lost its podtrace labels")
+	}
+	if _, kept := cached.Labels["app"]; kept {
+		t.Error("cached Secret keeps a label the operator never reads")
 	}
 }
 

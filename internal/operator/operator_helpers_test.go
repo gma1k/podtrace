@@ -15,11 +15,14 @@ import (
 )
 
 func TestCrossNamespaceDeniedMessage(t *testing.T) {
-	msg := crossNamespaceDeniedMessage("team-a", []string{"team-b", "team-c"})
-	for _, want := range []string{"team-a", "team-b", podtracev1alpha1.AllowTracingFromAnnotation} {
+	msg := crossNamespaceDeniedMessage("team-a", []string{"team-b", "team-c"}, map[string]struct{}{"team-b": {}})
+	for _, want := range []string{"team-a", "[team-b] and 1 other namespace(s)", podtracev1alpha1.AllowTracingFromAnnotation} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message %q missing %q", msg, want)
 		}
+	}
+	if strings.Contains(msg, "team-c") {
+		t.Errorf("message %q names a namespace the author did not name", msg)
 	}
 }
 

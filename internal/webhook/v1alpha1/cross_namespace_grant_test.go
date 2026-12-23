@@ -122,11 +122,45 @@ func TestPodTraceSessionValidator_NamespaceSelectorGrantWarns(t *testing.T) {
 		t.Fatalf("namespaceSelector grant gap must warn, not error: %v", err)
 	}
 	joined := strings.Join([]string(warnings), " ")
-	if !strings.Contains(joined, "ungranted") {
-		t.Errorf("expected warning naming the ungranted namespace, got %q", joined)
+	if !strings.Contains(joined, "matches 1 namespace(s) that do not grant") {
+		t.Errorf("expected a warning counting the ungranted namespace, got %q", joined)
 	}
-	if strings.Contains(joined, "granted") && !strings.Contains(joined, "ungranted") {
-		t.Errorf("granted namespace must not appear as ungranted: %q", joined)
+	if strings.Contains(joined, "granted") {
+		t.Errorf("a namespace matched only by label must not be named: %q", joined)
+	}
+}
+
+func TestPodTraceSessionValidator_NamespaceSelectorGrantWarningNamesNamespacesSelectedByName(t *testing.T) {
+	prod := map[string]string{"tier": "prod"}
+	c := newClientWithExporter(t, "default", "prod-otlp",
+		labelledGrantNS("payments", "", map[string]string{"tier": "prod", corev1.LabelMetadataName: "payments"}),
+		labelledGrantNS("customer-acme", "", map[string]string{"tier": "prod", corev1.LabelMetadataName: "customer-acme"}),
+	)
+	v := &webhookv1alpha1.PodTraceSessionCustomValidator{Client: c}
+	obj := &podtracev1alpha1.PodTraceSession{
+		ObjectMeta: metav1.ObjectMeta{Name: "pts", Namespace: "default"},
+		Spec: podtracev1alpha1.PodTraceSessionSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			NamespaceSelector: &metav1.LabelSelector{
+				MatchLabels: prod,
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key: corev1.LabelMetadataName, Operator: metav1.LabelSelectorOpIn, Values: []string{"payments"},
+				}},
+			},
+			Duration:    metav1.Duration{Duration: 5 * time.Minute},
+			ExporterRef: corev1.LocalObjectReference{Name: "prod-otlp"},
+		},
+	}
+	warnings, err := v.ValidateCreate(context.Background(), obj)
+	if err != nil {
+		t.Fatalf("namespaceSelector grant gap must warn, not error: %v", err)
+	}
+	joined := strings.Join([]string(warnings), " ")
+	if !strings.Contains(joined, "matches namespace(s) [payments] that do not grant") {
+		t.Errorf("expected the warning to name the namespace the selector names, got %q", joined)
+	}
+	if strings.Contains(joined, "customer-acme") {
+		t.Errorf("a namespace the selector does not match must not be reported: %q", joined)
 	}
 }
 
@@ -210,8 +244,8 @@ func TestPodTraceScheduleValidator_TriggerNamespaceSelectorGrantWarns(t *testing
 		t.Fatalf("trigger namespaceSelector grant gap must warn, not error: %v", err)
 	}
 	joined := strings.Join([]string(warnings), " ")
-	if !strings.Contains(joined, "ungranted") {
-		t.Errorf("expected warning naming the ungranted namespace, got %q", joined)
+	if !strings.Contains(joined, "matches 1 namespace(s) that do not grant") || strings.Contains(joined, "ungranted") {
+		t.Errorf("expected a warning counting, not naming, the ungranted namespace, got %q", joined)
 	}
 	if strings.Contains(joined, "unmatched") {
 		t.Errorf("namespace outside the selector must not be reported: %q", joined)

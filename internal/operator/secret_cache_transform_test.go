@@ -12,7 +12,7 @@ func TestStripSecretData_RemovesPlaintextKeepsMetadata(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:          "creds",
 			Namespace:     "team-a",
-			Labels:        map[string]string{"app": "billing"},
+			Labels:        map[string]string{LabelManagedBy: ManagedByValue, "app": "billing"},
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubectl"}},
 		},
 		Data:       map[string][]byte{"token": []byte("s3cr3t")},
@@ -37,8 +37,11 @@ func TestStripSecretData_RemovesPlaintextKeepsMetadata(t *testing.T) {
 	if s.ManagedFields != nil {
 		t.Error("ManagedFields must be cleared")
 	}
-	if s.Name != "creds" || s.Namespace != "team-a" || s.Labels["app"] != "billing" {
-		t.Error("metadata (name/namespace/labels) must be preserved for watches and label-scoped lists")
+	if s.Name != "creds" || s.Namespace != "team-a" || s.Labels[LabelManagedBy] != ManagedByValue {
+		t.Error("metadata (name/namespace/podtrace labels) must be preserved for watches and label-scoped lists")
+	}
+	if _, kept := s.Labels["app"]; kept {
+		t.Error("a label the operator never reads must be dropped")
 	}
 	if s.Type != corev1.SecretTypeOpaque {
 		t.Error("Type must be preserved")

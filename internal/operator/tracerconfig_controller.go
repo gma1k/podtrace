@@ -57,6 +57,11 @@ type TracerConfigReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
 
+// writer is the client agent objects are created and updated through.
+func (r *TracerConfigReconciler) writer() client.Client {
+	return withLiveReads(r.Client, r.APIReader)
+}
+
 // Reconcile ensures the agent DaemonSet and its RBAC match spec.
 // Idempotent; re-queues on transient API errors.
 func (r *TracerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -440,7 +445,7 @@ func (r *TracerConfigReconciler) ensureAgentRBAC(ctx context.Context, tc *podtra
 	sa := &corev1.ServiceAccount{
 		ObjectMeta: ManagedObjectMeta(AgentServiceAccountName(tc.Name), systemNS, ComponentAgent, agentLabels),
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sa, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), sa, func() error {
 		sa.Labels = mergeLabels(sa.Labels, agentLabels)
 		return controllerutil.SetControllerReference(tc, sa, r.Scheme)
 	}); err != nil {
@@ -450,7 +455,7 @@ func (r *TracerConfigReconciler) ensureAgentRBAC(ctx context.Context, tc *podtra
 	cr := &rbacv1.ClusterRole{
 		ObjectMeta: ManagedObjectMeta(AgentClusterRoleName(tc.Name), "", ComponentAgent, agentLabels),
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cr, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), cr, func() error {
 		cr.Labels = mergeLabels(cr.Labels, agentLabels)
 		cr.Rules = agentClusterRoleRules(systemNS)
 		return controllerutil.SetControllerReference(tc, cr, r.Scheme)
@@ -461,7 +466,7 @@ func (r *TracerConfigReconciler) ensureAgentRBAC(ctx context.Context, tc *podtra
 	crb := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: ManagedObjectMeta(AgentClusterRoleBindingName(tc.Name), "", ComponentAgent, agentLabels),
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, crb, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), crb, func() error {
 		crb.Labels = mergeLabels(crb.Labels, agentLabels)
 		crb.RoleRef = rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
@@ -481,7 +486,7 @@ func (r *TracerConfigReconciler) ensureAgentRBAC(ctx context.Context, tc *podtra
 	role := &rbacv1.Role{
 		ObjectMeta: ManagedObjectMeta(AgentBundleRoleName(tc.Name), systemNS, ComponentAgent, agentLabels),
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), role, func() error {
 		role.Labels = mergeLabels(role.Labels, agentLabels)
 		role.Rules = []rbacv1.PolicyRule{{
 			APIGroups: []string{""},
@@ -496,7 +501,7 @@ func (r *TracerConfigReconciler) ensureAgentRBAC(ctx context.Context, tc *podtra
 	rb := &rbacv1.RoleBinding{
 		ObjectMeta: ManagedObjectMeta(AgentBundleRoleBindingName(tc.Name), systemNS, ComponentAgent, agentLabels),
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), rb, func() error {
 		rb.Labels = mergeLabels(rb.Labels, agentLabels)
 		rb.RoleRef = rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
@@ -723,7 +728,7 @@ func (r *TracerConfigReconciler) ensureAgentDaemonSet(ctx context.Context, tc *p
 	ds := &appsv1.DaemonSet{
 		ObjectMeta: ManagedObjectMeta(AgentDaemonSetName(tc.Name), systemNS, ComponentAgent, agentObjectLabels(tc.Name)),
 	}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, ds, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.writer(), ds, func() error {
 		ds.Labels = mergeLabels(ds.Labels, agentObjectLabels(tc.Name))
 		ds.Spec = buildAgentDaemonSetSpec(tc, systemNS)
 		if webhookHash != "" {

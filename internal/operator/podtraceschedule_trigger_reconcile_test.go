@@ -122,8 +122,8 @@ func TestReconcileTrigger_DeniedNamespacesSurfaceOnCondition(t *testing.T) {
 		t.Fatalf("want Degraded=False/SomeNamespacesDenied, got %+v", cond)
 		return
 	}
-	if !strings.Contains(cond.Message, "team-b") {
-		t.Errorf("message should name the non-consenting namespace, got %q", cond.Message)
+	if !strings.HasPrefix(cond.Message, "1 namespace(s) excluded") || strings.Contains(cond.Message, "team-b") {
+		t.Errorf("message should count, not name, the namespace matched only by label, got %q", cond.Message)
 	}
 	if strings.Contains(cond.Message, "team-a") {
 		t.Errorf("consenting namespace must not be reported as denied: %q", cond.Message)

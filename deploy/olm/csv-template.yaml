@@ -422,6 +422,7 @@ spec:
               metadata:
                 labels:
                   app.kubernetes.io/name: podtrace
+                  app.kubernetes.io/instance: podtrace
                   app.kubernetes.io/component: operator
               spec:
                 serviceAccountName: podtrace-operator

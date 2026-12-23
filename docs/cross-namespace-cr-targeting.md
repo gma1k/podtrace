@@ -125,7 +125,11 @@ does not weaken the boundary.
 3. The result is a sorted `[]string` of namespace names — the
    **allowlist**. Matched-but-ungranted namespaces are reported on the
    CR's `Reconciled` / `CrossNamespaceNotGranted` condition so the
-   exclusion is visible.
+   exclusion is visible. The condition, and the webhook's warning, name the
+   ungranted namespaces you named yourself: in `spec.podRefs`, or through
+   `kubernetes.io/metadata.name` in the selector (`matchLabels` or an `In`
+   expression), up to ten. Others, matched by a broader label, are counted,
+   so a selector never reveals namespaces you cannot list.
 4. The allowlist is:
    - Written to `.status.targetNamespaces` for debuggability.
    - Pushed into the agent bundle as `target_namespaces` so the agent

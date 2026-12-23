@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"unicode/utf8"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 )
@@ -32,6 +34,7 @@ func mergeLabels(dst, src map[string]string) map[string]string {
 // original LastTransitionTime when Status is unchanged — the standard
 // Kubernetes-condition invariant.
 func upsertCondition(conds []metav1.Condition, newCond metav1.Condition) []metav1.Condition {
+	newCond.Message = boundConditionMessage(newCond.Message)
 	for i, c := range conds {
 		if c.Type != newCond.Type {
 			continue
@@ -43,6 +46,26 @@ func upsertCondition(conds []metav1.Condition, newCond metav1.Condition) []metav
 		return conds
 	}
 	return append(conds, newCond)
+}
+
+// maxConditionMessageBytes keeps a condition message far below the 32768
+// characters the API server accepts: one message over that limit fails the
+// whole status write, and the status then never changes again.
+const maxConditionMessageBytes = 8192
+
+const truncatedConditionSuffix = "… (truncated)"
+
+// boundConditionMessage cuts message to maxConditionMessageBytes on a rune
+// boundary.
+func boundConditionMessage(message string) string {
+	if len(message) <= maxConditionMessageBytes {
+		return message
+	}
+	cut := maxConditionMessageBytes - len(truncatedConditionSuffix)
+	for cut > 0 && !utf8.RuneStart(message[cut]) {
+		cut--
+	}
+	return message[:cut] + truncatedConditionSuffix
 }
 
 // conditionStatusFromBool maps a boolean to metav1.ConditionTrue/False.
