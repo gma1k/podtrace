@@ -10,10 +10,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+var createdAt = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
 func jobPod(jobName string) *corev1.Pod {
+	return jobPodCreatedAt(jobName, createdAt)
+}
+
+func jobPodCreatedAt(jobName string, created time.Time) *corev1.Pod {
 	controller := true
 	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: jobName + "-x7k2p",
+		Name:              jobName + "-x7k2p",
+		CreationTimestamp: metav1.NewTime(created),
 		OwnerReferences: []metav1.OwnerReference{
 			{Kind: "Job", Name: jobName, Controller: &controller},
 		},
@@ -24,8 +31,9 @@ func TestEveryRunOfACronJobIsTheSameWorkload(t *testing.T) {
 	start := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	seen := map[string]bool{}
 	for run := range 1440 {
-		minutes := start.Add(time.Duration(run)*time.Minute).Unix() / 60
-		kind, name := Of(jobPod("report-every-minute-" + strconv.FormatInt(minutes, 10)))
+		scheduled := start.Add(time.Duration(run) * time.Minute)
+		minutes := scheduled.Unix() / 60
+		kind, name := Of(jobPodCreatedAt("report-every-minute-"+strconv.FormatInt(minutes, 10), scheduled.Add(2*time.Second)))
 		seen[kind+"/"+name] = true
 	}
 	if len(seen) != 1 || !seen["CronJob/report-every-minute"] {
@@ -35,16 +43,24 @@ func TestEveryRunOfACronJobIsTheSameWorkload(t *testing.T) {
 
 func TestCronJobFromJob(t *testing.T) {
 	longest := strings.Repeat("a", cronJobNameMaxLength)
+	now := strconv.FormatInt(createdAt.Unix()/60, 10)
 	cases := []struct {
 		job      string
 		want     string
 		wantFold bool
 	}{
 		{"nightly-29412345", "nightly", true},
-		{"nightly-backup-294123456", "nightly-backup", true},
-		{"legacy-1764756000", "legacy", true},
+		{"nightly-" + now, "nightly", true},
+		{"nightly-26779680", "nightly", true},
 		{longest + "-29412345", longest, true},
 		{longest + "a-29412345", "", false},
+		{"nightly-26779679", "", false},
+		{"nightly-" + strconv.FormatInt(createdAt.Unix()/60+1, 10), "", false},
+		{"db-migrate-20261210", "", false},
+		{"backup-1733788800", "", false},
+		{"legacy-1764756000", "", false},
+		{"build-123456789", "", false},
+		{"api-12345678", "", false},
 		{"migrate-2", "", false},
 		{"migrate-1234567", "", false},
 		{"migrate-12345678901", "", false},
@@ -55,10 +71,30 @@ func TestCronJobFromJob(t *testing.T) {
 		{"trailing-", "", false},
 	}
 	for _, c := range cases {
-		got, ok := CronJobFromJob(c.job)
+		got, ok := CronJobFromJob(c.job, createdAt)
 		if ok != c.wantFold || got != c.want {
 			t.Errorf("CronJobFromJob(%q) = %q, %v; want %q, %v", c.job, got, ok, c.want, c.wantFold)
 		}
+	}
+}
+
+func TestCronJobFromJobWithoutCreationTimeUsesNow(t *testing.T) {
+	current := strconv.FormatInt(time.Now().Unix()/60, 10)
+	if got, ok := CronJobFromJob("nightly-"+current, time.Time{}); !ok || got != "nightly" {
+		t.Fatalf("got %q, %v; want nightly, true", got, ok)
+	}
+	future := strconv.FormatInt(time.Now().Add(24*time.Hour).Unix()/60, 10)
+	if _, ok := CronJobFromJob("nightly-"+future, time.Time{}); ok {
+		t.Fatalf("a suffix a day ahead of now folded into a CronJob")
+	}
+}
+
+func TestDatedJobsStayDistinctWorkloads(t *testing.T) {
+	first, second := jobPod("x-20261210"), jobPod("x-20261211")
+	firstKind, firstName := Of(first)
+	secondKind, secondName := Of(second)
+	if firstKind != "Job" || secondKind != "Job" || firstName == secondName {
+		t.Fatalf("got %s/%s and %s/%s, want two distinct Jobs", firstKind, firstName, secondKind, secondName)
 	}
 }
 

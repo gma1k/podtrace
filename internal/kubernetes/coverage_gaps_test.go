@@ -65,7 +65,7 @@ func TestAZeroValueResolverStillRemembersMisses(t *testing.T) {
 	if sr.ResolveService(context.Background(), "10.0.0.1", 80) != nil {
 		t.Fatal("unexpected match")
 	}
-	if _, ok := sr.lookupCache("10.0.0.1:80"); !ok {
+	if _, _, ok := sr.lookupCache("10.0.0.1:80"); !ok {
 		t.Fatal("the miss was not remembered")
 	}
 }

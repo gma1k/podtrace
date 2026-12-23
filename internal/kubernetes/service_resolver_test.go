@@ -209,7 +209,7 @@ func TestServiceResolver_FetchServiceByEndpoint_NotFound(t *testing.T) {
 	clientset := fake.NewSimpleClientset(ns)
 	resolver := NewServiceResolver(clientset)
 
-	serviceInfo := resolver.fetchServiceByEndpoint(context.Background(), "10.244.1.5", 8080)
+	serviceInfo, _ := resolver.fetchServiceByEndpoint(context.Background(), "10.244.1.5", 8080)
 	if serviceInfo != nil {
 		t.Errorf("Expected nil for non-existent endpoint, got %+v", serviceInfo)
 	}
@@ -242,7 +242,7 @@ func TestServiceResolver_FetchServiceByEndpoint_WrongIP(t *testing.T) {
 	clientset := fake.NewSimpleClientset(ns, endpoints)
 	resolver := NewServiceResolver(clientset)
 
-	serviceInfo := resolver.fetchServiceByEndpoint(context.Background(), "10.244.1.6", 8080)
+	serviceInfo, _ := resolver.fetchServiceByEndpoint(context.Background(), "10.244.1.6", 8080)
 	if serviceInfo != nil {
 		t.Errorf("Expected nil for wrong IP, got %+v", serviceInfo)
 	}
@@ -283,7 +283,7 @@ func TestServiceResolver_FetchServiceByEndpoint_MultipleSubsets(t *testing.T) {
 	clientset := fake.NewSimpleClientset(ns, endpoints)
 	resolver := NewServiceResolver(clientset)
 
-	serviceInfo := resolver.fetchServiceByEndpoint(context.Background(), "10.244.1.5", 8080)
+	serviceInfo, _ := resolver.fetchServiceByEndpoint(context.Background(), "10.244.1.5", 8080)
 	if serviceInfo != nil {
 		if serviceInfo.Name != "test-service" {
 			t.Errorf("Expected service name 'test-service', got %q", serviceInfo.Name)

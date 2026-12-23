@@ -77,7 +77,7 @@ func NewContextEnricher(clientset kubernetes.Interface, podInfo *PodInfo) *Conte
 func NewScopedContextEnricher(clientset kubernetes.Interface, podInfo *PodInfo, namespaces []string) *ContextEnricher {
 	ttl := time.Duration(getIntEnvOrDefault("PODTRACE_K8S_CACHE_TTL", 300)) * time.Second
 	ic := NewScopedInformerCache(clientset, namespaces)
-	return &ContextEnricher{
+	ce := &ContextEnricher{
 		clientset:       clientset,
 		podCache:        newPodIPCache(maxPodIPCacheEntries),
 		podInfo:         podInfo,
@@ -85,6 +85,17 @@ func NewScopedContextEnricher(clientset kubernetes.Interface, podInfo *PodInfo, 
 		cacheTTL:        ttl,
 		informerCache:   ic,
 	}
+	ce.serviceResolver.ownerNamespace = ce.ownerNamespace
+	return ce
+}
+
+// ownerNamespace returns the namespace of the pod that holds ip, or "" when
+// none is known.
+func (ce *ContextEnricher) ownerNamespace(ctx context.Context, ip string) string {
+	if pod := ce.resolvePodByIP(ctx, ip); pod != nil {
+		return pod.Namespace
+	}
+	return ""
 }
 
 func (ce *ContextEnricher) Start(ctx context.Context) {

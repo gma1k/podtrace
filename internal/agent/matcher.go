@@ -106,10 +106,7 @@ func matchesAny(sels []labels.Selector, p *corev1.Pod) bool {
 // "unset" rather than "match everything" — matches the intent of our
 // webhook's Selector-XOR-PodRefs rule.
 func buildLabelSelector(s *metav1.LabelSelector) (labels.Selector, error) {
-	if s == nil {
-		return nil, nil
-	}
-	if len(s.MatchLabels) == 0 && len(s.MatchExpressions) == 0 {
+	if !podtracev1alpha1.SelectorHasTerms(s) {
 		return nil, nil
 	}
 	return metav1.LabelSelectorAsSelector(s)

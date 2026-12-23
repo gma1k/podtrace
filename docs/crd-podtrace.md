@@ -46,7 +46,7 @@ spec:
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `selector` | LabelSelector | one of selector/podRefs/appSelector | Pods labeled to trace. Empty selector is rejected. |
-| `podRefs` | `[{namespace, name}]` | one of selector/podRefs/appSelector | Explicit pod list. Cross-namespace allowed. |
+| `podRefs` | `[{namespace, name}]` | one of selector/podRefs/appSelector | Explicit pod list of at least one entry. Cross-namespace allowed. |
 | `appSelector` | `{matchSelectors: []LabelSelector}` | one of selector/podRefs/appSelector | Application of several workloads: a pod matching **any** selector is traced (union, de-duplicated). Exactly-one-of is enforced by CEL + webhook. |
 | `namespaceSelector` | LabelSelector | optional | Widens `selector` across namespaces. `matchLabels` and `matchExpressions` are both evaluated against namespace labels; an empty selector (`{}`) matches every namespace. A matched namespace is only traced if it consents via the `podtrace.io/allow-tracing-from` annotation. |
 | `filters` | `[dns,net,fs,cpu,proc,crypto,usdt]` | optional | Empty = all categories. Agents enforce the set per-event in userspace and only the listed categories reach the configured exporter. See [Filter categories](#filter-categories) for the events each one selects. |

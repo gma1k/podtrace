@@ -380,7 +380,7 @@ func buildDiagnoseArgs(s *podtracev1alpha1.PodTraceSession, targets sessionTarge
 	}
 
 	selectorScoped := targets.Namespaces == nil || len(targets.Namespaces) > 0
-	if s.Spec.Selector != nil && selectorScoped {
+	if podtracev1alpha1.SelectorHasTerms(s.Spec.Selector) && selectorScoped {
 		args = append(args, "--pod-selector", labelSelectorToFlag(s.Spec.Selector))
 		args = append(args, "--all-in-namespace")
 		if len(targets.Namespaces) > 0 {

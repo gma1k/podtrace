@@ -73,7 +73,7 @@ func TestPodTraceReconcile_SetFinalizerConflictRequeues(t *testing.T) {
 	pt := ptMoreTrace(func(pt *podtracev1alpha1.PodTrace) { pt.Finalizers = nil })
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pt).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				if _, ok := obj.(*podtracev1alpha1.PodTrace); ok {
 					return errConflict("podtraces", "pt")
 				}
@@ -95,7 +95,7 @@ func TestPodTraceReconcile_SetFinalizerError(t *testing.T) {
 	pt := ptMoreTrace(func(pt *podtracev1alpha1.PodTrace) { pt.Finalizers = nil })
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pt).
 		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 				if _, ok := obj.(*podtracev1alpha1.PodTrace); ok {
 					return errInternal()
 				}

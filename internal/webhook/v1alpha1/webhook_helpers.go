@@ -43,7 +43,7 @@ func validateNamespaceSelector(sel *metav1.LabelSelector) error {
 }
 
 func validateSelectorExclusivity(selector *metav1.LabelSelector, podRefs []podtracev1alpha1.PodRef) error {
-	hasSelector := selector != nil && (len(selector.MatchLabels) > 0 || len(selector.MatchExpressions) > 0)
+	hasSelector := podtracev1alpha1.SelectorHasTerms(selector)
 	hasPodRefs := len(podRefs) > 0
 	switch {
 	case !hasSelector && !hasPodRefs:
@@ -77,7 +77,7 @@ func validateTargetShapes(selector *metav1.LabelSelector, podRefs []podtracev1al
 // appSelector" for PodTrace.
 func validatePodTraceTargets(selector *metav1.LabelSelector, podRefs []podtracev1alpha1.PodRef, appSelector *podtracev1alpha1.AppSelector) error {
 	n := 0
-	if selector != nil && (len(selector.MatchLabels) > 0 || len(selector.MatchExpressions) > 0) {
+	if podtracev1alpha1.SelectorHasTerms(selector) {
 		n++
 	}
 	if len(podRefs) > 0 {

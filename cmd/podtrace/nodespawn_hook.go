@@ -53,7 +53,8 @@ var credentialFlagEnv = map[string]string{
 
 // secretForwardedEnv names the settings the CLI takes from its environment
 // that may carry a secret: an API key, a token embedded in an endpoint URL,
-// or redaction rules that spell out the values to hide.
+// proxy credentials in a proxy URL, or redaction rules that spell out the
+// values to hide.
 var secretForwardedEnv = []string{
 	"PODTRACE_OTLP_ENDPOINT",
 	"PODTRACE_JAEGER_ENDPOINT",
@@ -61,6 +62,8 @@ var secretForwardedEnv = []string{
 	"PODTRACE_DATADOG_ENDPOINT",
 	"PODTRACE_DATADOG_API_KEY",
 	"PODTRACE_ZIPKIN_ENDPOINT",
+	"PODTRACE_EGRESS_HTTP_PROXY",
+	"PODTRACE_EGRESS_HTTPS_PROXY",
 	"PODTRACE_REDACT_CUSTOM_RULES",
 }
 

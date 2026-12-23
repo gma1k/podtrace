@@ -47,8 +47,6 @@ var passthroughEnv = []string{
 	"PODTRACE_OTLP_INSECURE",
 	"PODTRACE_EXPORTER_INSECURE",
 	"PODTRACE_EXPORTER_BLOCK_PRIVATE",
-	"PODTRACE_EGRESS_HTTP_PROXY",
-	"PODTRACE_EGRESS_HTTPS_PROXY",
 	"PODTRACE_EGRESS_NO_PROXY",
 	"PODTRACE_ALERT_WARN_PCT",
 	"PODTRACE_ALERT_CRIT_PCT",
@@ -74,7 +72,7 @@ func ForwardsEnv(name string) bool {
 }
 
 // SpawnSecretName names the Secret carrying a spawn pod's credentials: the
-// Splunk token and any credential-bearing endpoints.
+// Splunk token and any credential-bearing endpoints and proxies.
 func SpawnSecretName(podName string) string {
 	return podName + "-credentials"
 }
