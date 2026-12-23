@@ -122,12 +122,13 @@ func invalidPodRefsMessage(invalid []string) string {
 	return "invalid podRef(s) ignored: " + strings.Join(invalid, "; ")
 }
 
-// crossNamespaceDeniedMessage renders the operator-facing explanation
-// for namespaces excluded by the tenancy grant check.
-func crossNamespaceDeniedMessage(sourceNamespace string, denied []string) string {
+// crossNamespaceDeniedMessage renders the explanation for namespaces
+// excluded by the tenancy grant check. It names only the namespaces in named,
+// the ones the CR's author wrote down, and counts the rest.
+func crossNamespaceDeniedMessage(sourceNamespace string, denied []string, named map[string]struct{}) string {
 	return fmt.Sprintf(
-		"cross-namespace target(s) %v excluded: namespace does not grant tracing to %q; annotate the target namespace with %s=%q (or a list, or %q) to allow it",
-		denied, sourceNamespace,
+		"%s excluded from the cross-namespace targets: namespace does not grant tracing to %q; annotate the target namespace with %s=%q (or a list, or %q) to allow it",
+		podtracev1alpha1.DescribeDeniedNamespaces(denied, named), sourceNamespace,
 		podtracev1alpha1.AllowTracingFromAnnotation, sourceNamespace,
 		podtracev1alpha1.AllowTracingFromWildcard,
 	)

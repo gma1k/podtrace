@@ -296,7 +296,12 @@ operator peer names the operator's namespace, and a `metricsFrom` or
 `inspectFrom` peer without a `namespaceSelector` selects pods in the fleet's
 namespace. The policies move with the fleet when `spec.systemNamespace`
 changes. `networkPolicy.enabled: false` removes them all, the operator's
-included.
+included. The operator peer always names the namespace the operator pod runs
+in. On an OLM install, which has no chart policies, the operator gives every
+fleet its policies, including one in `podtrace-system`. A NetworkPolicy that
+already carries the agent policy's name, for example one made by hand, is
+taken over and updated. A policy a Helm release owns stays with that release:
+the operator neither changes nor removes it.
 
 Both [PodTrace](crd-podtrace.md) (continuous) and
 [PodTraceSession](crd-podtracesession.md) (bounded) drive the real eBPF

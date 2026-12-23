@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -172,6 +176,10 @@ func withAgentNetworkPolicy(opts Options) (Options, error) {
 	if err != nil {
 		return opts, err
 	}
+	if policy != nil && policy.renderedElsewhere {
+		ctrl.Log.WithName("network-policy").Info("the agent NetworkPolicy values name another operator namespace; using the namespace the operator runs in, where no chart policies exist",
+			"operatorNamespace", policy.OperatorNamespace)
+	}
 	opts.AgentNetworkPolicy = policy
 	return opts, nil
 }
@@ -201,14 +209,24 @@ func managerOptions(opts Options, scheme *runtime.Scheme, correlations http.Hand
 			CertDir: opts.WebhookCertDir,
 		})
 	}
+	managerOpts.Cache.DefaultTransform = cache.TransformStripManagedFields()
+	managed := cache.ByObject{Label: managedByOperatorSelector()}
 	managerOpts.Cache.ByObject = map[client.Object]cache.ByObject{
 		&corev1.Node{}:   {Transform: stripNodeStatus},
 		&corev1.Secret{}: {Transform: stripSecretData},
 		&corev1.Event{}:  {Field: alertEventFieldSelector(), Transform: stripAlertEvent},
+		&corev1.Pod{}:    {Transform: trimPod},
 
 		&discoveryv1.EndpointSlice{}: {Transform: trimEndpointSlice},
 
-		&networkingv1.NetworkPolicy{}: {Label: managedByOperatorSelector()},
+		&networkingv1.NetworkPolicy{}: managed,
+		&appsv1.DaemonSet{}:           managed,
+		&batchv1.Job{}:                managed,
+		&corev1.ServiceAccount{}:      managed,
+		&rbacv1.Role{}:                managed,
+		&rbacv1.RoleBinding{}:         managed,
+		&rbacv1.ClusterRole{}:         managed,
+		&rbacv1.ClusterRoleBinding{}:  managed,
 	}
 	managerOpts.Client = uncachedClientOptions()
 	if opts.SyncPeriod > 0 {
@@ -229,8 +247,9 @@ func uncachedClientOptions() client.Options {
 	}
 }
 
-// managedByOperatorSelector limits the NetworkPolicy cache to the ones the
-// operator made, rather than every policy in the cluster.
+// managedByOperatorSelector limits the cache of a kind the operator only
+// ever creates, such as its DaemonSets, Jobs and RBAC, to the objects it
+// made.
 func managedByOperatorSelector() labels.Selector {
 	return labels.SelectorFromSet(labels.Set{LabelManagedBy: ManagedByValue})
 }
@@ -240,7 +259,8 @@ func alertEventFieldSelector() fields.Selector {
 }
 
 // stripSecretData keeps what the operator reads of a cached Secret: its
-// identity, labels and type.
+// identity, type and podtrace labels. Labels have no size limit as a whole,
+// so the ones the operator never reads are dropped too.
 func stripSecretData(obj any) (any, error) {
 	secret, ok := obj.(*corev1.Secret)
 	if !ok {
@@ -250,7 +270,92 @@ func stripSecretData(obj any) (any, error) {
 	secret.StringData = nil
 	secret.Annotations = nil
 	secret.ManagedFields = nil
+	secret.Labels = podtraceLabels(secret.Labels)
 	return secret, nil
+}
+
+func podtraceLabels(in map[string]string) map[string]string {
+	var out map[string]string
+	for k, v := range in {
+		if !strings.HasPrefix(k, podtraceLabelPrefix) {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+const podtraceLabelPrefix = "podtrace.io/"
+
+// trimPod keeps what the operator reads of a cached Pod: its identity,
+// labels, owners, node, container names and ports, and status.
+func trimPod(obj any) (any, error) {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return obj, nil
+	}
+	conditions := make([]corev1.PodCondition, 0, len(pod.Status.Conditions))
+	for _, c := range pod.Status.Conditions {
+		conditions = append(conditions, corev1.PodCondition{Type: c.Type, Status: c.Status})
+	}
+	return &corev1.Pod{
+		TypeMeta: pod.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              pod.Name,
+			Namespace:         pod.Namespace,
+			UID:               pod.UID,
+			ResourceVersion:   pod.ResourceVersion,
+			CreationTimestamp: pod.CreationTimestamp,
+			DeletionTimestamp: pod.DeletionTimestamp,
+			Labels:            pod.Labels,
+			OwnerReferences:   pod.OwnerReferences,
+		},
+		Spec: corev1.PodSpec{
+			NodeName:       pod.Spec.NodeName,
+			InitContainers: containerIdentities(pod.Spec.InitContainers),
+			Containers:     containerIdentities(pod.Spec.Containers),
+		},
+		Status: corev1.PodStatus{
+			Phase:                 pod.Status.Phase,
+			PodIP:                 pod.Status.PodIP,
+			PodIPs:                pod.Status.PodIPs,
+			Conditions:            conditions,
+			InitContainerStatuses: containerStates(pod.Status.InitContainerStatuses),
+			ContainerStatuses:     containerStates(pod.Status.ContainerStatuses),
+		},
+	}, nil
+}
+
+func containerIdentities(in []corev1.Container) []corev1.Container {
+	if in == nil {
+		return nil
+	}
+	out := make([]corev1.Container, 0, len(in))
+	for _, c := range in {
+		out = append(out, corev1.Container{Name: c.Name, Ports: c.Ports, RestartPolicy: c.RestartPolicy})
+	}
+	return out
+}
+
+func containerStates(in []corev1.ContainerStatus) []corev1.ContainerStatus {
+	if in == nil {
+		return nil
+	}
+	out := make([]corev1.ContainerStatus, 0, len(in))
+	for _, c := range in {
+		out = append(out, corev1.ContainerStatus{
+			Name:                 c.Name,
+			State:                c.State,
+			LastTerminationState: c.LastTerminationState,
+			Ready:                c.Ready,
+			RestartCount:         c.RestartCount,
+			Started:              c.Started,
+		})
+	}
+	return out
 }
 
 const maxAlertAnnotationBytes = 128

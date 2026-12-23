@@ -215,12 +215,13 @@ func TestFakeReconcile_NodesAtCapacity(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		sessionJob("j1", "other", ns, "n1", 0),
 		sessionJob("j2", "other", ns, "n2", 1),
-		sessionJob("j3", "self", ns, "n3", 0),
+		sessionJob(SessionJobName("uid-self", "n3"), "self", ns, "n3", 0),
 	).Build()
 	r := &PodTraceSessionReconciler{Client: c, Scheme: scheme, SystemNamespace: "podtrace-system"}
+	self := &podtracev1alpha1.PodTraceSession{ObjectMeta: metav1.ObjectMeta{Name: "self", Namespace: ns, UID: "uid-self"}}
 
 	over, err := r.nodesAtCapacity(context.Background(),
-		[]string{"n1", "n2", "n3"}, 1, ns, "self")
+		[]string{"n1", "n2", "n3"}, 1, self)
 	if err != nil {
 		t.Fatalf("nodesAtCapacity: %v", err)
 	}

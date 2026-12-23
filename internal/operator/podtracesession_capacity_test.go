@@ -45,7 +45,7 @@ func TestNodesAtCapacity_JobWithoutNodeLabelIgnored(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(labelled, unlabelled).Build()
 	r := &PodTraceSessionReconciler{Client: c, Scheme: scheme, SystemNamespace: "podtrace-system"}
 
-	over, err := r.nodesAtCapacity(context.Background(), []string{"n1"}, 1, ns, "self")
+	over, err := r.nodesAtCapacity(context.Background(), []string{"n1"}, 1, sessionNamed(ns, "self"))
 	if err != nil {
 		t.Fatalf("nodesAtCapacity: %v", err)
 	}

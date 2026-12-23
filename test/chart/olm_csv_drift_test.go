@@ -133,3 +133,39 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func agentNetworkPolicyPeerLabels(t *testing.T, env []corev1.EnvVar) map[string]string {
+	t.Helper()
+	for _, e := range env {
+		if e.Name != "PODTRACE_AGENT_NETWORK_POLICY" {
+			continue
+		}
+		var values struct {
+			OperatorPodLabels map[string]string `json:"operatorPodLabels"`
+		}
+		if err := yaml.Unmarshal([]byte(e.Value), &values); err != nil {
+			t.Fatalf("parse PODTRACE_AGENT_NETWORK_POLICY: %v", err)
+		}
+		if len(values.OperatorPodLabels) == 0 {
+			t.Fatal("PODTRACE_AGENT_NETWORK_POLICY names no operator pod labels")
+		}
+		return values.OperatorPodLabels
+	}
+	t.Fatal("operator env lacks PODTRACE_AGENT_NETWORK_POLICY")
+	return nil
+}
+
+func TestOperatorPodsCarryTheLabelsTheirAgentNetworkPolicyAdmits(t *testing.T) {
+	var deploy appsv1.Deployment
+	mustFindObject(t, olmChartRender(t), "Deployment", "podtrace-operator").decode(t, &deploy)
+	csv := loadCSVTemplate(t).Spec.Install.Spec.Deployments[0].Spec
+
+	for name, pod := range map[string]corev1.PodTemplateSpec{"chart": deploy.Spec.Template, "csv": csv.Template} {
+		for key, value := range agentNetworkPolicyPeerLabels(t, pod.Spec.Containers[0].Env) {
+			if pod.Labels[key] != value {
+				t.Errorf("%s operator pod has %s=%q, but the agent NetworkPolicy admits operator pods with %s=%q",
+					name, key, pod.Labels[key], key, value)
+			}
+		}
+	}
+}

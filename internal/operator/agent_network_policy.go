@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -46,6 +47,8 @@ type AgentNetworkPolicy struct {
 	AllowAPIServerToInspect bool                             `json:"allowAPIServerToInspect"`
 	AllowAPIServerProxy     bool                             `json:"allowAPIServerProxy"`
 	AllowRemoteNodes        bool                             `json:"allowRemoteNodes"`
+
+	renderedElsewhere bool
 }
 
 // AgentNetworkPolicyFromEnv reads AgentNetworkPolicyEnv. Unset means the
@@ -56,7 +59,24 @@ func AgentNetworkPolicyFromEnv() (*AgentNetworkPolicy, error) {
 	if !ok || raw == "" {
 		return nil, nil
 	}
-	return parseAgentNetworkPolicy([]byte(raw))
+	p, err := parseAgentNetworkPolicy([]byte(raw))
+	if err != nil {
+		return nil, err
+	}
+	p.placeOperator(os.Getenv("POD_NAMESPACE"))
+	return p, nil
+}
+
+// placeOperator points the policies' operator peer at the namespace the
+// operator pod runs in, which the downward API reports, rather than the one
+// the values name: under OLM the operator runs in the namespace OLM installs
+// it to, whatever the CSV says. Without POD_NAMESPACE the values are kept.
+func (p *AgentNetworkPolicy) placeOperator(podNamespace string) {
+	if podNamespace == "" || podNamespace == p.OperatorNamespace {
+		return
+	}
+	p.renderedElsewhere = true
+	p.OperatorNamespace = podNamespace
 }
 
 func parseAgentNetworkPolicy(raw []byte) (*AgentNetworkPolicy, error) {
@@ -99,8 +119,9 @@ func agentAPIServerProxyPolicyName(tracerConfigName string) string {
 
 // coveredByChart reports whether the chart's own policies already select the
 // fleet: they live in the operator's namespace and match every agent there.
+// An operator not installed by the chart has none.
 func (p *AgentNetworkPolicy) coveredByChart(systemNS string) bool {
-	return systemNS == p.OperatorNamespace
+	return !p.renderedElsewhere && systemNS == p.OperatorNamespace
 }
 
 func (p *AgentNetworkPolicy) operatorPeer() networkingv1.NetworkPolicyPeer {
@@ -200,11 +221,18 @@ func (r *TracerConfigReconciler) ensureAgentNetworkPolicies(ctx context.Context,
 		np := &networkingv1.NetworkPolicy{
 			ObjectMeta: ManagedObjectMeta(AgentDaemonSetName(tc.Name), systemNS, ComponentAgent, agentObjectLabels(tc.Name)),
 		}
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, np, func() error {
+		_, err := controllerutil.CreateOrUpdate(ctx, r.writer(), np, func() error {
+			if releasedByHelm(np) {
+				return errReleasedByHelm
+			}
 			np.Labels = mergeLabels(np.Labels, agentObjectLabels(tc.Name))
 			np.Spec = p.AgentNetworkPolicySpec(tc.Name)
 			return controllerutil.SetControllerReference(tc, np, r.Scheme)
-		}); err != nil {
+		})
+		if errors.Is(err, errReleasedByHelm) {
+			log.FromContext(ctx).Info("leaving the agent NetworkPolicy to the Helm release that owns it",
+				"namespace", systemNS, "name", np.Name, "release", np.Annotations[helmReleaseNameAnnotation])
+		} else if err != nil {
 			return fmt.Errorf("ensure agent NetworkPolicy %s/%s: %w", systemNS, np.Name, err)
 		}
 	}
@@ -225,6 +253,16 @@ func (r *TracerConfigReconciler) ensureAgentNetworkPolicies(ctx context.Context,
 		}
 	}
 	return r.deleteCiliumPoliciesExcept(ctx, tc.Name, systemNS, desired)
+}
+
+// helmReleaseNameAnnotation marks an object a Helm release owns. The
+// operator never takes such an object over, so it can never delete one either.
+const helmReleaseNameAnnotation = "meta.helm.sh/release-name"
+
+var errReleasedByHelm = errors.New("object belongs to a Helm release")
+
+func releasedByHelm(obj client.Object) bool {
+	return obj.GetAnnotations()[helmReleaseNameAnnotation] != ""
 }
 
 func (r *TracerConfigReconciler) deleteAgentNetworkPoliciesExcept(ctx context.Context, tracerConfigName, keepNS string, keep bool) error {
@@ -249,11 +287,20 @@ func (r *TracerConfigReconciler) applyCiliumPolicy(ctx context.Context, tc *podt
 	obj.SetGroupVersionKind(ciliumNetworkPolicyGVK)
 	obj.SetNamespace(namespace)
 	obj.SetName(name)
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+		if releasedByHelm(obj) {
+			return errReleasedByHelm
+		}
 		obj.SetLabels(mergeLabels(obj.GetLabels(), ManagedObjectMeta(name, namespace, ComponentAgent, agentObjectLabels(tc.Name)).Labels))
 		obj.Object["spec"] = spec
 		return controllerutil.SetControllerReference(tc, obj, r.Scheme)
-	}); err != nil {
+	})
+	if errors.Is(err, errReleasedByHelm) {
+		log.FromContext(ctx).Info("leaving the CiliumNetworkPolicy to the Helm release that owns it",
+			"namespace", namespace, "name", name, "release", obj.GetAnnotations()[helmReleaseNameAnnotation])
+		return nil
+	}
+	if err != nil {
 		if meta.IsNoMatchError(err) {
 			log.FromContext(ctx).Info("skipping CiliumNetworkPolicy: the cluster no longer serves cilium.io/v2",
 				"namespace", namespace, "name", name)

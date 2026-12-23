@@ -117,7 +117,11 @@ spec:
   a privileged pod in the system namespace, outside the tenant's
   ResourceQuota. The chart sets `2`, and so does the TracerConfig the operator
   creates on OLM and raw-manifest installs; a value you set or remove there is
-  kept.
+  kept. A Job that retries a failed pod keeps its slot. A session that needs a
+  full node waits with `Degraded/NodeCapacity` and creates nothing until it
+  starts. It starts as soon as a session Job ends, and fails after 30 minutes.
+  The cap only gates a session's start: one that has started runs and
+  completes normally.
 - **`session.maxActiveSessionsPerNamespace`** — bounds how many sessions from
   one namespace run Jobs at once, so on a shared cluster one tenant cannot hold
   every node slot. Unset by default. A session over the bound waits with

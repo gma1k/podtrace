@@ -18,7 +18,7 @@ func TestTheSecretCacheDropsAnnotations(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "creds",
 			Namespace: "team-a",
-			Labels:    map[string]string{"app": "billing"},
+			Labels:    map[string]string{LabelSessionName: "s", "padding": strings.Repeat("x", 63)},
 			Annotations: map[string]string{
 				"kubectl.kubernetes.io/last-applied-configuration": `{"data":{"token":"czNjcjN0"}}`,
 				"padding": strings.Repeat("x", 256*1024),
@@ -35,8 +35,11 @@ func TestTheSecretCacheDropsAnnotations(t *testing.T) {
 	if s.Annotations != nil {
 		t.Errorf("annotations kept in the cluster-wide Secret cache: %d of them, one holding the data in clear text", len(s.Annotations))
 	}
-	if s.Labels["app"] != "billing" {
-		t.Error("labels must stay for label-scoped lists")
+	if s.Labels[LabelSessionName] != "s" {
+		t.Error("podtrace labels must stay for label-scoped lists")
+	}
+	if _, kept := s.Labels["padding"]; kept {
+		t.Error("a label the operator never reads was cached")
 	}
 }
 

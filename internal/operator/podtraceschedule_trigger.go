@@ -344,7 +344,7 @@ func (r *PodTraceScheduleReconciler) reconcileTrigger(ctx context.Context, sch *
 	}
 	if len(deniedNamespaces) > 0 {
 		r.setCondition(sch, ConditionDegraded, metav1.ConditionFalse, "SomeNamespacesDenied",
-			crossNamespaceDeniedMessage(sch.Namespace, deniedNamespaces))
+			crossNamespaceDeniedMessage(sch.Namespace, deniedNamespaces, podtracev1alpha1.NamespacesNamedBy(sch.Spec.Trigger.NamespaceSelector)))
 	} else {
 		r.setCondition(sch, ConditionDegraded, metav1.ConditionFalse, "Reconciled", "")
 	}
