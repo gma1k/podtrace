@@ -19,8 +19,16 @@ import (
 // is found the way RFC 7050 describes: the AAAA records DNS64 synthesises
 // for ipv4only.arpa embed that name's two well-known IPv4 addresses under
 // the prefix in use.
+//
+// The name is rooted (trailing dot) so the resolver asks for it as written.
+// A relative name with fewer dots than the resolver's ndots (5 in a pod
+// using cluster DNS) is first tried under each search domain, and
+// ipv4only.arpa.svc.cluster.local is Service "ipv4only" in namespace
+// "arpa": whoever controls that namespace could answer with AAAA records of
+// their choosing and plant a prefix that turns guarded addresses into ones
+// judged only by an embedded IPv4 address.
 const (
-	nat64DiscoveryName = "ipv4only.arpa"
+	nat64DiscoveryName = "ipv4only.arpa."
 
 	nat64LookupTimeout = 5 * time.Second
 

@@ -4,24 +4,24 @@ import "testing"
 
 func TestTheSpanQueueShareShrinksAsExportersJoin(t *testing.T) {
 	b := newSpanQueueBudget(nodeSpanQueueBudget)
-	shares := []*spanQueueShare{b.join()}
+	shares := []*spanQueueShare{sending(b, "tenant")}
 	if got := shares[0].limit(); got != maxSpanQueuePerExporter {
 		t.Fatalf("one exporter may hold %d, want the full SDK queue %d", got, maxSpanQueuePerExporter)
 	}
 	for len(shares) < nodeSpanQueueBudget/maxSpanQueuePerExporter {
-		shares = append(shares, b.join())
+		shares = append(shares, sending(b, "tenant"))
 	}
 	if got := shares[0].limit(); got != maxSpanQueuePerExporter {
 		t.Fatalf("%d exporters may hold %d each, want still %d", len(shares), got, maxSpanQueuePerExporter)
 	}
 	for len(shares) < 2*nodeSpanQueueBudget/maxSpanQueuePerExporter {
-		shares = append(shares, b.join())
+		shares = append(shares, sending(b, "tenant"))
 	}
 	if got := shares[0].limit(); got != maxSpanQueuePerExporter/2 {
 		t.Fatalf("%d exporters may hold %d each, want %d", len(shares), got, maxSpanQueuePerExporter/2)
 	}
 	for len(shares) < 4000 {
-		shares = append(shares, b.join())
+		shares = append(shares, sending(b, "tenant"))
 	}
 	if got := shares[0].limit(); got != minSpanQueuePerExporter {
 		t.Fatalf("%d exporters may hold %d each, want the floor %d", len(shares), got, minSpanQueuePerExporter)
@@ -36,7 +36,7 @@ func TestTheSpanQueueShareShrinksAsExportersJoin(t *testing.T) {
 
 func TestASpanQueueShareRefusesWhenFullAndRecoversOnRelease(t *testing.T) {
 	b := newSpanQueueBudget(int64(minSpanQueuePerExporter))
-	s := b.join()
+	s := b.join("tenant")
 	for i := 0; i < minSpanQueuePerExporter; i++ {
 		if !s.acquire() {
 			t.Fatalf("span %d refused below the limit", i)
@@ -57,10 +57,10 @@ func TestASpanQueueShareRefusesWhenFullAndRecoversOnRelease(t *testing.T) {
 
 func TestLeavingTwiceGivesTheShareBackOnce(t *testing.T) {
 	b := newSpanQueueBudget(nodeSpanQueueBudget)
-	a, other := b.join(), b.join()
+	a, other := b.join("tenant"), b.join("tenant")
 	a.leave()
 	a.leave()
-	if got := b.exporters.Load(); got != 1 {
+	if got := b.exporterCount(); got != 1 {
 		t.Fatalf("exporters = %d after one exporter left twice, want 1", got)
 	}
 	other.leave()
@@ -68,7 +68,7 @@ func TestLeavingTwiceGivesTheShareBackOnce(t *testing.T) {
 
 func TestANilBudgetPlacesNoBound(t *testing.T) {
 	var b *spanQueueBudget
-	s := b.join()
+	s := b.join("tenant")
 	if s != nil {
 		t.Fatal("a nil budget handed out a share")
 	}

@@ -57,25 +57,28 @@ func NAT64Prefixes() []netip.Prefix {
 // IsBlocked reports whether ip is cloud-metadata / link-local
 // (169.254.0.0/16, fe80::/10), a known metadata host outside that range, the
 // unspecified address, or multicast. An IPv4 address embedded in a NAT64 or
-// IPv4-compatible IPv6 address is judged as the IPv4 address it reaches;
-// IPv4-mapped forms are covered by net.IP itself. A nil ip is blocked.
+// IPv4-compatible IPv6 address is also judged as the IPv4 address it
+// reaches; IPv4-mapped forms are covered by net.IP itself. A nil ip is
+// blocked.
+//
+// The address itself is always judged first: a NAT64 prefix only adds the
+// embedded IPv4 address's verdict, so a prefix that happens to cover a
+// metadata host or link-local range (discovered or planted) can never make
+// that address reachable.
 func IsBlocked(ip net.IP) bool {
-	if ip == nil {
+	if ip == nil || blockedAsIs(ip) {
 		return true
 	}
-	if v4s := EmbeddedIPv4s(ip); len(v4s) > 0 {
-		return slices.ContainsFunc(v4s, IsBlocked)
-	}
+	return slices.ContainsFunc(EmbeddedIPv4s(ip), IsBlocked)
+}
+
+// blockedAsIs judges ip as the address it is, without translation.
+func blockedAsIs(ip net.IP) bool {
 	if ip.IsUnspecified() || ip.IsMulticast() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true
 	}
-	for _, m := range metadataHosts {
-		if ip.Equal(m) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(metadataHosts, ip.Equal)
 }
 
 // EmbeddedIPv4s returns the IPv4 addresses an IPv6 address may reach through

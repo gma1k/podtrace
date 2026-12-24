@@ -157,6 +157,9 @@ func (e *engine) Run(ctx context.Context, targets <-chan TargetSet) error {
 // applyTargets reconciles the engine's view of attached cgroups with the
 // requested TargetSet via a single backend snapshot replace.
 func (e *engine) applyTargets(set TargetSet) error {
+	if applied, ok := e.cfg.Observer.(TargetsAppliedObserver); ok {
+		defer applied.OnTargetsApplied()
+	}
 	desired := make(map[string]Target, len(set))
 	snapshot := make([]CgroupTarget, 0, len(set))
 	for _, t := range set {

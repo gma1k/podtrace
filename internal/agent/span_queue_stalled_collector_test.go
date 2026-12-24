@@ -77,9 +77,6 @@ func TestManyPodTracesAgainstAStalledCollectorShareOneSpanBudget(t *testing.T) {
 	var held int64
 	for _, e := range exporters {
 		h := e.queue.held.Load()
-		if h > limit {
-			t.Fatalf("%s holds %d spans, over its share of %d", e.cr, h, limit)
-		}
 		held += h
 		if got := testutil.ToFloat64(metrics.SpansBatched.WithLabelValues(e.cr.Namespace, e.cr.Name)); got != eventsEach {
 			t.Fatalf("%s spans_batched_total = %v, want every event counted (%d)", e.cr, got, eventsEach)
@@ -88,8 +85,11 @@ func TestManyPodTracesAgainstAStalledCollectorShareOneSpanBudget(t *testing.T) {
 			t.Fatalf("%s error_rate trips = %v, want %d: a refused span still trips its threshold", e.cr, got, eventsEach)
 		}
 	}
-	if held > podTraces*limit {
-		t.Fatalf("the node holds %d spans, want at most %d", held, podTraces*limit)
+	if bound := budget.total + podTraces*int64(minSpanQueuePerExporter); held > bound {
+		t.Fatalf("the node holds %d spans, want at most the budget plus every floor (%d)", held, bound)
+	}
+	if got := budget.held.Load(); got != held {
+		t.Fatalf("the budget counts %d held spans, the exporters hold %d", got, held)
 	}
 
 	var closing sync.WaitGroup
@@ -97,7 +97,7 @@ func TestManyPodTracesAgainstAStalledCollectorShareOneSpanBudget(t *testing.T) {
 		closing.Go(func() { _ = e.Close(context.Background()) })
 	}
 	closing.Wait()
-	if got := budget.exporters.Load(); got != 0 {
+	if got := budget.exporterCount(); got != 0 {
 		t.Fatalf("%d exporters still share the budget after all closed", got)
 	}
 }
@@ -152,7 +152,7 @@ func TestAHealthyCollectorGetsEverySpanAndTheShareEmpties(t *testing.T) {
 	if err := e.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if got := budget.exporters.Load(); got != 0 {
+	if got := budget.exporterCount(); got != 0 {
 		t.Fatalf("exporters = %d after Close", got)
 	}
 }
