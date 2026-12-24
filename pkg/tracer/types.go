@@ -86,6 +86,14 @@ type ExporterPanicObserver interface {
 	OnExporterPanic(exporter string, recovered any, stack []byte)
 }
 
+// TargetsAppliedObserver is an optional capability an EngineObserver may
+// also implement, told each time the engine has finished with a TargetSet:
+// applied it, found nothing to change, or reported through
+// TargetErrorObserver why the backend refused part of it.
+type TargetsAppliedObserver interface {
+	OnTargetsApplied()
+}
+
 type EventDropObserver interface {
 	OnEventsDropped(reason string, n int)
 }

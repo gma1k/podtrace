@@ -120,9 +120,31 @@ Result: overlapping CRs share kernel resources, do not double-trace, and
 each independently reports `totalEvents` on its own `nodeStatus`.
 
 Each CR's exporter queues spans between capture and delivery. The agent
-shares one budget of 32768 queued spans across every exporter on the node:
-each may hold up to 2048 (the OpenTelemetry SDK's queue), and once more than
-16 exporters share the node, each holds an equal part, never less than 64. A
+shares one budget of 32768 queued spans across the exporters on the node that
+are sending, fairly between namespaces first and then between the CRs of each
+namespace:
+
+- An exporter counts as sending from its first span until it has held
+  nothing and received nothing for 30 seconds. A CR whose pods produce no
+  events takes no part of the budget, and its next span gives it its share
+  at once.
+- Each sending exporter may hold up to 2048 spans (the OpenTelemetry SDK's
+  queue) and never fewer than 64.
+- Every namespace with a sending CR on the node gets an equal part of the
+  budget. A namespace that cannot use its whole part leaves the rest to the
+  others.
+- Within a namespace, its part is split equally between its sending CRs.
+- Beyond its 64-span floor, an exporter takes another span only while the
+  node as a whole is under the budget, so the node never holds more than
+  the budget plus 64 spans per exporter.
+
+Many PodTraces in one namespace therefore shrink only that namespace's
+shares, never another tenant's, and many PodTraces that match quiet pods
+(for example an ApplicationTrace fan-out) do not shrink the busy ones.
+
+An exporter whose share is too small to fill a 128-span batch sends as soon
+as it holds half its share, instead of waiting for the 2-second batch
+timeout, so a small share still delivers at the collector's pace. A
 collector that stops answering fills only its own CR's part. Spans that do
 not fit are counted in `podtrace_agent_spans_batched_total` and never in
 `spans_delivered_total`, as with an SDK queue overflow. On a shared cluster,

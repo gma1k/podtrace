@@ -297,7 +297,10 @@ its next occurrence, an issue activation never is.
 Every dropped occurrence is counted in
 `podtrace_agent_alerts_rate_limited_total{reason}`, where `reason` is
 `namespace_rate_limit` or `node_rate_limit` for the external receivers, or
-`event_namespace_rate_limit` for trigger Events. A dropped alert is not
+`event_namespace_rate_limit` for trigger Events. `event_duplicate` counts a
+trigger Event the agent did not write because the same alert, on the same pod,
+container and resource (cpu or memory saturation are separate), was written in
+the last 30 seconds. A dropped alert is not
 suppressed: it is tried again the next time it occurs. During a sustained
 storm the counter therefore climbs with every occurrence, so read its rate,
 not its value, as the size of the storm.

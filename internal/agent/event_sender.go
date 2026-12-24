@@ -9,8 +9,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/gma1k/podtrace/internal/alerting"
 )
+
+// alertDropEventDuplicate is the alerts_rate_limited_total reason for an
+// Event the sink did not write because the same alert was written moments
+// before.
+const alertDropEventDuplicate = "event_duplicate"
 
 // alertEventSender is an alerting.Sender that records each alert as a
 // Kubernetes Event on the alert's pod.
@@ -18,6 +25,8 @@ type alertEventSender struct {
 	client   client.Client
 	nowFn    func() time.Time
 	throttle time.Duration
+
+	throttled prometheus.Counter
 
 	mu   sync.Mutex
 	last map[string]time.Time
@@ -30,6 +39,14 @@ func newAlertEventSender(c client.Client) *alertEventSender {
 		throttle: 30 * time.Second,
 		last:     map[string]time.Time{},
 	}
+}
+
+// countThrottledIn counts each Event the throttle holds back in metrics.
+func (s *alertEventSender) countThrottledIn(metrics *Metrics) *alertEventSender {
+	if metrics != nil && metrics.AlertsRateLimited != nil {
+		s.throttled = metrics.AlertsRateLimited.WithLabelValues(alertDropEventDuplicate)
+	}
+	return s
 }
 
 func (s *alertEventSender) Name() string { return "kubernetes-event" }
@@ -48,6 +65,9 @@ func (s *alertEventSender) Send(ctx context.Context, alert *alerting.Alert) erro
 		return nil
 	}
 	if s.throttledDuplicate(alert, now) {
+		if s.throttled != nil {
+			s.throttled.Inc()
+		}
 		return nil
 	}
 	s.bindToPod(ctx, event)
@@ -70,11 +90,11 @@ func (s *alertEventSender) bindToPod(ctx context.Context, event *corev1.Event) {
 	event.InvolvedObject.APIVersion = "v1"
 }
 
-// throttledDuplicate reports whether an identical (pod, source, severity,
-// code) alert was emitted within the throttle window, and otherwise records
-// this emission.
+// throttledDuplicate reports whether an identical alert was emitted within
+// the throttle window, and otherwise records this emission.
 func (s *alertEventSender) throttledDuplicate(alert *alerting.Alert, now time.Time) bool {
-	key := alert.Namespace + "/" + alert.PodName + "|" + alert.Source + "|" + string(alert.Severity) + "|" + alert.ErrorCode
+	key := alert.Namespace + "/" + alert.PodName + "|" + alert.Source + "|" + string(alert.Severity) + "|" + alert.ErrorCode +
+		"|" + contextText(alert.Context, "container") + "|" + contextText(alert.Context, "resource")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if last, ok := s.last[key]; ok && now.Sub(last) < s.throttle {
@@ -87,4 +107,13 @@ func (s *alertEventSender) throttledDuplicate(alert *alerting.Alert, now time.Ti
 		}
 	}
 	return false
+}
+
+// contextText is alert context field name as text, or "" when it is unset.
+func contextText(ctx map[string]interface{}, name string) string {
+	v, ok := ctx[name]
+	if !ok || v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
 }

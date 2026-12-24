@@ -118,7 +118,7 @@ func newSDKEventExporter(name string, cr CRKey, b *BundlePayload, spanExporter s
 		return nil, fmt.Errorf("build resource: %w", err)
 	}
 
-	queue := cfg.queues.join()
+	queue := cfg.queues.join(cr.Namespace)
 	observed := &deliveryObservingExporter{
 		inner:    spanExporter,
 		cr:       cr,
@@ -132,7 +132,7 @@ func newSDKEventExporter(name string, cr CRKey, b *BundlePayload, spanExporter s
 
 	bsp := sdktrace.NewBatchSpanProcessor(observed,
 		sdktrace.WithMaxQueueSize(maxSpanQueuePerExporter),
-		sdktrace.WithMaxExportBatchSize(128),
+		sdktrace.WithMaxExportBatchSize(spanExportBatchSize),
 		sdktrace.WithBatchTimeout(2*time.Second),
 		sdktrace.WithExportTimeout(config.TracingExporterTimeout),
 	)
@@ -615,6 +615,8 @@ type countingSpanProcessor struct {
 	cr      CRKey
 	metrics *Metrics
 	queue   *spanQueueShare
+
+	flushing atomic.Bool
 }
 
 func (p *countingSpanProcessor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
@@ -622,13 +624,33 @@ func (p *countingSpanProcessor) OnStart(parent context.Context, s sdktrace.ReadW
 }
 
 // OnEnd hands a sampled span on only while the exporter's share of the
-// node-wide queue budget has room.
+// node-wide queue budget has room, and starts sending early when the share
+// is too small for the processor ever to fill a batch on its own.
 func (p *countingSpanProcessor) OnEnd(s sdktrace.ReadOnlySpan) {
 	p.metrics.ObserveSpanBatched(p.cr, 1)
 	if s.SpanContext().IsSampled() && !p.queue.acquire() {
 		return
 	}
 	p.inner.OnEnd(s)
+	if p.queue.wantsFlush() && p.flushing.CompareAndSwap(false, true) {
+		go p.flushWhileWanted()
+	}
+}
+
+// flushWhileWanted sends the processor's batch until the share is empty, or
+// a send gave back no room (a stalled collector, or a processor already shut
+// down).
+func (p *countingSpanProcessor) flushWhileWanted() {
+	defer p.flushing.Store(false)
+	for {
+		before := p.queue.released.Load()
+		ctx, cancel := context.WithTimeout(context.Background(), config.TracingExporterTimeout)
+		_ = p.inner.ForceFlush(ctx)
+		cancel()
+		if p.queue.held.Load() == 0 || p.queue.released.Load() == before {
+			return
+		}
+	}
 }
 
 func (p *countingSpanProcessor) Shutdown(ctx context.Context) error { return p.inner.Shutdown(ctx) }

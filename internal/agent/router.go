@@ -29,7 +29,8 @@ type Router struct {
 
 	onRulesChanged func(hasRules bool)
 
-	published bool
+	published   bool
+	publishedCh chan struct{}
 }
 
 // FollowRestartedContainers lets the router hand a CR the events of a
@@ -94,6 +95,9 @@ func (r *Router) Publish(rules []CRRule) *sync.WaitGroup {
 	}
 
 	r.rules = cp
+	if !r.published {
+		close(r.publishedSignalLocked())
+	}
 	r.published = true
 	if r.onRulesChanged != nil {
 		r.onRulesChanged(len(cp) > 0)
@@ -145,6 +149,21 @@ func (r *Router) Published() bool {
 	return r.published
 }
 
+// PublishedSignal is closed once the first rule set is published.
+func (r *Router) PublishedSignal() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.publishedSignalLocked()
+}
+
+// publishedSignalLocked makes the signal on first use.
+func (r *Router) publishedSignalLocked() chan struct{} {
+	if r.publishedCh == nil {
+		r.publishedCh = make(chan struct{})
+	}
+	return r.publishedCh
+}
+
 func (r *Router) RulesSnapshot() []CRRule {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -178,6 +197,11 @@ func (r *Router) Export(ctx context.Context, batch []*events.Event) error {
 
 	enrichBatch(enricher, batch)
 
+	var lookupParent func(uint64) (uint64, bool)
+	if parentOf != nil {
+		lookupParent = (&batchParents{lookup: parentOf}).of
+	}
+
 	for _, ev := range batch {
 		if ev == nil {
 			continue
@@ -188,7 +212,7 @@ func (r *Router) Export(ctx context.Context, batch []*events.Event) error {
 			if rules[i].Err != nil || rules[i].Exporter == nil {
 				continue
 			}
-			if !matchRule(&rules[i], ev, parentOf) {
+			if !matchRule(&rules[i], ev, lookupParent) {
 				continue
 			}
 			filtered[i] = append(filtered[i], ev)
@@ -234,6 +258,30 @@ func (r *Router) Close(ctx context.Context) error {
 	}
 	closing.Wait()
 	return nil
+}
+
+// batchParents remembers, for one batch, the inherited parent of each cgroup
+// it looked up.
+type batchParents struct {
+	lookup func(uint64) (uint64, bool)
+	seen   map[uint64]inheritedParent
+}
+
+type inheritedParent struct {
+	id uint64
+	ok bool
+}
+
+func (b *batchParents) of(cgroupID uint64) (uint64, bool) {
+	if p, ok := b.seen[cgroupID]; ok {
+		return p.id, p.ok
+	}
+	parent, ok := b.lookup(cgroupID)
+	if b.seen == nil {
+		b.seen = map[uint64]inheritedParent{}
+	}
+	b.seen[cgroupID] = inheritedParent{id: parent, ok: ok}
+	return parent, ok
 }
 
 // matchRule decides whether an event is forwarded to a given CR's

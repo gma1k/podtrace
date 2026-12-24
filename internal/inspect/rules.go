@@ -351,7 +351,7 @@ func saturationRule() Rule {
 		Query: `max by (namespace, workload, resource) (podtrace_workload_resource_utilization_percent)`,
 		Eval: func(w Window, t Thresholds) []detector.Issue {
 			var issues []detector.Issue
-			for _, s := range w.Gauges(familyUtilization) {
+			for _, s := range highestPerResource(w.Gauges(familyUtilization)) {
 				pct := int(s.Value)
 				severity, firing := detector.SeverityForUtilization(pct,
 					t.UtilizationWarn, t.UtilizationCritical, t.UtilizationEmergency)
@@ -380,6 +380,31 @@ func saturationRule() Rule {
 			return issues
 		},
 	}
+}
+
+// highestPerResource keeps, as the rule's query does, one utilization sample
+// per (namespace, workload, pod, resource): the highest.
+func highestPerResource(samples []Sample) []Sample {
+	type key struct{ namespace, workload, pod, resource string }
+	index := map[key]int{}
+	out := make([]Sample, 0, len(samples))
+	for _, s := range samples {
+		k := key{s.Namespace, s.Workload, s.Pod, s.Label("resource")}
+		i, seen := index[k]
+		if !seen {
+			index[k] = len(out)
+			out = append(out, s)
+			continue
+		}
+		if s.Value > out[i].Value || (s.Value == out[i].Value && unnamedContainer(out[i].Container) && !unnamedContainer(s.Container)) {
+			out[i] = s
+		}
+	}
+	return out
+}
+
+func unnamedContainer(name string) bool {
+	return name == "" || name == "unknown"
 }
 
 // acquireLatencyRule fires when callers are spending real time getting a

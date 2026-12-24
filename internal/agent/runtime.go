@@ -148,19 +148,20 @@ func Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("build manager: %w", err)
 	}
 
-	if config.AlertingEnabled && config.AlertEventsEnabled {
-		if am := alerting.GetGlobalManager(); am != nil {
-			am.EnsureEnabledWithSender(newAlertEventSender(mgr.GetClient()))
-			logger.Info("kubernetes-event alert sink enabled (flight recorder trigger source)")
-		}
-	}
-
 	stats := newPerCRStats()
 	enricher := NewPodEnricher()
 	router := NewRouter(stats).WithEnricher(enricher)
 	probeSrv := NewProbeServer(opts.HealthAddr, StallWindowFor(opts.StatusReportInterval))
 	metrics := NewMetrics()
 	metrics.SetIdentity(opts.NodeName, opts.TracerConfigName)
+
+	alertEvents := newAlertEventSender(mgr.GetClient()).countThrottledIn(metrics)
+	if config.AlertingEnabled && config.AlertEventsEnabled {
+		if am := alerting.GetGlobalManager(); am != nil {
+			am.EnsureEnabledWithSender(alertEvents)
+			logger.Info("kubernetes-event alert sink enabled (flight recorder trigger source)")
+		}
+	}
 	countRateLimitedAlerts(alerting.GetGlobalManager(), metrics)
 
 	probes.SetAttachObserver(&attachMetricsObserver{metrics: metrics})
@@ -188,8 +189,9 @@ func Run(ctx context.Context, opts Options) error {
 	if expErr != nil {
 		return expErr
 	}
+	engineObserver := newReadinessEngineObserver(metrics.EngineObserver())
 	engine, err := tracer.NewEngine(backend, exporters, tracer.Config{
-		Observer: metrics.EngineObserver(),
+		Observer: engineObserver,
 	})
 	if err != nil {
 		return fmt.Errorf("build tracer engine: %w", err)
@@ -229,7 +231,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	inspections := startInspectionEngine(metrics, metricsSink,
-		enricherPodResolver(enricher), newAlertEventSender(mgr.GetClient()), logger)
+		enricherPodResolver(enricher), alertEvents, logger)
 
 	g, gctx := errgroup.WithContext(ctx)
 
@@ -251,8 +253,7 @@ func Run(ctx context.Context, opts Options) error {
 		if err := cacheSyncError(mgr.GetCache().WaitForCacheSync(gctx), gctx.Err()); err != nil {
 			return err
 		}
-		probeSrv.MarkReady()
-		logger.Info("agent ready")
+		markReadyOnceRouting(gctx, router.PublishedSignal(), engineObserver.applied, probeSrv, logger)
 		return nil
 	})
 

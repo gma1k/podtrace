@@ -18,8 +18,9 @@ import (
 //     reconcile loop has not stalled". Returns 200 while the writer
 //     updates a liveness timestamp within the grace window.
 //   - /readyz is stricter: "the agent is ready to route events". This
-//     flips true only after the initial informer sync + tracer attach
-//     have completed; returns 503 before then.
+//     flips true only after the initial informer sync, the first published
+//     rule set (a node with no PodTrace publishes an empty one at startup)
+//     and the engine's first applied target set; returns 503 before then.
 //
 // The two are wired separately so slow initial sync does not get the
 // DaemonSet pod killed by the liveness probe.
