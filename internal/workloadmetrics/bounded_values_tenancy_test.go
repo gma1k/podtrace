@@ -51,7 +51,7 @@ func TestOneNamespacesMethodChurnDoesNotFoldAnothersRPCMethods(t *testing.T) {
 	}
 	export(t, sink, grpcCall("shop", "/shop.Cart/Checkout"))
 
-	if got := rpcMethodsIn(t, reg, "shop"); !got["/shop.Cart/Checkout"] {
+	if got := rpcMethodsIn(t, reg, "shop"); !got["shop.Cart/Checkout"] {
 		t.Errorf("shop's rpc_method values = %v; another namespace's 20 methods folded it into %q",
 			got, boundedValuesPlaceholder)
 	}
@@ -70,7 +70,7 @@ func TestAReapedMethodGivesItsSlotBack(t *testing.T) {
 	sink.Reap(30 * time.Minute)
 	export(t, sink, grpcCall("shop", "/new.Service/Live"))
 
-	if got := rpcMethodsIn(t, reg, "shop"); !got["/new.Service/Live"] {
+	if got := rpcMethodsIn(t, reg, "shop"); !got["new.Service/Live"] {
 		t.Errorf("rpc_method values after the old method was reaped = %v; its slot was never freed", got)
 	}
 }

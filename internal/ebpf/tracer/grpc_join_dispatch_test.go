@@ -110,7 +110,7 @@ func TestAMainRingRecordGoesThroughTheJoinOnlyWhileTheDecoderRuns(t *testing.T) 
 		t.Fatalf("a malformed record was dispatched: %v", got)
 	}
 	tr.handleEventRecord(context.Background(), probeRecord(t, 1), ch, nil, joinCounters(), now)
-	if got := drain(ch); len(got) != 1 || got[0].L7Conn != joinConn || got[0].L7Stream != 1 {
+	if got := drain(ch); len(got) != 1 || got[0].L7Conn != joinConn || got[0].L7Stream != 1 || !got[0].GRPC {
 		t.Fatalf("without a decoder the probe event was not dispatched as it is: %v", got)
 	}
 	tr.h2Decoder = h2decode.New()

@@ -39,7 +39,7 @@ import (
 
 const (
 	semconvHTTPDuration = "http_server_request_duration_seconds"
-	semconvRPCDuration  = "rpc_server_duration_seconds"
+	semconvRPCDuration  = "rpc_server_call_duration_seconds"
 	semconvDBDuration   = "db_client_operation_duration_seconds"
 )
 
@@ -78,7 +78,7 @@ func newSemconvCollectors(native bool, limit int) *semconvCollectors {
 		rpcDuration: prometheus.NewHistogramVec(
 			semconvHistogramOpts(semconvRPCDuration,
 				"Duration of inbound RPC calls, in OpenTelemetry semantic-convention form.", native),
-			withSemconvIdentity("rpc_system", "rpc_method"),
+			withSemconvIdentity("rpc_system_name", "rpc_method"),
 		),
 		dbDuration: prometheus.NewHistogramVec(
 			semconvHistogramOpts(semconvDBDuration,
@@ -186,15 +186,16 @@ func semconvIdentity(meta events.K8sMetadata) []string {
 // network.protocol.name expects: the protocol, lowercased, without a
 // version suffix baked into the name.
 func networkProtocolName(e *events.Event) string {
-	switch protocolLabel(e) {
+	if e.Type != events.EventHTTPResp && e.Type != events.EventHTTPReq {
+		return "unknown"
+	}
+	switch httpVersionLabel(e) {
 	case "http3":
 		return "http/3"
 	case "http2":
 		return "http/2"
-	case "http":
-		return "http/1.1"
 	default:
-		return "unknown"
+		return "http/1.1"
 	}
 }
 
@@ -205,12 +206,12 @@ func statusCodeLabel(e *events.Event) string {
 	if code, ok := e.ResponseStatus(); ok {
 		return strconv.Itoa(code)
 	}
-	return "0"
+	return ""
 }
 
 // rpcSystem and dbSystem map an event to the convention's system value.
 func rpcSystem(t events.EventType) string {
-	if t == events.EventGRPCMethod {
+	if t == events.EventGRPCMethod || t == events.EventHTTPResp {
 		return "grpc"
 	}
 	return "unknown"
@@ -227,6 +228,16 @@ func dbSystem(t events.EventType) string {
 	default:
 		return "unknown"
 	}
+}
+
+// rpcMethod renders semconv's rpc.method, "package.Service/Method": the gRPC
+// :path without its leading slash, or the convention's "_OTHER" when the path
+// was not recovered.
+func rpcMethod(e *events.Event) string {
+	if method := strings.TrimPrefix(firstLine(e.GRPCMethod()), "/"); method != "" {
+		return method
+	}
+	return "_OTHER"
 }
 
 // dbOperationName renders semconv's db.operation.name. Redis and Memcached
@@ -259,6 +270,9 @@ func httpRequestMethod(e *events.Event) string {
 	if e.HTTPMethod != "" {
 		return e.HTTPMethod
 	}
+	if e.GRPC {
+		return "POST"
+	}
 	return "_OTHER"
 }
 
@@ -270,7 +284,7 @@ type otlpIdentity struct {
 
 var semconvOTLPFamilies = map[string]otlpIdentity{
 	semconvHTTPDuration: {name: "http.server.request.duration", unit: "s"},
-	semconvRPCDuration:  {name: "rpc.server.duration", unit: "s"},
+	semconvRPCDuration:  {name: "rpc.server.call.duration", unit: "s"},
 	semconvDBDuration:   {name: "db.client.operation.duration", unit: "s"},
 }
 
@@ -281,7 +295,7 @@ var semconvOTLPAttributeKeys = map[string]string{
 	"http_request_method":       "http.request.method",
 	"http_response_status_code": "http.response.status_code",
 	"network_protocol_name":     "network.protocol.name",
-	"rpc_system":                "rpc.system",
+	"rpc_system_name":           "rpc.system.name",
 	"rpc_method":                "rpc.method",
 	"db_system_name":            "db.system.name",
 	"db_operation_name":         "db.operation.name",
@@ -310,8 +324,7 @@ func otlpIdentityFor(promName string) (string, string) {
 }
 
 // unitForPrometheusName reads the UCUM unit off the conventional
-// Prometheus suffix. Only suffixes podtrace actually emits are mapped;
-// an unrecognised one yields no unit rather than a wrong one.
+// Prometheus suffix.
 func unitForPrometheusName(name string) string {
 	trimmed := strings.TrimSuffix(name, "_total")
 	switch {

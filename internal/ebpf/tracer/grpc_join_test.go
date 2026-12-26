@@ -368,3 +368,16 @@ func TestEventsOfACallWithAnOwnerFollowIt(t *testing.T) {
 		t.Errorf("a named decoder event of a call the probes own was dispatched: %v", out)
 	}
 }
+
+func TestADecodedEventOnAGRPCGoConnectionIsMarkedAsGRPC(t *testing.T) {
+	now := time.Now()
+	c := activeJoin(now)
+	before := joinNamed(events.EventHTTPResp, 7)
+	c.decoded(before, now)
+	c.probe(joinProbe(events.EventHTTPReq, 9), now)
+	after := joinNamed(events.EventHTTPResp, 9)
+	c.decoded(after, now)
+	if before.GRPC || !after.GRPC {
+		t.Errorf("marked before the probes saw the connection = %v, after = %v; want false, true", before.GRPC, after.GRPC)
+	}
+}

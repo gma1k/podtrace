@@ -356,7 +356,7 @@ registry changes, so a rename cannot happen by accident.
 | `podtrace_inspections_dropped_total` | instances refused because the budget was full |
 | `podtrace_inspections_untriggerable_total` | activated issues for which no pod could be named, so they could not start a session |
 | `podtrace_agent_issue_pod_unresolved_total` | issues for which no pod could be resolved |
-| `podtrace_agent_alerts_rate_limited_total{reason}` | alerts dropped by the external receivers' per-namespace or per-node limit, by the trigger Events' per-namespace limit, or as a trigger Event repeated within 30 seconds (`event_duplicate`) (see [Alerting](alerting.md#rate-limiting)) |
+| `podtrace_agent_alerts_rate_limited_total{reason}` | alerts dropped by the external receivers' per-namespace or per-node limit, by an issue's share of the node limit, by the trigger Events' per-namespace limits, or as a trigger Event repeated within 30 seconds (`event_duplicate`) (see [Alerting](alerting.md#rate-limiting)) |
 
 Each agent also serves its active issues as JSON at `/issues` on the metrics
 port: id, severity, subject, the time each activated, its message as the
@@ -371,7 +371,11 @@ from its Events instead.
 An issue that worsens, warning to critical, is reported like an activation:
 it writes its own Event and counts as `transition="escalated"`, so a
 `PodTraceSchedule` whose `minSeverity` is the higher one starts a session from
-it. One that eases back changes its severity and nothing else.
+it. One that eases back changes its severity and nothing else. It is reported
+as worsening again only after it stayed below the reported severity for the
+rule's `For`, so a container that swings between 85% and 95% of its limit is
+reported once, not on every swing. Reaching a severity it had not been reported
+at is always reported at once.
 
 A resolved issue's `podtrace_issue_active` series is **deleted**, not set to 0.
 A series left at 0 keeps answering instant queries forever, so the issue list

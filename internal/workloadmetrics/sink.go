@@ -707,6 +707,13 @@ func (s *Sink) holdKernelExemplar(family string, labelValues []string, seconds f
 	s.kernelHist.holdExemplar(family, labelValues, seconds, ex, s.now())
 }
 
+// recordRPC observes one served gRPC call in the convention's RPC family.
+func (s *Sink) recordRPC(e *events.Event, namespace string, identity []string, seconds float64) {
+	method := s.sc.methodValues.bound(namespace, rpcMethod(e), s.now())
+	s.observe(e, s.sc.rpcDuration, semconvRPCDuration,
+		appendLabels(identity, rpcSystem(e.Type), method), seconds)
+}
+
 func (s *Sink) recordSemconv(e *events.Event, seconds float64) {
 	if s.sc == nil {
 		return
@@ -721,11 +728,12 @@ func (s *Sink) recordSemconv(e *events.Event, seconds float64) {
 	case events.EventHTTPResp:
 		s.observe(e, s.sc.httpDuration, semconvHTTPDuration,
 			appendLabels(id, httpRequestMethod(e), statusCodeLabel(e), networkProtocolName(e)), seconds)
+		if e.GRPC {
+			s.recordRPC(e, meta.Namespace, id, seconds)
+		}
 
 	case events.EventGRPCMethod:
-		method := s.sc.methodValues.bound(meta.Namespace, firstLine(e.Target), s.now())
-		s.observe(e, s.sc.rpcDuration, semconvRPCDuration,
-			appendLabels(id, rpcSystem(e.Type), method), seconds)
+		s.recordRPC(e, meta.Namespace, id, seconds)
 
 	case events.EventRedisCmd, events.EventMemcachedCmd, events.EventDBQuery:
 		op := s.sc.operationValues.bound(meta.Namespace, dbOperationName(e), s.now())

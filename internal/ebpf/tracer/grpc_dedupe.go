@@ -219,6 +219,9 @@ func (c *grpcDecodeCoverage) decoded(ev *events.Event, now time.Time) []*events.
 		return []*events.Event{ev}
 	}
 	conn.blind = false
+	if recent(conn.probe, now, grpcConnTTL) {
+		ev.GRPC = true
+	}
 	if anonymous {
 		conn.anonymous = now
 	} else {

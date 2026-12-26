@@ -396,8 +396,11 @@ type AgentAlertingSpec struct {
 	// RateLimitPerMinute caps the alerts one namespace sends per minute from
 	// one node. The webhook, Slack and Splunk receivers and the trigger
 	// Events each get a budget of this size, so a storm on one never empties
-	// the other. Issue activations are exempt from both budgets: each is
-	// raised once and never repeated. Unset means 10.
+	// the other. Issue activations, raised once and never repeated, use
+	// neither: their trigger Events have a separate budget five times this
+	// size, which applies with alerting off too, and nodeRateLimitPerMinute
+	// shares them out between namespaces.
+	// Unset means 10.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=10000
 	// +optional
@@ -406,9 +409,11 @@ type AgentAlertingSpec struct {
 	// NodeRateLimitPerMinute caps the alerts one node sends per minute to the
 	// webhook, Slack and Splunk receivers together, issue activations
 	// included. Recurring alerts may use nine tenths of it; the last tenth is
-	// kept for issue activations, which are never retried. An alert this cap
-	// drops does not spend its namespace's budget. Trigger Events are not
-	// counted against it. Unset means 60.
+	// kept for issue activations, which are never retried. One namespace's
+	// issue activations may hold only as many places as are still free, so
+	// at most half, which leaves room for another's. An alert this cap drops
+	// does not spend its namespace's budget. Trigger Events are not counted
+	// against it. Unset means 60.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=10000
 	// +optional

@@ -90,21 +90,25 @@ func TestBuildAgentDaemonSetSpec_AlertingIgnoresANonPositiveBudget(t *testing.T)
 	}
 }
 
-func TestBuildAgentDaemonSetSpec_AlertingDisabledOmitsFloorAndBudgets(t *testing.T) {
-	perNamespace := int32(20)
+func TestBuildAgentDaemonSetSpec_AlertingDisabledKeepsOnlyTheIssueEventBudget(t *testing.T) {
+	perNamespace, perNode := int32(20), int32(120)
 	spec := buildAgentDaemonSetSpec(tc(func(x *podtracev1alpha1.TracerConfig) {
 		x.Spec.Agent.Alerting = &podtracev1alpha1.AgentAlertingSpec{
-			Enabled:            false,
-			MinSeverity:        "critical",
-			RateLimitPerMinute: &perNamespace,
+			Enabled:                false,
+			MinSeverity:            "critical",
+			RateLimitPerMinute:     &perNamespace,
+			NodeRateLimitPerMinute: &perNode,
 		}
 	}), "podtrace-system")
 
 	env := spec.Template.Spec.Containers[0].Env
-	for _, name := range []string{"PODTRACE_ALERT_MIN_SEVERITY", "PODTRACE_ALERT_RATE_LIMIT"} {
+	for _, name := range []string{"PODTRACE_ALERTING_ENABLED", "PODTRACE_ALERT_MIN_SEVERITY", "PODTRACE_ALERT_NODE_RATE_LIMIT"} {
 		if _, ok := envValue(env, name); ok {
 			t.Errorf("%s must be absent when alerting is disabled", name)
 		}
+	}
+	if v, _ := envValue(env, "PODTRACE_ALERT_RATE_LIMIT"); v != "20" {
+		t.Errorf("PODTRACE_ALERT_RATE_LIMIT = %q, want 20: issue activations write trigger Events with alerting off", v)
 	}
 }
 

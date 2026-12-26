@@ -55,6 +55,7 @@ type Engine struct {
 	pending map[string]time.Time
 	active  map[string]detector.Issue
 	since   map[string]time.Time
+	told    map[string]toldSeverity
 	causes  map[detector.IssueRef][]detector.Cause
 	edges   []Edge
 
@@ -65,6 +66,13 @@ type Engine struct {
 	trackedActive prometheus.Gauge
 	budgetDropped prometheus.Counter
 	untriggerable prometheus.Counter
+}
+
+// toldSeverity is the severity the observer last heard for an active issue,
+// and since when the issue has been below it.
+type toldSeverity struct {
+	severity   alerting.AlertSeverity
+	easedSince time.Time
 }
 
 // New builds an Engine and registers its metrics.
@@ -94,6 +102,7 @@ func New(opts Options) (*Engine, error) {
 		pending:    map[string]time.Time{},
 		active:     map[string]detector.Issue{},
 		since:      map[string]time.Time{},
+		told:       map[string]toldSeverity{},
 
 		issueActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "podtrace_issue_active",
@@ -283,18 +292,18 @@ func (e *Engine) applyHoldTime(firing map[string]detector.Issue, forDuration map
 
 		if previous, ok := e.active[key]; ok {
 			e.active[key] = issue
-			if previous.Severity == issue.Severity {
-				continue
+			if previous.Severity != issue.Severity {
+				e.setInactive(previous)
+				e.setActive(issue)
 			}
-			e.setInactive(previous)
-			e.setActive(issue)
-			if alerting.SeverityLevel(issue.Severity) < alerting.SeverityLevel(previous.Severity) {
+			if !e.worsened(key, issue.Severity, forDuration[key], now) {
 				continue
 			}
 			e.transitions.WithLabelValues(string(issue.ID), "escalated").Inc()
 		} else {
 			e.active[key] = issue
 			e.since[key] = now
+			e.told[key] = toldSeverity{severity: issue.Severity}
 			e.setActive(issue)
 			e.transitions.WithLabelValues(string(issue.ID), "activated").Inc()
 		}
@@ -302,6 +311,36 @@ func (e *Engine) applyHoldTime(firing map[string]detector.Issue, forDuration map
 		activated = append(activated, issue)
 	}
 	return activated
+}
+
+// worsened reports whether an active issue is now more severe than the
+// observer was told.
+func (e *Engine) worsened(key string, severity alerting.AlertSeverity, hold time.Duration, now time.Time) bool {
+	told := e.told[key]
+	level, toldLevel := alerting.SeverityLevel(severity), alerting.SeverityLevel(told.severity)
+	switch {
+	case level > toldLevel:
+		e.told[key] = toldSeverity{severity: severity}
+		return true
+	case level == toldLevel:
+		told.easedSince = time.Time{}
+	default:
+		if told.easedSince.IsZero() {
+			told.easedSince = now
+		}
+		if now.Sub(told.easedSince) >= hold {
+			told = toldSeverity{severity: severity}
+		}
+	}
+	e.told[key] = told
+	return false
+}
+
+// forgetActive drops what is kept about an active issue.
+func (e *Engine) forgetActive(key string) {
+	delete(e.active, key)
+	delete(e.since, key)
+	delete(e.told, key)
 }
 
 // admit tracks the issue instances that start firing, within the budget.
@@ -388,8 +427,7 @@ func (e *Engine) evictOverShare(firing map[string]detector.Issue, held map[strin
 	delete(e.pending, chosen)
 	held[victim]--
 	if issue, active := e.active[chosen]; active {
-		delete(e.active, chosen)
-		delete(e.since, chosen)
+		e.forgetActive(chosen)
 		e.setInactive(issue)
 		e.transitions.WithLabelValues(string(issue.ID), "evicted").Inc()
 	}
@@ -431,8 +469,7 @@ func (e *Engine) clearResolved(firing map[string]detector.Issue) []detector.Issu
 			continue
 		}
 		issue := e.active[key]
-		delete(e.active, key)
-		delete(e.since, key)
+		e.forgetActive(key)
 		e.setInactive(issue)
 		e.transitions.WithLabelValues(string(issue.ID), "cleared").Inc()
 		cleared = append(cleared, issue)

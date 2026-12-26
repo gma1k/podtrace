@@ -40,7 +40,7 @@ Two naming schemes coexist, deliberately:
 - **`podtrace_*`** — the native names. Every metric has one. The names on this
   page are all of this form and none of them are going away.
 - **OpenTelemetry semantic conventions** — `http.server.request.duration`,
-  `rpc.server.duration`, `db.client.operation.duration` and friends. The
+  `rpc.server.call.duration`, `db.client.operation.duration` and friends. The
   continuous surface will emit these *in addition to* the native names, so
   that stock Grafana, Datadog and Honeycomb dashboards work against podtrace
   with no configuration.
@@ -86,7 +86,7 @@ surface.
 | `podtrace_redis_latency_seconds` | Distribution of Redis command latencies |
 | `podtrace_memcached_latency_seconds` | Distribution of Memcached operation latencies |
 | `podtrace_fastcgi_latency_seconds` | Distribution of FastCGI request latencies |
-| `podtrace_grpc_latency_seconds` | Distribution of gRPC method call latencies |
+| `podtrace_grpc_latency_seconds` | Distribution of gRPC call latencies, request to trailers |
 | `podtrace_kafka_latency_seconds` | Distribution of Kafka produce/consume latencies |
 | `podtrace_kafka_bytes_total` | Total bytes in Kafka produce/consume operations |
 | `podtrace_attribution_total` | Process-identity attribution outcome per event, labeled `source` (`event_comm`/`correlator`/`proc_fallback`/`none`) and `event` (`dns`/`quic`/`other`) |
@@ -282,9 +282,9 @@ All metrics are labeled with:
 - Source: FastCGI request/response kprobes
 
 **`podtrace_grpc_latency_seconds`** (Histogram)
-- Description: Distribution of gRPC method call latencies
+- Description: Distribution of gRPC call latencies, from the request to the response's trailers, for calls the process made and calls it served
 - Labels: `method`, `namespace`, `process_name`
-- Source: `tcp_sendmsg` kprobe filtered by `PODTRACE_GRPC_PORT` (default 50051)
+- Source: the HTTP/2 decoder and the grpc-go uprobes, on any port
 
 **`podtrace_kafka_latency_seconds`** (Histogram)
 - Description: Distribution of Kafka produce and consume latencies (librdkafka uprobes)
