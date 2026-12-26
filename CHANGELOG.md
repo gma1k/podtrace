@@ -9,6 +9,22 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.10](https://github.com/gma1k/podtrace/compare/v0.15.9...v0.15.10) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* PodTrace, PodTraceSession and PodTraceSchedule refuse an empty spec.selector, an empty spec.podRefs and a spec.containerName that is not a DNS-1123 label of at most 63 characters.
+
+### Bug Fixes
+
+* bound operator status and cache, and gate sessions on capacity ([#635](https://github.com/gma1k/podtrace/issues/635)) ([092eded](https://github.com/gma1k/podtrace/commit/092ededa39d971328e03ac7665c6d0c349ce679e))
+* isolate build ID names per namespace and bound session memory ([#640](https://github.com/gma1k/podtrace/issues/640)) ([d0d98b8](https://github.com/gma1k/podtrace/commit/d0d98b84e956a379123edd654109272efd590341))
+* keep spawn proxy credentials secret and harden target resolution ([67906c3](https://github.com/gma1k/podtrace/commit/67906c39e60adcfd59dd125826ef52f890bb938c))
+* keep spawn proxy credentials secret and harden target resolution ([#637](https://github.com/gma1k/podtrace/issues/637)) ([67906c3](https://github.com/gma1k/podtrace/commit/67906c39e60adcfd59dd125826ef52f890bb938c))
+* rebalance agent span budget and harden readiness and egress ([#638](https://github.com/gma1k/podtrace/issues/638)) ([2d9f4c4](https://github.com/gma1k/podtrace/commit/2d9f4c4a40fb91e26a7b88400fed6a07d4b86b4a))
+* share issue alerts fairly and report served gRPC call latency ([#639](https://github.com/gma1k/podtrace/issues/639)) ([bab1459](https://github.com/gma1k/podtrace/commit/bab1459dddffee4a3e1980b737487f449b27daa1))
+
 ## [0.15.9](https://github.com/gma1k/podtrace/compare/v0.15.8...v0.15.9) (2026-12-21)
 
 
