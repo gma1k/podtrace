@@ -117,7 +117,7 @@ func TestPoolOccupancyIsExactNoMatterHowManyCycles(t *testing.T) {
 	}
 }
 
-func TestPoolReplayMatchesAnalyzePool(t *testing.T) {
+func TestPoolReplaySumsEveryPoolOverTheirWholeSpan(t *testing.T) {
 	evs := []*events.Event{
 		poolEvent(events.EventPoolRelease, "", 5),
 		poolEvent(events.EventPoolAcquire, "", 10),
@@ -127,20 +127,10 @@ func TestPoolReplayMatchesAnalyzePool(t *testing.T) {
 		poolEvent(events.EventPoolRelease, "b", 40),
 		poolEvent(events.EventPoolAcquire, "", 50),
 	}
-	var acquires, releases []*events.Event
-	for _, e := range evs {
-		if e.Type == events.EventPoolAcquire {
-			acquires = append(acquires, e)
-		} else {
-			releases = append(releases, e)
-		}
-	}
-	want := AnalyzePool(acquires, releases, nil)
 	got := SignalTotalsOf(evs).PoolStats()
-	if got.TotalAcquires != want.TotalAcquires || got.TotalReleases != want.TotalReleases ||
-		got.PeakConnections != want.PeakConnections || got.ReleaseRatio != want.ReleaseRatio ||
-		got.AvgConnections != want.AvgConnections {
-		t.Fatalf("totals = %+v, AnalyzePool = %+v", got, want)
+	if got.TotalAcquires != 4 || got.TotalReleases != 3 || got.PeakConnections != 2 ||
+		got.ReleaseRatio != 0.75 || got.AvgConnections != 65.0/45 {
+		t.Fatalf("totals = %+v", got)
 	}
 	if def := SignalTotalsOf(evs).Pools[PoolKey{Pool: "default"}]; def.Current != 2 || def.Peak != 2 {
 		t.Fatalf("default pool = %+v", def)

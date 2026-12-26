@@ -8,6 +8,7 @@ import (
 
 	"github.com/gma1k/podtrace/internal/diagnose/tracker"
 	"github.com/gma1k/podtrace/internal/events"
+	"github.com/gma1k/podtrace/internal/processorigin"
 )
 
 const (
@@ -68,7 +69,7 @@ func TestCPUUnavailableSaysWhy(t *testing.T) {
 			"CPU time unavailable for the 1 traced process (no CPU samples); see Process Activity for event counts."},
 	}
 	for _, tc := range cases {
-		if got := cpuUnavailable(tc.activity); got != tc.want {
+		if got := cpuUnavailable(tc.activity, &processorigin.Checker{}); got != tc.want {
 			t.Errorf("%s:\ngot  %q\nwant %q", tc.name, got, tc.want)
 		}
 	}

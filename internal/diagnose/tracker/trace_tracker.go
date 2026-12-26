@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/events"
@@ -94,16 +93,6 @@ const maxOpenSpanHold = time.Minute
 // events: the struct, its attribute map and the map's handful of entries.
 const spanOverheadBytes = 512
 
-// eventBytes is what keeping e costs on the heap.
-func eventBytes(e *events.Event) int64 {
-	n := int64(unsafe.Sizeof(*e)) + 8*int64(len(e.Stack))
-	for _, s := range []string{e.PeerSrcIP, e.PeerDstIP, e.ProcessName, e.Target, e.Details,
-		e.TraceID, e.SpanID, e.ParentSpanID, e.TraceState, e.HTTPMethod} {
-		n += int64(len(s))
-	}
-	return n
-}
-
 // spanBytes is what a span made from e costs on the heap, its events aside.
 func spanBytes(e *events.Event) int64 {
 	return spanOverheadBytes + int64(len(e.SpanID)+len(e.ParentSpanID)+len(e.ProcessName)+len(e.Target)+len(e.Details))
@@ -173,7 +162,7 @@ func (tt *TraceTracker) ProcessEvent(event *events.Event, k8sContext interface{}
 		return
 	}
 
-	keep := len(span.Events) < maxEventsPerSpan && tt.reserveLocked(trace, eventBytes(event))
+	keep := len(span.Events) < maxEventsPerSpan && tt.reserveLocked(trace, event.HeapBytes())
 	span.addEvent(event, keep)
 
 	if k8sContext != nil {

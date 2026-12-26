@@ -1532,6 +1532,7 @@ func diagnosisByPod(ctx context.Context, agg *diagnose.Diagnostician) string {
 		child := diagnose.NewDiagnosticianWithK8sAndThresholds(
 			b.podName, b.namespace, errorRateThreshold, rttSpikeThreshold, fsSlowThreshold)
 		child.SetTimeWindow(agg.StartTime(), agg.EndTime())
+		child.LeaveCriticalPathToSession()
 		child.InheritSessionSampling(agg)
 		child.AddFastFilesystemOps(agg.FastFilesystemRows())
 		child.InheritFilesystemEventTotals(fsTotals.Share(b.events, fsKept))

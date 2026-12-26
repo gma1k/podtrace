@@ -31,23 +31,26 @@ type BuildID [BuildIDSize]byte
 // short is enough of the ID to tell builds apart in a frame name.
 func (id BuildID) short() string { return hex.EncodeToString(id[:4]) }
 
-// Bounds of a BuildIDIndex. Each map is kept in two generations: when the
-// current one fills, it becomes the previous one and the old previous one is
-// dropped, so what is still in use survives by being promoted on use.
+// Bounds of a BuildIDIndex, over every scope together. A scope that fills one
+// displaces its own least recently used entries.
 const (
-	maxIndexedFiles        = 4096
-	maxIndexedInodes       = 16384
+	maxIndexedFiles        = 8192
+	maxIndexedFileBytes    = 32 << 20
+	maxIdentifiedFiles     = 16384
 	maxOpenersPerFile      = 4
+	maxSegmentsPerFile     = 1024
 	maxMappingsPerLearn    = 512
 	maxFilesOpenedPerLearn = 32
-	maxNamedFrames         = 1 << 16
-	maxNamedFrameBytes     = 8 << 20
+	maxNamedFrames         = 1 << 17
+	maxNamedFrameBytes     = 24 << 20
 	maxFileNameBytes       = 256
 	maxScannedCgroups      = 4096
 	maxCgroupScanPIDs      = 16
 	maxProcEntriesScanned  = 1 << 15
 	cgroupScanInterval     = 30 * time.Second
-	namedFrameOverhead     = 64
+	namedFrameOverhead     = 144
+	indexedFileOverhead    = 1024
+	loadSegmentBytes       = 24
 )
 
 // BuildIDIndex names frames the kernel captured as a build ID and an offset
@@ -56,58 +59,48 @@ const (
 type BuildIDIndex struct {
 	mu sync.Mutex
 
-	files    map[BuildID]*indexedFile
-	oldFiles map[BuildID]*indexedFile
+	files *fairCache[BuildID, *indexedFile]
 
-	inodes map[mappedInode]BuildID
+	identified *fairCache[fileID, BuildID]
 
-	names     map[locatedFrame]string
-	oldNames  map[locatedFrame]string
-	nameBytes int
+	names *fairCache[locatedFrame, string]
 
 	scanned map[uint64]time.Time
 
 	now        func() time.Time
-	cgroupPIDs func(cgroupID uint64) []uint32
+	cgroupPIDs func(cgroups map[uint64]string) map[uint64][]uint32
 }
 
 // NewBuildIDIndex returns an empty index.
 func NewBuildIDIndex() *BuildIDIndex {
 	return &BuildIDIndex{
-		files:      map[BuildID]*indexedFile{},
-		oldFiles:   map[BuildID]*indexedFile{},
-		inodes:     map[mappedInode]BuildID{},
-		names:      map[locatedFrame]string{},
-		oldNames:   map[locatedFrame]string{},
+		files:      newFairCache[BuildID, *indexedFile](maxIndexedFiles, maxIndexedFileBytes),
+		identified: newFairCache[fileID, BuildID](maxIdentifiedFiles, 0),
+		names:      newFairCache[locatedFrame, string](maxNamedFrames, maxNamedFrameBytes),
 		scanned:    map[uint64]time.Time{},
 		now:        time.Now,
-		cgroupPIDs: processesInCgroup,
+		cgroupPIDs: processesInCgroups,
 	}
 }
 
-// mappedInode is a file as /proc/<pid>/maps names it.
-type mappedInode struct {
-	device string
-	inode  uint64
-}
-
-// indexedFile is what the index knows of one file carrying a build ID.
+// indexedFile is what a scope knows of the files carrying one build ID.
 type indexedFile struct {
-	id       fileID
 	name     string
 	segments []loadSegment
-	openers  []string
+	openers  []fileOpener
 }
 
-func (f *indexedFile) addOpener(path string) {
-	for i, o := range f.openers {
-		if o == path {
-			copy(f.openers[1:i+1], f.openers[:i])
-			f.openers[0] = path
-			return
-		}
-	}
-	f.openers = append([]string{path}, f.openers...)
+// fileOpener is a way to reach a file, and the file it reached when it was
+// learned: a path under /proc/<pid> may lead elsewhere once the pid is
+// reused.
+type fileOpener struct {
+	path string
+	id   fileID
+}
+
+func (f *indexedFile) addOpener(opener fileOpener) {
+	f.openers = slices.DeleteFunc(f.openers, func(o fileOpener) bool { return o.path == opener.path })
+	f.openers = slices.Insert(f.openers, 0, opener)
 	if len(f.openers) > maxOpenersPerFile {
 		f.openers = f.openers[:maxOpenersPerFile]
 	}
@@ -118,6 +111,11 @@ func (f *indexedFile) rename(base string) {
 	if base != "" && base < f.name {
 		f.name = base
 	}
+}
+
+// bytes estimates what the file costs on the heap.
+func (f *indexedFile) bytes() int64 {
+	return indexedFileOverhead + loadSegmentBytes*int64(len(f.segments))
 }
 
 // fileBaseName is the name a file is shown by, from the path it is mapped at.
@@ -131,50 +129,74 @@ type locatedFrame struct {
 	offset uint64
 }
 
-// Known reports whether the index has learned the file carrying id.
-func (x *BuildIDIndex) Known(id BuildID) bool {
+// Known reports whether scope has mapped a file carrying id.
+func (x *BuildIDIndex) Known(scope string, id BuildID) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.fileLocked(id) != nil
-}
-
-func (x *BuildIDIndex) fileLocked(id BuildID) *indexedFile {
-	if f, ok := x.files[id]; ok {
-		return f
-	}
-	f, ok := x.oldFiles[id]
-	if !ok {
-		return nil
-	}
-	delete(x.oldFiles, id)
-	x.addFileLocked(id, f)
-	return f
-}
-
-func (x *BuildIDIndex) addFileLocked(id BuildID, f *indexedFile) {
-	if len(x.files) >= maxIndexedFiles {
-		x.oldFiles = x.files
-		x.files = map[BuildID]*indexedFile{}
-	}
-	x.files[id] = f
-}
-
-func (x *BuildIDIndex) rememberInodeLocked(inode mappedInode, id BuildID) {
-	if len(x.inodes) >= maxIndexedInodes {
-		x.inodes = map[mappedInode]BuildID{}
-	}
-	x.inodes[inode] = id
+	_, ok := x.files.get(scope, id)
+	return ok
 }
 
 // mapping is one executable file mapping of a process.
 type mapping struct {
-	inode  mappedInode
 	path   string
 	opener string
 }
 
-// Learn indexes the files pid has mapped executable.
-func (x *BuildIDIndex) Learn(pid uint32) {
+// learnedFile is one file a process had mapped: its identity, the build ID it
+// carries, and, when it was read just now, what was read from it, nil for a
+// file with no build ID.
+type learnedFile struct {
+	opener  fileOpener
+	name    string
+	buildID BuildID
+	read    bool
+	file    *indexedFile
+}
+
+// inCgroup reports whether pid may still be the process sampled in cgroupID.
+func inCgroup(pid uint32, cgroupID uint64) bool {
+	if cgroupID == 0 {
+		return true
+	}
+	id, ok := processCgroupID(pid)
+	return !ok || id == cgroupID
+}
+
+// Learn indexes for scope the files pid, a process of cgroupID, has mapped
+// executable.
+func (x *BuildIDIndex) Learn(scope string, cgroupID uint64, pid uint32) {
+	if !inCgroup(pid, cgroupID) {
+		return
+	}
+	learned := x.readMappedFiles(scope, pid)
+	if len(learned) == 0 || !inCgroup(pid, cgroupID) {
+		return
+	}
+
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, l := range learned {
+		if l.read {
+			x.identified.put(scope, l.opener.id, l.buildID, 1)
+		}
+		if l.buildID == (BuildID{}) {
+			continue
+		}
+		if known, ok := x.files.get(scope, l.buildID); ok {
+			known.addOpener(l.opener)
+			known.rename(l.name)
+			continue
+		}
+		if l.file != nil {
+			x.files.put(scope, l.buildID, l.file, l.file.bytes())
+		}
+	}
+}
+
+// readMappedFiles identifies the files pid has mapped executable, reading at
+// most maxFilesOpenedPerLearn of those scope has not seen.
+func (x *BuildIDIndex) readMappedFiles(scope string, pid uint32) []learnedFile {
 	pidDir := strconv.FormatUint(uint64(pid), 10)
 	var todo []mapping
 	_ = procmaps.ScanProcess(pid, func(e procmaps.Entry) bool {
@@ -182,98 +204,112 @@ func (x *BuildIDIndex) Learn(pid uint32) {
 			return true
 		}
 		todo = append(todo, mapping{
-			inode:  mappedInode{device: e.Device, inode: e.Inode},
 			path:   e.Path,
 			opener: filepath.Join(config.ProcBasePath, pidDir, "map_files", fmt.Sprintf("%x-%x", e.Start, e.End)),
 		})
 		return len(todo) < maxMappingsPerLearn
 	})
 
+	var learned []learnedFile
 	opened := 0
+	seen := make(map[fileID]struct{}, len(todo))
 	for _, m := range todo {
-		x.mu.Lock()
-		id, seen := x.inodes[m.inode]
-		if seen {
-			if f := x.fileLocked(id); f != nil {
-				f.addOpener(m.opener)
-				f.rename(fileBaseName(m.path))
-			}
-			x.mu.Unlock()
+		id, ok := statFileID(m.opener)
+		if !ok {
 			continue
 		}
-		x.mu.Unlock()
-		if opened >= maxFilesOpenedPerLearn {
+		if _, again := seen[id]; again {
 			continue
 		}
-		opened++
-		f, id, ok := readIndexedFile(m.opener, m.path)
-		x.mu.Lock()
-		x.rememberInodeLocked(m.inode, id)
-		if ok {
-			if known := x.fileLocked(id); known != nil {
-				known.addOpener(m.opener)
-				known.rename(f.name)
-			} else {
-				x.addFileLocked(id, f)
+		l := learnedFile{opener: fileOpener{path: m.opener, id: id}, name: fileBaseName(m.path)}
+		if l.buildID, ok = x.identify(scope, id); !ok {
+			if opened >= maxFilesOpenedPerLearn {
+				continue
+			}
+			opened++
+			l.read = true
+			if f, buildID, ok := readIndexedFile(m.opener, m.path); ok {
+				l.file, l.buildID, l.opener = f, buildID, f.openers[0]
 			}
 		}
-		x.mu.Unlock()
+		seen[id] = struct{}{}
+		learned = append(learned, l)
 	}
+	return learned
 }
 
-// LearnCgroup indexes the files mapped by a few live processes of a cgroup,
-// for frames whose own process exited before it could be read.
-func (x *BuildIDIndex) LearnCgroup(cgroupID uint64) {
+// identify returns the build ID scope read from the file id, false when the
+// file must be read: it never was, or what was read of it is forgotten.
+func (x *BuildIDIndex) identify(scope string, id fileID) (BuildID, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	buildID, ok := x.identified.get(scope, id)
+	if !ok || buildID == (BuildID{}) {
+		return buildID, ok
+	}
+	_, ok = x.files.get(scope, buildID)
+	return buildID, ok
+}
+
+// LearnCgroups indexes the files mapped by a few live processes of each
+// cgroup, for frames whose own process exited before it could be read.
+func (x *BuildIDIndex) LearnCgroups(cgroups map[uint64]string) {
 	x.mu.Lock()
 	now := x.now()
-	if last, ok := x.scanned[cgroupID]; ok && now.Sub(last) < cgroupScanInterval {
-		x.mu.Unlock()
+	due := make(map[uint64]string, len(cgroups))
+	for cgroupID, scope := range cgroups {
+		if last, ok := x.scanned[cgroupID]; ok && now.Sub(last) < cgroupScanInterval {
+			continue
+		}
+		if len(x.scanned) >= maxScannedCgroups {
+			x.scanned = map[uint64]time.Time{}
+		}
+		x.scanned[cgroupID] = now
+		due[cgroupID] = scope
+	}
+	x.mu.Unlock()
+	if len(due) == 0 {
 		return
 	}
-	if len(x.scanned) >= maxScannedCgroups {
-		x.scanned = map[uint64]time.Time{}
-	}
-	x.scanned[cgroupID] = now
-	x.mu.Unlock()
 
-	for _, pid := range x.cgroupPIDs(cgroupID) {
-		x.Learn(pid)
+	for cgroupID, pids := range x.cgroupPIDs(due) {
+		for _, pid := range pids {
+			x.Learn(due[cgroupID], cgroupID, pid)
+		}
 	}
 }
 
-// Name names the instruction at offset in the file carrying id: its function
-// when the file's symbols cover it, and otherwise the file's base name and
-// the address within it. What the symbols say is remembered, a function or
-// that there is none, so a frame keeps its name once its processes are gone.
-func (x *BuildIDIndex) Name(id BuildID, offset uint64) string {
-	key := locatedFrame{id: id, offset: offset}
+// Name names the instruction at offset in the file carrying id that scope
+// mapped: its function when the file's symbols cover it, and otherwise the
+// file's base name and the address within it.
+func (x *BuildIDIndex) Name(scope string, id BuildID, offset uint64) string {
 	x.mu.Lock()
-	if n, ok := x.describeLocked(id, offset); ok {
+	if n, ok := x.describeLocked(scope, id, offset); ok {
 		x.mu.Unlock()
 		return n
 	}
-	known := x.fileLocked(id)
+	known, ok := x.files.get(scope, id)
 	var f indexedFile
-	if known != nil {
+	if ok {
 		f = *known
-		f.openers = append([]string(nil), known.openers...)
+		f.openers = slices.Clone(known.openers)
 	}
 	x.mu.Unlock()
-	if known == nil {
+	if !ok {
 		return unknownBuildIDFrame(id, offset)
 	}
 
 	vaddr := fileOffsetToVaddr(f.segments, offset)
 	for _, opener := range f.openers {
-		if current, ok := statFileID(opener); !ok || current != f.id {
+		if current, ok := statFileID(opener.path); !ok || current != opener.id {
 			continue
 		}
-		name := sharedSymbolTables.get(opener).lookupAt(opener, vaddr)
+		name := sharedSymbolTables.get(opener.path).lookupAt(opener.path, vaddr)
 		if name != "" {
 			name = sanitize.Truncate(sanitize.Terminal(name), MaxFrameNameBytes)
 		}
 		x.mu.Lock()
-		x.rememberNameLocked(key, name)
+		x.rememberNameLocked(scope, locatedFrame{id: id, offset: offset}, name)
 		x.mu.Unlock()
 		if name == "" {
 			return fileRelativeFrame(f.name, vaddr)
@@ -285,13 +321,13 @@ func (x *BuildIDIndex) Name(id BuildID, offset uint64) string {
 
 // Describe is Name without reading any file: the function when a name was
 // found before, otherwise the file and address.
-func (x *BuildIDIndex) Describe(id BuildID, offset uint64) string {
+func (x *BuildIDIndex) Describe(scope string, id BuildID, offset uint64) string {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if n, ok := x.describeLocked(id, offset); ok {
+	if n, ok := x.describeLocked(scope, id, offset); ok {
 		return n
 	}
-	if f := x.fileLocked(id); f != nil {
+	if f, ok := x.files.get(scope, id); ok {
 		return fileRelativeFrame(f.name, fileOffsetToVaddr(f.segments, offset))
 	}
 	return unknownBuildIDFrame(id, offset)
@@ -299,38 +335,19 @@ func (x *BuildIDIndex) Describe(id BuildID, offset uint64) string {
 
 // describeLocked renders a frame whose symbols were read before: its function,
 // or when they had none for it, the file under its current name.
-func (x *BuildIDIndex) describeLocked(id BuildID, offset uint64) (string, bool) {
-	n, ok := x.nameLocked(locatedFrame{id: id, offset: offset})
+func (x *BuildIDIndex) describeLocked(scope string, id BuildID, offset uint64) (string, bool) {
+	n, ok := x.names.get(scope, locatedFrame{id: id, offset: offset})
 	if !ok || n != "" {
 		return n, ok
 	}
-	if f := x.fileLocked(id); f != nil {
+	if f, ok := x.files.get(scope, id); ok {
 		return fileRelativeFrame(f.name, fileOffsetToVaddr(f.segments, offset)), true
 	}
 	return "", false
 }
 
-func (x *BuildIDIndex) nameLocked(key locatedFrame) (string, bool) {
-	if n, ok := x.names[key]; ok {
-		return n, true
-	}
-	n, ok := x.oldNames[key]
-	if ok {
-		delete(x.oldNames, key)
-		x.rememberNameLocked(key, n)
-	}
-	return n, ok
-}
-
-func (x *BuildIDIndex) rememberNameLocked(key locatedFrame, name string) {
-	cost := len(name) + namedFrameOverhead
-	if len(x.names) >= maxNamedFrames || x.nameBytes+cost > maxNamedFrameBytes {
-		x.oldNames = x.names
-		x.names = map[locatedFrame]string{}
-		x.nameBytes = 0
-	}
-	x.names[key] = name
-	x.nameBytes += cost
+func (x *BuildIDIndex) rememberNameLocked(scope string, key locatedFrame, name string) {
+	x.names.put(scope, key, name, int64(len(name)+namedFrameOverhead))
 }
 
 // fileRelativeFrame names an address within a file whose symbols do not
@@ -374,11 +391,11 @@ func readIndexedFile(opener, path string) (f *indexedFile, id BuildID, ok bool) 
 		return nil, BuildID{}, false
 	}
 	fid, _ := fileIDFromInfo(info)
+	segments := loadSegmentsOf(ef)
 	return &indexedFile{
-		id:       fid,
 		name:     fileBaseName(path),
-		segments: loadSegmentsOf(ef),
-		openers:  []string{opener},
+		segments: slices.Clone(segments[:min(len(segments), maxSegmentsPerFile)]),
+		openers:  []fileOpener{{path: opener, id: fid}},
 	}, id, true
 }
 
@@ -430,19 +447,19 @@ func buildIDInNotes(data []byte, order binary.ByteOrder) (BuildID, bool) {
 	return BuildID{}, false
 }
 
-// processesInCgroup lists up to maxCgroupScanPIDs live processes in the
+// processesInCgroups lists up to maxCgroupScanPIDs live processes of each
 // cgroup, by pid, reading at most maxProcEntriesScanned /proc entries. /proc
-// lists processes by pid, so those found are the cgroup's oldest, which are
+// lists processes by pid, so those found are each cgroup's oldest, which are
 // the ones that stay.
-func processesInCgroup(cgroupID uint64) []uint32 {
+func processesInCgroups(cgroups map[uint64]string) map[uint64][]uint32 {
 	dir, err := procfs.Open(".")
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = dir.Close() }()
-	var out []uint32
-	scanned := 0
-	for scanned < maxProcEntriesScanned && len(out) < maxCgroupScanPIDs {
+	out := make(map[uint64][]uint32, len(cgroups))
+	scanned, full := 0, 0
+	for scanned < maxProcEntriesScanned && full < len(cgroups) {
 		names, err := dir.Readdirnames(1024)
 		for _, name := range names {
 			scanned++
@@ -450,17 +467,24 @@ func processesInCgroup(cgroupID uint64) []uint32 {
 			if perr != nil {
 				continue
 			}
-			if id, ok := proccgroup.ID(uint32(pid)); ok && id == cgroupID {
-				out = append(out, uint32(pid))
-				if len(out) >= maxCgroupScanPIDs {
-					break
-				}
+			id, ok := proccgroup.ID(uint32(pid))
+			if !ok {
+				continue
+			}
+			if _, wanted := cgroups[id]; !wanted || len(out[id]) >= maxCgroupScanPIDs {
+				continue
+			}
+			out[id] = append(out[id], uint32(pid))
+			if len(out[id]) == maxCgroupScanPIDs {
+				full++
 			}
 		}
 		if err != nil || len(names) == 0 {
 			break
 		}
 	}
-	slices.Sort(out)
+	for _, pids := range out {
+		slices.Sort(pids)
+	}
 	return out
 }

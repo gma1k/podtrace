@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gma1k/podtrace/internal/diagnose/analyzer"
-	"github.com/gma1k/podtrace/internal/diagnose/tracker"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -62,17 +61,6 @@ func TestConnectionErrnoBreakdownIsMostFrequentFirst(t *testing.T) {
 	refused, timedOut, noRoute := strings.Index(got, "Error -111"), strings.Index(got, "Error -110"), strings.Index(got, "Error -113")
 	if refused < 0 || refused > noRoute || noRoute > timedOut {
 		t.Errorf("want -111 (3), then -113 and -110 by code:\n%s", got)
-	}
-}
-
-func TestReleasesWithoutAcquiresAreNotALeak(t *testing.T) {
-	stats := analyzer.PoolStats{TotalReleases: 4}
-	if got := determinePoolHealth(stats); strings.Contains(got, "leak") {
-		t.Errorf("health = %q for releases of connections acquired before tracing began", got)
-	}
-	summary := tracker.PoolSummary{PoolID: "db", ReleaseCount: 4}
-	if got := determinePoolHealthFromSummary(summary); strings.Contains(got, "leak") {
-		t.Errorf("summary health = %q for releases only", got)
 	}
 }
 

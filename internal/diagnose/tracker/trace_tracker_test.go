@@ -552,30 +552,6 @@ func TestGeneratePodCommunicationReport_WithErrors(t *testing.T) {
 
 // ─── Pool report coverage ─────────────────────────────────────────────────────
 
-// TestGeneratePoolCorrelation_Empty covers the empty events path in
-// GeneratePoolCorrelation (len(summaries) == 0 → return "").
-func TestGeneratePoolCorrelation_Empty(t *testing.T) {
-	report := GeneratePoolCorrelation(nil)
-	if report != "" {
-		t.Errorf("expected empty report for nil events, got %q", report)
-	}
-}
-
-// TestGeneratePoolCorrelation_ManyPools covers report generation with pool events.
-func TestGeneratePoolCorrelation_ManyPools(t *testing.T) {
-	var evts []*events.Event
-	// Create many pool acquire events with different pool IDs.
-	for i := 0; i < 20; i++ {
-		evts = append(evts, &events.Event{
-			Type:      events.EventPoolAcquire,
-			Target:    "pool",
-			Timestamp: uint64(time.Now().UnixNano()),
-		})
-	}
-	report := GeneratePoolCorrelation(evts)
-	_ = report // just verify it doesn't panic
-}
-
 // ─── Process tracker coverage ────────────────────────────────────────────────
 
 // TestAnalyzeProcessActivity_UnknownPID covers the getProcessName fallback when

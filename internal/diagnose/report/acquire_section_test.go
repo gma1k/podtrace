@@ -107,7 +107,7 @@ func TestNoLeakWarningWhenThereAreNoClientLibraryEvents(t *testing.T) {
 
 	if strings.Contains(got, "possible leak") {
 		t.Errorf("a leak warning for a workload that acquired nothing:\n%s\n\n"+
-			"determinePoolHealth reads a release ratio computed from zero acquires and "+
+			"poolHealth reads a release ratio computed from zero acquires and "+
 			"zero releases. Rendering it for Go database/sql, which emits neither, "+
 			"accuses the workload of leaking connections it never took.", got)
 	}

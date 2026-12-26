@@ -9,6 +9,7 @@ import (
 
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/logger"
+	"github.com/gma1k/podtrace/internal/processorigin"
 	"github.com/gma1k/podtrace/internal/procfs"
 	"github.com/gma1k/podtrace/internal/sanitize"
 	"github.com/gma1k/podtrace/internal/validation"
@@ -20,6 +21,10 @@ type PidInfo struct {
 	Count      int
 	Percentage float64
 	Pod        string
+
+	// Origin is the process as its latest event saw it, to check that the
+	// pid is still its own before reading /proc for it.
+	Origin processorigin.Origin
 }
 
 func (p PidInfo) PodSuffix() string {
@@ -43,6 +48,7 @@ func AnalyzeProcessActivity(events []*events.Event) []PidInfo {
 	var sampleCgroup uint64
 
 	pidPod := make(map[uint32]string)
+	origins := make(map[uint32]processorigin.Origin)
 
 	for _, e := range events {
 		if e == nil {
@@ -58,6 +64,7 @@ func AnalyzeProcessActivity(events []*events.Event) []PidInfo {
 			continue
 		}
 		pidMap[e.PID]++
+		origins[e.PID] = laterOrigin(origins[e.PID], processorigin.Of(e))
 		if e.K8s != nil && e.K8s.PodName != "" {
 			if _, ok := pidPod[e.PID]; !ok {
 				pidPod[e.PID] = e.K8s.PodName
@@ -85,6 +92,7 @@ func AnalyzeProcessActivity(events []*events.Event) []PidInfo {
 	}
 
 	var pidInfos []PidInfo
+	var holders processorigin.Checker
 	for pid, count := range pidMap {
 		percentage := float64(count) / float64(totalEvents) * 100
 		name := ""
@@ -93,7 +101,7 @@ func AnalyzeProcessActivity(events []*events.Event) []PidInfo {
 		} else if l, ok := transient[pid]; ok {
 			name = l.name
 		}
-		if name == "" {
+		if name == "" && holders.SameProcess(origins[pid]) {
 			name = getProcessName(pid)
 		}
 		if name == "" {
@@ -105,6 +113,7 @@ func AnalyzeProcessActivity(events []*events.Event) []PidInfo {
 			Count:      count,
 			Percentage: percentage,
 			Pod:        pidPod[pid],
+			Origin:     origins[pid],
 		})
 	}
 
@@ -126,6 +135,18 @@ func AnalyzeProcessActivity(events []*events.Event) []PidInfo {
 	})
 
 	return pidInfos
+}
+
+// laterOrigin is the later of two sightings of a pid, keeping the cgroup of
+// the earlier when the later one has none.
+func laterOrigin(a, b processorigin.Origin) processorigin.Origin {
+	if b.AtNS < a.AtNS {
+		a, b = b, a
+	}
+	if b.CgroupID == 0 {
+		b.CgroupID = a.CgroupID
+	}
+	return b
 }
 
 // isTransientName flags comm values that the kernel sets briefly during

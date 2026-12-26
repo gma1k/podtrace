@@ -278,7 +278,9 @@ process. The same function therefore counts as one frame in every replica and
 every short-lived process, whatever address space layout each one got. While
 those processes run, the agent notes which file on disk each build ID belongs
 to, both for the sampled processes and for the other processes in their
-containers, and keeps a way to reopen it. Names are looked up when `/profile`
+containers, and keeps a way to reopen it. What it learns stays within the
+namespace it learned it from: a frame is named only from files its own
+namespace mapped, whatever build ID another namespace's files carry. Names are looked up when `/profile`
 is read, each distinct frame once per read, at most 16384 of them, and a name
 found once is remembered, so frames keep their names after their process has
 exited. A frame with no symbol at its address is shown as

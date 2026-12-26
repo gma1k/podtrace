@@ -110,6 +110,11 @@ memory limit, unless `GOMEMLIMIT` is set. The limit is taken from
 `limits.memory` for agents and session Jobs, which mount the host's cgroupfs
 over `/sys/fs/cgroup` and so cannot read their own limit there.
 
+A session keeps the events its report is built from within 25% of that limit
+(at least 8 MiB), counting each event at what it holds in memory, stack and
+strings included. When they would take more, it samples them and the report
+says so. Without a memory limit only the event count bounds them.
+
 ## Kubernetes integration
 
 | Variable | Default | Notes |

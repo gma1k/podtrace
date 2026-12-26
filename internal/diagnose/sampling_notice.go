@@ -20,7 +20,7 @@ func (d *Diagnostician) logSamplingLocked() {
 		now = d.now
 	}
 	t := now()
-	fields := []zap.Field{zap.Int("max_events", d.maxEvents), zap.Int("sampled_out", d.droppedEvents)}
+	fields := []zap.Field{zap.Int("max_events", d.maxEvents), zap.Int64("max_bytes", d.maxBytes), zap.Int("sampled_out", d.droppedEvents)}
 	switch {
 	case d.lastSamplingNotice.IsZero():
 		logger.Logger().Warn("Event buffer full; sampling events from here on, and the report will say how many it sampled out", fields...)

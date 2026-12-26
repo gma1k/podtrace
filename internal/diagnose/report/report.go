@@ -79,10 +79,10 @@ func fsTotalsOf(d Diagnostician) analyzer.FSEventTotals {
 	return nil
 }
 
-// capacityReporter is a Diagnostician whose buffer may hold fewer events than
-// config.MaxEvents.
-type capacityReporter interface {
-	EventCapacity() int
+// memoryBounded is a Diagnostician whose buffer may have been kept below
+// config.MaxEvents by the container's memory limit; 0 when it was not.
+type memoryBounded interface {
+	BufferMemoryBound() int64
 }
 
 // bufferSampler is a Diagnostician whose event buffer may have filled and
@@ -118,9 +118,9 @@ func samplingNotice(d Diagnostician) string {
 	if notice == "" {
 		return ""
 	}
-	if c, ok := d.(capacityReporter); ok && c.EventCapacity() < config.MaxEvents {
-		notice += fmt.Sprintf("  The buffer held %d events rather than %d, to stay within the container's "+
-			"memory limit\n", c.EventCapacity(), config.MaxEvents)
+	if b, ok := d.(memoryBounded); ok && b.BufferMemoryBound() > 0 {
+		notice += fmt.Sprintf("  The buffer was kept to %d MiB of events rather than %d events, to stay within "+
+			"the container's memory limit\n", b.BufferMemoryBound()>>20, config.MaxEvents)
 	}
 	return notice
 }
@@ -171,7 +171,12 @@ func GenerateCgroupScopeSection(d Diagnostician) string {
 	for id, c := range counts {
 		top = append(top, kv{id: id, count: c})
 	}
-	sort.Slice(top, func(i, j int) bool { return top[i].count > top[j].count })
+	sort.Slice(top, func(i, j int) bool {
+		if top[i].count != top[j].count {
+			return top[i].count > top[j].count
+		}
+		return top[i].id < top[j].id
+	})
 	limit := 3
 	if len(top) < limit {
 		limit = len(top)
@@ -916,7 +921,11 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 		report += fmt.Sprintf("  Release ratio: %.2f%% (releases/acquires)\n", stats.ReleaseRatio*100)
 		report += fmt.Sprintf("  Peak connections: %d\n", stats.PeakConnections)
 		report += fmt.Sprintf("  Average connections in use: %.1f\n", stats.AvgConnections)
-		report += fmt.Sprintf("  Status: %s\n", determinePoolHealth(stats))
+		report += fmt.Sprintf("  Status: %s\n", poolHealth(stats.TotalAcquires, stats.ReleaseRatio))
+		if queued.Count > 0 {
+			report += "  Note: this status is for the client-library connections counted above; the\n"
+			report += "        acquisitions queued in the application's own pool are judged below.\n"
+		}
 	}
 
 	waits := analyzer.AnalyzeAcquireWaits(acquireWaits)
@@ -972,14 +981,7 @@ func GeneratePoolSection(d Diagnostician, duration time.Duration) string {
 			report += fmt.Sprintf("        Release ratio: %.2f%% (releases/acquires)\n", summary.ReleaseRatio*100)
 			report += fmt.Sprintf("        Current connections: %d (peak: %d)\n", summary.CurrentConns, summary.MaxConns)
 
-			poolHealthStatus := determinePoolHealthFromSummary(summary)
-			report += fmt.Sprintf("        Status: %s\n", poolHealthStatus)
-
-			if summary.ExhaustedCount > 0 {
-				report += fmt.Sprintf("        Exhaustion events: %d\n", summary.ExhaustedCount)
-				report += fmt.Sprintf("        Avg connection age at query: %.2fms\n", float64(summary.AvgWaitTime.Nanoseconds())/float64(config.NSPerMS))
-				report += fmt.Sprintf("        Max connection age at query: %.2fms\n", float64(summary.MaxWaitTime.Nanoseconds())/float64(config.NSPerMS))
-			}
+			report += fmt.Sprintf("        Status: %s\n", poolHealth(summary.AcquireCount, summary.ReleaseRatio))
 			if !summary.LastAcquire.IsZero() {
 				report += fmt.Sprintf("        Last acquire: %s\n", summary.LastAcquire.Format("15:04:05.000"))
 			}
@@ -1018,48 +1020,12 @@ func poolSummariesOf(signals analyzer.SignalTotals) []tracker.PoolSummary {
 	return out
 }
 
-func determinePoolHealth(stats analyzer.PoolStats) string {
-	if stats.ExhaustedCount > 0 {
-		if stats.TotalAcquires == 0 {
-			return "CRITICAL - Pool exhausted with no successful acquisitions"
-		}
-		exhaustionRate := float64(stats.ExhaustedCount) / float64(stats.TotalAcquires)
-		if exhaustionRate > 0.1 {
-			return "CRITICAL - High pool exhaustion rate (>10%)"
-		} else if exhaustionRate > 0.05 {
-			return "WARNING - Moderate pool exhaustion rate (>5%)"
-		}
-	}
-
-	if stats.TotalAcquires > 0 && stats.ReleaseRatio < 0.5 {
+// poolHealth judges client-library connections by how many of those acquired
+// were released. Queueing is judged with the acquisitions that queued.
+func poolHealth(acquires int, releaseRatio float64) string {
+	if acquires > 0 && releaseRatio < 0.5 {
 		return "WARNING - Under half of acquired connections released (<50%, possible leak)"
 	}
-
-	if stats.MaxWaitTime > 1000*time.Millisecond {
-		return "WARNING - High wait times detected"
-	}
-
-	return "OK - Pool operating normally"
-}
-
-func determinePoolHealthFromSummary(summary tracker.PoolSummary) string {
-	if summary.ExhaustedCount > 0 && summary.AcquireCount > 0 {
-		exhaustionRate := float64(summary.ExhaustedCount) / float64(summary.AcquireCount)
-		if exhaustionRate > 0.1 {
-			return "CRITICAL - High pool exhaustion rate (>10%)"
-		} else if exhaustionRate > 0.05 {
-			return "WARNING - Moderate pool exhaustion rate (>5%)"
-		}
-	}
-
-	if summary.AcquireCount > 0 && summary.ReleaseRatio < 0.5 {
-		return "WARNING - Under half of acquired connections released (<50%, possible leak)"
-	}
-
-	if summary.MaxWaitTime > 1000*time.Millisecond {
-		return "WARNING - High wait times detected"
-	}
-
 	return "OK - Pool operating normally"
 }
 

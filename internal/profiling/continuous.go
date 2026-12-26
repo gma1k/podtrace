@@ -220,7 +220,7 @@ type ContinuousProfiler struct {
 
 	newResolver func() FrameResolver
 	buildIDs    BuildIDNamer
-	learned     learnedPIDs
+	learned     learnedProcesses
 	lookup      MetadataLookup
 	now         func() time.Time
 
@@ -235,11 +235,11 @@ type ContinuousProfiler struct {
 // BuildIDNamer names frames the sampler captured as a build ID and an offset
 // into the file carrying it, learning which file that is from live processes.
 type BuildIDNamer interface {
-	Known(id stacktrace.BuildID) bool
-	Learn(pid uint32)
-	LearnCgroup(cgroupID uint64)
-	Name(id stacktrace.BuildID, offset uint64) string
-	Describe(id stacktrace.BuildID, offset uint64) string
+	Known(scope string, id stacktrace.BuildID) bool
+	Learn(scope string, cgroupID uint64, pid uint32)
+	LearnCgroups(cgroups map[uint64]string)
+	Name(scope string, id stacktrace.BuildID, offset uint64) string
+	Describe(scope string, id stacktrace.BuildID, offset uint64) string
 }
 
 // UseBuildIDs names the sampler's build-ID frames with names.
@@ -551,7 +551,7 @@ func (p *ContinuousProfiler) Snapshot(ctx context.Context) []WorkloadProfile {
 	skipScheduler := source == SourceSchedSwitch
 	out := make([]WorkloadProfile, 0, len(merged))
 	for key, m := range merged {
-		hot, hidden := selfFrames(m.stacks, names, skipScheduler)
+		hot, hidden := selfFrames(key.Namespace, m.stacks, names, skipScheduler)
 		wp := WorkloadProfile{
 			Namespace:       key.Namespace,
 			Workload:        key.Workload,
@@ -561,7 +561,7 @@ func (p *ContinuousProfiler) Snapshot(ctx context.Context) []WorkloadProfile {
 			SchedulerFrames: hidden,
 		}
 		if s, ok := slow[key]; ok {
-			wp.SlowRequests = s.profile(names)
+			wp.SlowRequests = s.profile(key.Namespace, names)
 		}
 		out = append(out, wp)
 	}
@@ -600,12 +600,13 @@ type frameNames struct {
 	budget   int
 }
 
-// frameMemoKey is one frame as frameNames remembers it: a located frame on
-// its own, a raw address with the process it came from.
+// frameMemoKey is one frame as frameNames remembers it: a located frame with
+// the namespace it ran in, a raw address with the process it came from.
 type frameMemoKey struct {
-	pid      uint32
-	cgroupID uint64
-	frame    stackFrame
+	namespace string
+	pid       uint32
+	cgroupID  uint64
+	frame     stackFrame
 }
 
 // newFrameNames must be called with symbolizeMu held.
@@ -617,10 +618,12 @@ func (p *ContinuousProfiler) newFrameNames(ctx context.Context, seen capturedAt)
 	return f
 }
 
-// name symbolises one frame of stack s.
-func (f *frameNames) name(s stackKey, frame stackFrame) string {
+// name symbolises one frame of stack s, sampled in namespace.
+func (f *frameNames) name(namespace string, s stackKey, frame stackFrame) string {
 	key := frameMemoKey{frame: frame}
-	if !frame.located() {
+	if frame.located() {
+		key.namespace = namespace
+	} else {
 		key.pid, key.cgroupID = s.pid, s.cgroupID
 	}
 	if n, ok := f.memo[key]; ok {
@@ -632,9 +635,9 @@ func (f *frameNames) name(s stackKey, frame stackFrame) string {
 		n = fmt.Sprintf("[build-id %x]+0x%x", frame.buildID[:4], frame.addr)
 	case frame.located() && f.budget > 0:
 		f.budget--
-		n = f.buildIDs.Name(frame.buildID, frame.addr)
+		n = f.buildIDs.Name(namespace, frame.buildID, frame.addr)
 	case frame.located():
-		n = f.buildIDs.Describe(frame.buildID, frame.addr)
+		n = f.buildIDs.Describe(namespace, frame.buildID, frame.addr)
 	case f.resolver != nil && f.budget > 0:
 		f.budget--
 		n = f.resolver.ResolveFrame(f.ctx, f.seen.origin(s.pid, s.cgroupID), frame.addr)
@@ -668,9 +671,9 @@ func rankedStacks(stacks map[stackKey]int) []stackKey {
 	return out
 }
 
-// selfFrames charges each sample to the function it was executing and returns
-// the hottest.
-func selfFrames(stacks map[stackKey]int, names *frameNames, skipScheduler bool) ([]FrameCount, int) {
+// selfFrames charges each sample of a workload in namespace to the function it
+// was executing and returns the hottest.
+func selfFrames(namespace string, stacks map[stackKey]int, names *frameNames, skipScheduler bool) ([]FrameCount, int) {
 	counts := map[string]int{}
 	hidden := 0
 	for _, s := range rankedStacks(stacks) {
@@ -678,7 +681,7 @@ func selfFrames(stacks map[stackKey]int, names *frameNames, skipScheduler bool) 
 		chosen := ""
 		skipped := false
 		for _, frame := range s.stackFrames() {
-			n := names.name(s, frame)
+			n := names.name(namespace, s, frame)
 			if skipScheduler && isSchedulerFrame(n) {
 				skipped = true
 				continue

@@ -75,14 +75,13 @@ func TestAcquireWaitsAreSeparateFromExhaustionWaits(t *testing.T) {
 	}
 	waits := []*events.Event{acquireWait(50)}
 
-	pool := AnalyzePool(nil, nil, exhausted)
+	queued := SignalTotalsOf(exhausted).PoolQueue()
 	acquire := AnalyzeAcquireWaits(waits)
 
-	if pool.AvgWaitTime == acquire.Avg {
+	if time.Duration(queued.MaxNS) == acquire.Avg {
 		t.Error("the two summaries agree, so one is being fed the other's events.\n\n" +
-			"PoolStats' wait figures come from pool-exhausted events, which report how " +
-			"long a connection has been held, not how long a caller queued. Conflating " +
-			"them is the reason the pool.exhaustion rule was withdrawn.")
+			"Queue waits come from pool-exhausted events, acquisitions that found the " +
+			"pool at its limit; blocking acquisitions also cover opening a connection.")
 	}
 	if acquire.Avg != 50*time.Millisecond {
 		t.Errorf("acquire Avg = %v, want 50ms", acquire.Avg)

@@ -359,9 +359,9 @@ func (t SignalTotals) ResourcesByType() map[uint32]ResourceTotal {
 	return out
 }
 
-// PoolStats is AnalyzePool over every acquire and release t counted: the
-// peak is the busiest pool's, the average sums what every pool held over the
-// span from the first event to the last.
+// PoolStats sums up every pool t counted acquires and releases of: the peak is
+// the busiest pool's, the average sums what every pool held over the span from
+// the first event to the last.
 func (t SignalTotals) PoolStats() PoolStats {
 	var s PoolStats
 	var held float64

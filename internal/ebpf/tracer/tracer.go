@@ -2034,7 +2034,7 @@ func resolveAndConsumeStack(stackMap *ebpf.Map, event *events.Event) {
 }
 
 // discardStack deletes the stack captured for an event that is not
-// dispatched, so its entry does not linger in stackMap.
+// dispatched, or whose stack nothing reads, so its entry does not linger in stackMap.
 func discardStack(stackMap *ebpf.Map, event *events.Event) {
 	if stackMap == nil || event.StackKey == 0 {
 		return
@@ -2091,7 +2091,11 @@ func (t *Tracer) admitOrRelease(event *events.Event, stackMap *ebpf.Map, ec *eve
 func (t *Tracer) dispatchAdmitted(ctx context.Context, event *events.Event,
 	eventChan chan<- *events.Event, stackMap *ebpf.Map, ec *eventCounters,
 	processingStart time.Time) {
-	resolveAndConsumeStack(stackMap, event)
+	if event.StackRead(config.MinLatencyForStackNS) {
+		resolveAndConsumeStack(stackMap, event)
+	} else {
+		discardStack(stackMap, event)
+	}
 	attributionSource := t.attributeProcessName(event)
 	event.ProcessName = validation.SanitizeProcessName(event.ProcessName)
 

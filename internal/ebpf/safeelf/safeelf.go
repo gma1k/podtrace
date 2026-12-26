@@ -7,6 +7,7 @@ import (
 	"debug/elf"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"syscall"
@@ -108,9 +109,19 @@ func SectionPrefix(sec *elf.Section, n uint64) ([]byte, error) {
 	return readSection(sec, min(sec.Size, n))
 }
 
+// probedSectionSize is the size from which readSection looks for a section's
+// last byte before it allocates room for all of it.
+const probedSectionSize = 64 << 10
+
 func readSection(sec *elf.Section, n uint64) ([]byte, error) {
 	if sec.Type == elf.SHT_NOBITS {
 		return nil, fmt.Errorf("section %q occupies no file space", sec.Name)
+	}
+	if n >= probedSectionSize && n <= math.MaxInt64 && sec.Flags&elf.SHF_COMPRESSED == 0 {
+		var last [1]byte
+		if read, err := sec.ReadAt(last[:], int64(n-1)); read == 0 {
+			return nil, fmt.Errorf("section %q is larger than its file: %w", sec.Name, err)
+		}
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(sec.Open(), buf); err != nil {

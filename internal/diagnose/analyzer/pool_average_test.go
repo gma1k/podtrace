@@ -17,7 +17,7 @@ func TestAverageConnectionsIsWeightedByTimeHeld(t *testing.T) {
 		{Type: events.EventPoolRelease, Target: "b", Timestamp: 100},
 	}
 
-	stats := AnalyzePool(acquires, releases, nil)
+	stats := poolStatsOf(acquires, releases)
 	if want := 1.1; math.Abs(stats.AvgConnections-want) > 1e-9 {
 		t.Errorf("AvgConnections = %v, want %v (two held for 10, one for 90, over 100)", stats.AvgConnections, want)
 	}

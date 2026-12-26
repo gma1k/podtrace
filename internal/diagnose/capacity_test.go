@@ -20,82 +20,127 @@ func withMemoryLimit(t *testing.T, limit int64, ok bool) {
 	t.Cleanup(func() { containerMemoryLimit = orig })
 }
 
-func TestTheBufferHoldsWhatTheMemoryLimitAllows(t *testing.T) {
+func TestTheBufferTakesAQuarterOfTheMemoryLimit(t *testing.T) {
 	for _, tc := range []struct {
 		limit int64
-		want  int
+		ok    bool
+		want  int64
 	}{
-		{1 << 30, 524_288},
-		{512 << 20, 262_144},
-		{1 << 20, minimumEventCapacity},
-		{64 << 30, config.MaxEvents},
+		{1 << 30, true, 256 << 20},
+		{512 << 20, true, 128 << 20},
+		{1 << 20, true, minimumBufferBytes},
+		{0, false, 0},
 	} {
-		if got := eventCapacityFor(tc.limit); got != tc.want {
-			t.Errorf("capacity under %d MiB = %d, want %d", tc.limit>>20, got, tc.want)
+		withMemoryLimit(t, tc.limit, tc.ok)
+		for name, d := range map[string]*Diagnostician{
+			"plain":            NewDiagnostician(),
+			"thresholds":       NewDiagnosticianWithThresholds(10, 100, 10),
+			"k8s + thresholds": NewDiagnosticianWithK8sAndThresholds("p", "n", 10, 100, 10),
+		} {
+			if d.maxBytes != tc.want || d.maxEvents != config.MaxEvents {
+				t.Errorf("%s under %d MiB: %d bytes and %d events, want %d and %d", name, tc.limit>>20, d.maxBytes, d.maxEvents, tc.want, config.MaxEvents)
+			}
 		}
 	}
 }
 
-func TestADiagnosticianWithoutAMemoryLimitKeepsTheFullBuffer(t *testing.T) {
-	withMemoryLimit(t, 0, false)
-	if got := NewDiagnostician().EventCapacity(); got != config.MaxEvents {
-		t.Errorf("capacity = %d, want %d", got, config.MaxEvents)
+func stackBearingEvent(i int) *events.Event {
+	return &events.Event{
+		Type: events.EventTCPRecv, PID: 1234, CgroupID: 77, LatencyNS: 5_000_000, Timestamp: uint64(i),
+		ProcessName: strings.Repeat("p", 15), Stack: make([]uint64, config.MaxStackDepth),
+		Target: strings.Repeat("t", 127), Details: strings.Repeat("d", 127),
+		PeerSrcIP: strings.Repeat("1", 13), PeerDstIP: strings.Repeat("2", 13),
 	}
 }
 
-func TestADiagnosticianUnderAMemoryLimitSizesItsBuffer(t *testing.T) {
-	withMemoryLimit(t, 1<<30, true)
-	for _, d := range []*Diagnostician{NewDiagnostician(), NewDiagnosticianWithThresholds(10, 100, 10), NewDiagnosticianWithK8sAndThresholds("p", "n", 10, 100, 10)} {
-		if got, want := d.EventCapacity(), eventCapacityFor(1<<30); got != want {
-			t.Errorf("capacity = %d, want %d", got, want)
-		}
-	}
-}
-
-func TestTheReportSaysWhenTheBufferWasSizedDown(t *testing.T) {
-	withMemoryLimit(t, 4<<20, true)
-	d := NewDiagnostician()
-	d.sampleUniform = rising()
-	for i := 0; i < minimumEventCapacity+5; i++ {
-		d.AddEvent(&events.Event{Type: events.EventTCPRecv})
-	}
-	got := report.GenerateSummarySection(d, time.Second)
-	want := fmt.Sprintf("The buffer held %d events rather than %d", minimumEventCapacity, config.MaxEvents)
-	if !strings.Contains(got, want) {
-		t.Errorf("summary = %q, want %q", got, want)
-	}
-
-	withMemoryLimit(t, 0, false)
-	full := NewDiagnostician()
-	full.maxEvents = config.MaxEvents
-	full.droppedEvents = 1
-	if got := report.GenerateSummarySection(full, time.Second); strings.Contains(got, "rather than") {
-		t.Errorf("summary = %q mentions a smaller buffer at full capacity", got)
-	}
-}
-
-func TestABufferedEventCostsNoMoreThanItsBudget(t *testing.T) {
-	withMemoryLimit(t, 0, false)
-	const n = 200_000
-	shared := &events.K8sMetadata{Namespace: "shop", PodName: "api", ContainerName: "app"}
-	ctx := map[string]interface{}{"namespace": "shop", "target_pod": "db-0", "target_namespace": "shop", "is_external": false}
-	comm := []byte("python3")
-	target := []byte("10.244.1.7:7000")
-	var before, after runtime.MemStats
+func liveHeap() int64 {
+	var m runtime.MemStats
 	runtime.GC()
-	runtime.ReadMemStats(&before)
+	runtime.ReadMemStats(&m)
+	return safeconv.Uint64ToInt64(m.HeapAlloc)
+}
+
+func TestEventsWithDeepStacksStayWithinTheMemoryShare(t *testing.T) {
+	const limit = 128 << 20
+	withMemoryLimit(t, limit, true)
+	before := liveHeap()
 	d := NewDiagnostician()
-	for i := 0; i < n; i++ {
-		d.AddEventWithContext(&events.Event{
-			Type: events.EventTCPRecv, PID: 1234, Error: -11, CgroupID: 77, LatencyNS: 10_000,
-			Timestamp: uint64(i), ProcessName: string(comm), Target: string(target), K8s: shared,
-		}, ctx)
+	d.errorCorrelator = nil
+	for i := range 120_000 {
+		d.AddEvent(stackBearingEvent(i))
 	}
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	perEvent := (safeconv.Uint64ToInt64(after.HeapAlloc) - safeconv.Uint64ToInt64(before.HeapAlloc)) / n
-	if perEvent > bufferedEventBytes {
-		t.Errorf("a buffered event retained %d bytes, above the %d the capacity is sized by", perEvent, bufferedEventBytes)
+	held := liveHeap() - before
+	if share := int64(limit * bufferShareOfMemory); held > share {
+		t.Errorf("the buffer holds %d MiB, want at most its %d MiB share", held>>20, share>>20)
+	}
+	if d.EventsSampledOut() == 0 || len(d.GetEvents()) < 10_000 {
+		t.Errorf("kept %d and sampled out %d events", len(d.GetEvents()), d.EventsSampledOut())
+	}
+	var sum int64
+	for _, e := range d.GetEvents() {
+		sum += bufferedEventBytes(e)
+	}
+	if sum != d.heldBytes || len(d.costs) != len(d.events) {
+		t.Errorf("accounted %d bytes for %d costs, the buffer holds %d for %d events", d.heldBytes, len(d.costs), sum, len(d.events))
 	}
 	runtime.KeepAlive(d)
+}
+
+func TestTheEstimatedCostOfABufferedEventCoversWhatItRetains(t *testing.T) {
+	withMemoryLimit(t, 0, false)
+	small := func(i int) *events.Event {
+		return &events.Event{Type: events.EventTCPRecv, PID: 1234, Error: -11, LatencyNS: 10_000, Timestamp: uint64(i),
+			ProcessName: strings.Repeat("p", 7), Target: strings.Repeat("t", 15)}
+	}
+	for name, make := range map[string]func(int) *events.Event{"small": small, "deep stack": stackBearingEvent} {
+		const n = 100_000
+		before := liveHeap()
+		d := NewDiagnostician()
+		d.errorCorrelator = nil
+		for i := range n {
+			d.AddEvent(make(i))
+		}
+		perEvent := (liveHeap() - before) / n
+		if estimate := bufferedEventBytes(make(0)); perEvent > estimate || perEvent < estimate/2 {
+			t.Errorf("%s: an event retained %d bytes, estimated %d", name, perEvent, estimate)
+		}
+		runtime.KeepAlive(d)
+	}
+}
+
+func TestAnEventLargerThanTheWholeBoundIsStillKept(t *testing.T) {
+	d := NewDiagnostician()
+	d.maxBytes = 1
+	d.sampleUniform = falling()
+	d.AddEvent(stackBearingEvent(1))
+	d.AddEvent(stackBearingEvent(2))
+	if got := d.GetEvents(); len(got) != 1 || got[0].Timestamp != 2 {
+		t.Errorf("kept %d events, want the one of lowest priority", len(got))
+	}
+}
+
+func TestTheReportSaysWhenMemoryBoundTheBuffer(t *testing.T) {
+	withMemoryLimit(t, 4<<20, true)
+	session := NewDiagnostician()
+	for i := range 20_000 {
+		session.AddEvent(stackBearingEvent(i))
+	}
+	child := NewDiagnostician()
+	child.InheritSessionSampling(session)
+	want := fmt.Sprintf("The buffer was kept to 8 MiB of events rather than %d events", config.MaxEvents)
+	for name, d := range map[string]*Diagnostician{"session": session, "pod": child} {
+		if got := report.GenerateSummarySection(d, time.Second); !strings.Contains(got, want) {
+			t.Errorf("%s summary = %q, want %q", name, got, want)
+		}
+	}
+
+	withMemoryLimit(t, 0, false)
+	counted := NewDiagnostician()
+	counted.maxEvents = 4
+	for i := range 20 {
+		counted.AddEvent(stackBearingEvent(i))
+	}
+	if got := report.GenerateSummarySection(counted, time.Second); counted.EventsSampledOut() == 0 || strings.Contains(got, "MiB") {
+		t.Errorf("summary = %q blames memory for a buffer that filled by count", got)
+	}
 }

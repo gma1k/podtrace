@@ -117,7 +117,7 @@ func (p *ContinuousProfiler) Stacks(ctx context.Context, sel StackSelection) []W
 			stackFrames := s.stackFrames()
 			frames := make([]string, len(stackFrames))
 			for i, frame := range stackFrames {
-				frames[len(stackFrames)-1-i] = names.name(s, frame)
+				frames[len(stackFrames)-1-i] = names.name(key.Namespace, s, frame)
 			}
 			ws.Stacks = append(ws.Stacks, NamedStack{Frames: frames, Count: stacks[s]})
 		}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 	"github.com/gma1k/podtrace/internal/safeconv"
 )
 
@@ -36,9 +37,9 @@ type pclnIndex struct {
 	sectionOffset uint64
 	sectionSize   uint64
 
-	// pcBase is added to every function-table entry: .text's address from
-	// Go 1.18 on, whose entries are offsets into it, and 0 before, whose
-	// entries are absolute addresses.
+	// pcBase is added to every function-table entry: runtime.text's
+	// address from Go 1.18 on, whose entries are offsets from it, and 0
+	// before, whose entries are absolute addresses.
 	pcBase uint64
 
 	funcnametab uint64
@@ -81,11 +82,14 @@ func pclnLayoutFor(m uint32) (pclnLayout, bool) {
 // loadPCLNIndex reads the header and function table of a Go 1.2+ pclntab.
 func loadPCLNIndex(f *elf.File) (*pclnIndex, bool) {
 	sect := f.Section(".gopclntab")
-	text := f.Section(".text")
-	if sect == nil || text == nil || sect.Type == elf.SHT_NOBITS || sect.Flags&elf.SHF_COMPRESSED != 0 {
+	if sect == nil || sect.Type == elf.SHT_NOBITS || sect.Flags&elf.SHF_COMPRESSED != 0 {
 		return nil, false
 	}
-	return parsePCLNIndex(sect, sect.Offset, sect.Size, text.Addr)
+	textStart, ok := safeelf.GoTextStart(f)
+	if !ok {
+		return nil, false
+	}
+	return parsePCLNIndex(sect, sect.Offset, sect.Size, textStart)
 }
 
 // parsePCLNIndex reads the index from sect, the pclntab's bytes, which sit at
