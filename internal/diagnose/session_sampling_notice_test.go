@@ -64,7 +64,10 @@ func TestAPerPodReportOfAnUnsampledSessionHasNoNotice(t *testing.T) {
 
 func TestASizedDownBufferIsMentionedInAPerPodReportToo(t *testing.T) {
 	withMemoryLimit(t, 4<<20, true)
-	agg := sampledSession(t)
+	agg := NewDiagnostician()
+	for i := range 20_000 {
+		agg.AddEvent(stackBearingEvent(i))
+	}
 	child := NewDiagnosticianWithK8s("pod-a", "ns")
 	child.InheritSessionSampling(agg)
 	child.AddEvent(&events.Event{Type: events.EventDNS})

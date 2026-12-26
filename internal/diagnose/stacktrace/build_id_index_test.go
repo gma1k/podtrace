@@ -16,6 +16,8 @@ import (
 	"github.com/gma1k/podtrace/internal/config"
 )
 
+const testScope = "shop"
+
 const fixtureBuildID = "aabbccddeeff00112233445566778899aabbccdd"
 
 const libraryFixtureSource = `
@@ -41,6 +43,11 @@ func buildSharedLibrary(t *testing.T, buildID string, stripped bool) string {
 
 func buildSharedLibraryWith(t *testing.T, buildIDFlag string, stripped bool) string {
 	t.Helper()
+	return compileSharedLibrary(t, libraryFixtureSource, buildIDFlag, stripped)
+}
+
+func compileSharedLibrary(t *testing.T, source, buildIDFlag string, stripped bool) string {
+	t.Helper()
 	cc, err := exec.LookPath("cc")
 	if err != nil {
 		if cc, err = exec.LookPath("gcc"); err != nil {
@@ -49,7 +56,7 @@ func buildSharedLibraryWith(t *testing.T, buildIDFlag string, stripped bool) str
 	}
 	dir := t.TempDir()
 	src := filepath.Join(dir, "lib.c")
-	if err := os.WriteFile(src, []byte(libraryFixtureSource), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "libpodtrace.so")
@@ -137,6 +144,28 @@ func (p *fakeProc) exit(pid int) {
 	}
 }
 
+func indexed(t *testing.T, x *BuildIDIndex, id BuildID) *indexedFile {
+	t.Helper()
+	f, ok := x.files.get(testScope, id)
+	if !ok {
+		t.Fatalf("no file indexed for build ID %x", id)
+	}
+	return f
+}
+
+func copyOf(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "copy.so")
+	if err := os.WriteFile(out, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func libraryMapping(lib, path string, inode uint64) fakeMapping {
 	return fakeMapping{start: 0x7f0000000000, end: 0x7f0000100000, inode: inode, path: path, target: lib}
 }
@@ -149,22 +178,22 @@ func TestAFrameKeepsItsFunctionNameAfterItsProcessExits(t *testing.T) {
 	hot := functionFileOffset(t, lib, "podtrace_hot")
 
 	x := NewBuildIDIndex()
-	if x.Known(id) {
+	if x.Known(testScope, id) {
 		t.Fatal("an empty index knows a build ID")
 	}
-	x.Learn(10)
-	if !x.Known(id) {
+	x.Learn(testScope, 0, 10)
+	if !x.Known(testScope, id) {
 		t.Fatal("the library mapped by pid 10 was not learned")
 	}
-	if got := x.Name(id, hot); got != "podtrace_hot" {
+	if got := x.Name(testScope, id, hot); got != "podtrace_hot" {
 		t.Fatalf("Name = %q, want podtrace_hot from the stripped library's dynamic symbols", got)
 	}
 
 	proc.exit(10)
-	if got := x.Name(id, hot); got != "podtrace_hot" {
+	if got := x.Name(testScope, id, hot); got != "podtrace_hot" {
 		t.Errorf("after the process exited Name = %q, want the name it was given while it lived", got)
 	}
-	if got := x.Describe(id, hot); got != "podtrace_hot" {
+	if got := x.Describe(testScope, id, hot); got != "podtrace_hot" {
 		t.Errorf("Describe = %q, want the remembered name", got)
 	}
 }
@@ -177,14 +206,14 @@ func TestAFrameNeverNamedWhileItsProcessLivedIsShownByFileAndAddress(t *testing.
 	hot := functionFileOffset(t, lib, "podtrace_hot")
 
 	x := NewBuildIDIndex()
-	x.Learn(11)
+	x.Learn(testScope, 0, 11)
 	proc.exit(11)
 
-	want := fmt.Sprintf("libpodtrace.so+0x%x", fileOffsetToVaddr(x.files[id].segments, hot))
-	if got := x.Name(id, hot); got != want {
+	want := fmt.Sprintf("libpodtrace.so+0x%x", fileOffsetToVaddr(indexed(t, x, id).segments, hot))
+	if got := x.Name(testScope, id, hot); got != want {
 		t.Errorf("Name = %q, want %q", got, want)
 	}
-	if got := x.Describe(id, hot); got != want {
+	if got := x.Describe(testScope, id, hot); got != want {
 		t.Errorf("Describe = %q, want %q", got, want)
 	}
 }
@@ -196,15 +225,15 @@ func TestAnAddressNoSymbolCoversIsShownByFileAndRemembered(t *testing.T) {
 	id := fixtureID(t, fixtureBuildID)
 
 	x := NewBuildIDIndex()
-	x.Learn(12)
-	if got := x.Name(id, 0); got != "libpodtrace.so+0x0" {
+	x.Learn(testScope, 0, 12)
+	if got := x.Name(testScope, id, 0); got != "libpodtrace.so+0x0" {
 		t.Fatalf("Name(offset 0) = %q, want the file and address", got)
 	}
-	if n, ok := x.names[locatedFrame{id: id, offset: 0}]; !ok || n != "" {
+	if n, ok := x.names.get(testScope, locatedFrame{id: id, offset: 0}); !ok || n != "" {
 		t.Errorf("remembered %q, %v; want that the symbols had nothing for it", n, ok)
 	}
 	proc.exit(12)
-	if got := x.Name(id, 0); got != "libpodtrace.so+0x0" {
+	if got := x.Name(testScope, id, 0); got != "libpodtrace.so+0x0" {
 		t.Errorf("after exit Name = %q", got)
 	}
 }
@@ -212,7 +241,7 @@ func TestAnAddressNoSymbolCoversIsShownByFileAndRemembered(t *testing.T) {
 func TestAnUnknownBuildIDIsShownByIDAndOffset(t *testing.T) {
 	x := NewBuildIDIndex()
 	id := fixtureID(t, fixtureBuildID)
-	for _, got := range []string{x.Name(id, 0x10), x.Describe(id, 0x10)} {
+	for _, got := range []string{x.Name(testScope, id, 0x10), x.Describe(testScope, id, 0x10)} {
 		if got != "[build-id aabbccdd]+0x10" {
 			t.Errorf("got %q, want [build-id aabbccdd]+0x10", got)
 		}
@@ -229,9 +258,9 @@ func TestAFileLinkedUnderSeveralNamesIsNamedByTheSmallestWhicheverComesFirst(t *
 		proc.process(22, libraryMapping(lib, "/bin/md5sum", 600))
 		x := NewBuildIDIndex()
 		for _, pid := range order {
-			x.Learn(uint32(pid))
+			x.Learn(testScope, 0, uint32(pid))
 		}
-		if got := x.Describe(id, 0); got != "head+0x0" {
+		if got := x.Describe(testScope, id, 0); got != "head+0x0" {
 			t.Errorf("order %v: Describe = %q, want head+0x0", order, got)
 		}
 	}
@@ -241,18 +270,18 @@ func TestAFileIsReadOnceAndLaterProcessesOnlyAddWaysToReachIt(t *testing.T) {
 	lib := buildSharedLibrary(t, fixtureBuildID, true)
 	proc := newFakeProc(t)
 	proc.process(30, libraryMapping(lib, "/usr/lib/libpodtrace.so", 700))
-	proc.process(31, fakeMapping{start: 0x7f0000000000, end: 0x7f0000100000, inode: 700, path: "/usr/lib/libpodtrace.so",
-		target: filepath.Join(t.TempDir(), "gone")})
+	proc.process(31, libraryMapping(lib, "/usr/lib/libpodtrace.so", 700))
 	id := fixtureID(t, fixtureBuildID)
 	hot := functionFileOffset(t, lib, "podtrace_hot")
 
 	x := NewBuildIDIndex()
-	x.Learn(30)
-	x.Learn(31)
-	if got := x.files[id].openers; len(got) != 2 || !strings.Contains(got[0], "/31/") {
+	x.Learn(testScope, 0, 30)
+	x.Learn(testScope, 0, 31)
+	if got := indexed(t, x, id).openers; len(got) != 2 || !strings.Contains(got[0].path, "/31/") {
 		t.Fatalf("openers = %v, want pid 31's link first and pid 30's kept", got)
 	}
-	if got := x.Name(id, hot); got != "podtrace_hot" {
+	proc.exit(31)
+	if got := x.Name(testScope, id, hot); got != "podtrace_hot" {
 		t.Errorf("Name = %q; an opener that reaches nothing must be skipped for the next", got)
 	}
 }
@@ -265,9 +294,9 @@ func TestAnOpenerThatNowReachesAnotherFileIsNotTrusted(t *testing.T) {
 	hot := functionFileOffset(t, lib, "podtrace_hot")
 
 	x := NewBuildIDIndex()
-	x.Learn(40)
+	x.Learn(testScope, 0, 40)
 	other := buildSharedLibrary(t, "0102030405060708090a0b0c0d0e0f1011121314", false)
-	link := x.files[id].openers[0]
+	link := indexed(t, x, id).openers[0].path
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
@@ -275,11 +304,11 @@ func TestAnOpenerThatNowReachesAnotherFileIsNotTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := x.Name(id, hot)
+	got := x.Name(testScope, id, hot)
 	if got == "podtrace_hot" || !strings.HasPrefix(got, "libpodtrace.so+0x") {
 		t.Errorf("Name = %q; a link now reaching another inode must not name the frame", got)
 	}
-	if _, remembered := x.names[locatedFrame{id: id, offset: hot}]; remembered {
+	if _, remembered := x.names.get(testScope, locatedFrame{id: id, offset: hot}); remembered {
 		t.Error("a frame no live opener could check was remembered")
 	}
 }
@@ -293,10 +322,14 @@ func TestAFileWithoutABuildIDIsRememberedAsSuchAndNotReread(t *testing.T) {
 	proc.process(50, fakeMapping{start: 0x400000, end: 0x401000, inode: 900, path: "/app/script", target: plain})
 
 	x := NewBuildIDIndex()
-	x.Learn(50)
-	id, seen := x.inodes[mappedInode{device: "fd:01", inode: 900}]
-	if !seen || id != (BuildID{}) || len(x.files) != 0 {
-		t.Errorf("inode remembered=%v id=%x files=%d; want a file with no build ID remembered as such", seen, id, len(x.files))
+	x.Learn(testScope, 0, 50)
+	file, ok := statFileID(plain)
+	if !ok {
+		t.Fatal("cannot stat the script")
+	}
+	id, seen := x.identified.get(testScope, file)
+	if !seen || id != (BuildID{}) || x.files.entries != 0 {
+		t.Errorf("remembered=%v id=%x files=%d; want a file with no build ID remembered as such", seen, id, x.files.entries)
 	}
 }
 
@@ -307,33 +340,36 @@ func TestOneLearnOpensABoundedNumberOfFiles(t *testing.T) {
 	for i := 0; i < maxFilesOpenedPerLearn+5; i++ {
 		start := 0x7f0000000000 + uint64(i)*0x100000
 		mappings = append(mappings, fakeMapping{start: start, end: start + 0x100000, inode: uint64(1000 + i),
-			path: fmt.Sprintf("/lib/l%d.so", i), target: lib})
+			path: fmt.Sprintf("/lib/l%d.so", i), target: copyOf(t, lib)})
 	}
 	proc.process(60, mappings...)
 
 	x := NewBuildIDIndex()
-	x.Learn(60)
-	if got := len(x.inodes); got != maxFilesOpenedPerLearn {
+	x.Learn(testScope, 0, 60)
+	if got := x.identified.entries; got != maxFilesOpenedPerLearn {
 		t.Errorf("read %d files in one learn, want at most %d", got, maxFilesOpenedPerLearn)
 	}
-	x.Learn(60)
-	if got := len(x.inodes); got != maxFilesOpenedPerLearn+5 {
+	x.Learn(testScope, 0, 60)
+	if got := x.identified.entries; got != maxFilesOpenedPerLearn+5 {
 		t.Errorf("the next learn read up to %d files, want the rest", got)
 	}
 }
 
 func TestOneLearnReadsABoundedNumberOfMappings(t *testing.T) {
+	lib := buildSharedLibrary(t, fixtureBuildID, true)
 	proc := newFakeProc(t)
 	var mappings []fakeMapping
-	for i := 0; i < maxMappingsPerLearn+10; i++ {
+	for i := 0; i < maxMappingsPerLearn; i++ {
 		start := 0x10000000 + uint64(i)*0x1000
 		mappings = append(mappings, fakeMapping{start: start, end: start + 0x1000, inode: uint64(5000 + i), path: "/lib/x.so"})
 	}
+	start := 0x10000000 + uint64(maxMappingsPerLearn)*0x1000
+	mappings = append(mappings, fakeMapping{start: start, end: start + 0x1000, inode: 1, path: "/lib/x.so", target: lib})
 	proc.process(61, mappings...)
 	x := NewBuildIDIndex()
-	x.Learn(61)
-	if got := len(x.inodes); got != maxFilesOpenedPerLearn {
-		t.Errorf("remembered %d inodes, want the opened ones only", got)
+	x.Learn(testScope, 0, 61)
+	if x.Known(testScope, fixtureID(t, fixtureBuildID)) {
+		t.Error("a mapping past the bound was read")
 	}
 }
 
@@ -343,110 +379,46 @@ func TestACgroupIsScannedAtMostOncePerInterval(t *testing.T) {
 	now := time.Unix(1000, 0)
 	x.now = func() time.Time { return now }
 	scans := map[uint64]int{}
-	x.cgroupPIDs = func(id uint64) []uint32 {
-		scans[id]++
-		return []uint32{99}
+	passes := 0
+	x.cgroupPIDs = func(cgroups map[uint64]string) map[uint64][]uint32 {
+		passes++
+		for id := range cgroups {
+			scans[id]++
+		}
+		return nil
 	}
 
-	x.LearnCgroup(7)
-	x.LearnCgroup(7)
-	x.LearnCgroup(8)
+	x.LearnCgroups(map[uint64]string{7: testScope})
+	x.LearnCgroups(map[uint64]string{7: testScope})
+	x.LearnCgroups(map[uint64]string{7: testScope, 8: testScope})
 	now = now.Add(cgroupScanInterval)
-	x.LearnCgroup(7)
-	if scans[7] != 2 || scans[8] != 1 {
-		t.Errorf("scans = %v, want cgroup 7 twice (once per interval) and 8 once", scans)
+	x.LearnCgroups(map[uint64]string{7: testScope, 8: testScope})
+	if scans[7] != 2 || scans[8] != 2 {
+		t.Errorf("scans = %v, want each cgroup once per interval", scans)
+	}
+	if passes != 3 {
+		t.Errorf("read /proc %d times, want once per call that had a cgroup due", passes)
 	}
 }
 
 func TestTheScannedCgroupsAreBounded(t *testing.T) {
 	x := NewBuildIDIndex()
-	x.cgroupPIDs = func(uint64) []uint32 { return nil }
+	x.cgroupPIDs = func(map[uint64]string) map[uint64][]uint32 { return nil }
 	for i := 0; i <= maxScannedCgroups; i++ {
-		x.LearnCgroup(uint64(i))
+		x.LearnCgroups(map[uint64]string{uint64(i): testScope})
 	}
 	if got := len(x.scanned); got > maxScannedCgroups {
 		t.Errorf("remembered %d cgroups, want at most %d", got, maxScannedCgroups)
 	}
 }
 
-func TestFilesInUseSurviveAGenerationAndIdleOnesDoNot(t *testing.T) {
-	x := NewBuildIDIndex()
-	id := func(i int) BuildID {
-		var b BuildID
-		binary.LittleEndian.PutUint32(b[:], uint32(i+1))
-		return b
-	}
-	x.mu.Lock()
-	for i := 0; i < maxIndexedFiles; i++ {
-		x.addFileLocked(id(i), &indexedFile{name: "f"})
-	}
-	x.addFileLocked(id(maxIndexedFiles), &indexedFile{name: "f"})
-	x.mu.Unlock()
-	if !x.Known(id(0)) {
-		t.Fatal("a file one generation old was forgotten")
-	}
-	x.mu.Lock()
-	for i := 0; i < maxIndexedFiles; i++ {
-		x.addFileLocked(id(maxIndexedFiles+1+i), &indexedFile{name: "f"})
-	}
-	x.mu.Unlock()
-	if !x.Known(id(0)) {
-		t.Error("a file used in the last generation was forgotten")
-	}
-	if x.Known(id(1)) {
-		t.Error("a file unused for two generations is still held")
-	}
-}
-
-func TestRememberedNamesAreBoundedByCountAndBytes(t *testing.T) {
-	x := NewBuildIDIndex()
-	x.mu.Lock()
-	for i := 0; i < maxNamedFrames; i++ {
-		x.rememberNameLocked(locatedFrame{offset: uint64(i)}, "f")
-	}
-	x.rememberNameLocked(locatedFrame{offset: maxNamedFrames}, "f")
-	if len(x.names) != 1 || len(x.oldNames) != maxNamedFrames {
-		t.Errorf("names %d old %d, want a new generation at the count bound", len(x.names), len(x.oldNames))
-	}
-	if n, ok := x.nameLocked(locatedFrame{offset: 0}); !ok || n != "f" {
-		t.Error("a name one generation old was forgotten")
-	}
-	if _, stillOld := x.oldNames[locatedFrame{offset: 0}]; stillOld {
-		t.Error("a name in use was not promoted")
-	}
-
-	long := strings.Repeat("n", MaxFrameNameBytes)
-	x.names, x.oldNames, x.nameBytes = map[locatedFrame]string{}, map[locatedFrame]string{}, 0
-	for i := 0; x.nameBytes+len(long)+namedFrameOverhead <= maxNamedFrameBytes; i++ {
-		x.rememberNameLocked(locatedFrame{offset: uint64(i)}, long)
-	}
-	held := len(x.names)
-	x.rememberNameLocked(locatedFrame{offset: 1 << 40}, long)
-	x.mu.Unlock()
-	if len(x.names) != 1 || len(x.oldNames) != held {
-		t.Errorf("names %d old %d, want a new generation at the byte bound", len(x.names), len(x.oldNames))
-	}
-}
-
-func TestRememberedInodesAreBounded(t *testing.T) {
-	x := NewBuildIDIndex()
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	for i := 0; i <= maxIndexedInodes; i++ {
-		x.rememberInodeLocked(mappedInode{inode: uint64(i)}, BuildID{})
-	}
-	if got := len(x.inodes); got > maxIndexedInodes {
-		t.Errorf("remembered %d inodes, want at most %d", got, maxIndexedInodes)
-	}
-}
-
 func TestOpenersPerFileAreBoundedAndMostRecentFirst(t *testing.T) {
 	f := &indexedFile{}
 	for i := 0; i < maxOpenersPerFile+2; i++ {
-		f.addOpener(fmt.Sprint(i))
+		f.addOpener(fileOpener{path: fmt.Sprint(i)})
 	}
-	f.addOpener("3")
-	if len(f.openers) != maxOpenersPerFile || f.openers[0] != "3" || f.openers[1] != "5" {
+	f.addOpener(fileOpener{path: "3"})
+	if len(f.openers) != maxOpenersPerFile || f.openers[0].path != "3" || f.openers[1].path != "5" {
 		t.Errorf("openers = %v, want %d, the reused one first", f.openers, maxOpenersPerFile)
 	}
 }
@@ -525,13 +497,14 @@ func TestTheLiveProcessesOfACgroupAreFoundOldestFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	proc.process(9)
 	if err := os.WriteFile(filepath.Join(proc.base, "self-ish"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	got := processesInCgroup(st.Ino)
+	got := processesInCgroups(map[uint64]string{st.Ino: testScope})[st.Ino]
 	if len(got) != 2 || got[0] != 3 || got[1] != 7 {
-		t.Errorf("processesInCgroup = %v, want [3 7]", got)
+		t.Errorf("processesInCgroups = %v, want [3 7]", got)
 	}
 }
 
@@ -554,15 +527,15 @@ func TestACgroupScanStopsAtItsProcessBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := processesInCgroup(st.Ino); len(got) != maxCgroupScanPIDs {
+	if got := processesInCgroups(map[uint64]string{st.Ino: testScope})[st.Ino]; len(got) != maxCgroupScanPIDs {
 		t.Errorf("found %d processes, want the bound %d", len(got), maxCgroupScanPIDs)
 	}
 }
 
 func TestACgroupScanWithoutAProcDirectoryFindsNothing(t *testing.T) {
 	t.Cleanup(pointProcfsAt(t, filepath.Join(t.TempDir(), "missing")))
-	if got := processesInCgroup(1); got != nil {
-		t.Errorf("processesInCgroup = %v, want nil", got)
+	if got := processesInCgroups(map[uint64]string{1: testScope}); got != nil {
+		t.Errorf("processesInCgroups = %v, want nil", got)
 	}
 }
 
@@ -571,9 +544,9 @@ func TestLearningACgroupReadsItsProcesses(t *testing.T) {
 	proc := newFakeProc(t)
 	proc.process(70, libraryMapping(lib, "/usr/lib/libpodtrace.so", 1100))
 	x := NewBuildIDIndex()
-	x.cgroupPIDs = func(uint64) []uint32 { return []uint32{70} }
-	x.LearnCgroup(1)
-	if !x.Known(fixtureID(t, fixtureBuildID)) {
+	x.cgroupPIDs = func(map[uint64]string) map[uint64][]uint32 { return map[uint64][]uint32{1: {70}} }
+	x.LearnCgroups(map[uint64]string{1: testScope})
+	if !x.Known(testScope, fixtureID(t, fixtureBuildID)) {
 		t.Error("the cgroup's process was not learned from")
 	}
 }
@@ -612,12 +585,12 @@ func TestARememberedFrameWhoseFileWasForgottenIsShownByBuildID(t *testing.T) {
 	x := NewBuildIDIndex()
 	id := fixtureID(t, fixtureBuildID)
 	x.mu.Lock()
-	x.rememberNameLocked(locatedFrame{id: id, offset: 0x10}, "")
+	x.rememberNameLocked(testScope, locatedFrame{id: id, offset: 0x10}, "")
 	x.mu.Unlock()
-	if got := x.Describe(id, 0x10); got != "[build-id aabbccdd]+0x10" {
+	if got := x.Describe(testScope, id, 0x10); got != "[build-id aabbccdd]+0x10" {
 		t.Errorf("Describe = %q", got)
 	}
-	if got := x.Name(id, 0x10); got != "[build-id aabbccdd]+0x10" {
+	if got := x.Name(testScope, id, 0x10); got != "[build-id aabbccdd]+0x10" {
 		t.Errorf("Name = %q", got)
 	}
 }

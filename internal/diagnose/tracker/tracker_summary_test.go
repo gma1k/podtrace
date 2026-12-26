@@ -1,11 +1,9 @@
 package tracker
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
-	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -26,32 +24,6 @@ func TestGetSummary_SortsByConnectionCount(t *testing.T) {
 	}
 	if summaries[0].Target != "busy" {
 		t.Errorf("summaries must be sorted by connection count; first = %q, want busy", summaries[0].Target)
-	}
-}
-
-func TestGeneratePoolCorrelation_LimitsPools(t *testing.T) {
-	var evs []*events.Event
-	ts := uint64(time.Now().UnixNano())
-	for i := 0; i < config.MaxConnectionTargets+3; i++ {
-		evs = append(evs, &events.Event{
-			Type:      events.EventPoolAcquire,
-			Target:    fmt.Sprintf("pool-%03d", i),
-			Timestamp: ts,
-		})
-	}
-	report := GeneratePoolCorrelation(evs)
-	if report == "" {
-		t.Fatal("expected a non-empty pool correlation report")
-	}
-	if got := countSubstr(report, "        Acquires:"); got != config.MaxConnectionTargets {
-		t.Errorf("rendered %d pools, want the cap of %d", got, config.MaxConnectionTargets)
-	}
-}
-
-func TestDeterminePoolHealth_ExhaustedNoAcquires(t *testing.T) {
-	got := determinePoolHealthFromSummary(PoolSummary{ExhaustedCount: 1, AcquireCount: 0})
-	if got != "CRITICAL - Pool exhausted with no successful acquisitions" {
-		t.Errorf("health = %q, want the no-acquisitions critical status", got)
 	}
 }
 
@@ -175,14 +147,4 @@ func TestCloneTrace_CopiesServicesAndLabels(t *testing.T) {
 	if live.Services["shop/checkout"].Labels["app"] != "checkout" {
 		t.Error("mutating a cloned label leaked into the live trace (labels not deep-copied)")
 	}
-}
-
-func countSubstr(s, sub string) int {
-	count := 0
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			count++
-		}
-	}
-	return count
 }

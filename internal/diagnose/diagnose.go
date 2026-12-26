@@ -42,11 +42,15 @@ type Diagnostician struct {
 	rttSpikeThreshold  float64
 	fsSlowThreshold    float64
 	maxEvents          int
+	maxBytes           int64
+	heldBytes          int64
+	memoryBound        int64
 	eventCount         int
 	droppedEvents      int
 	seenByType         map[events.EventType]int
 	errorsSeen         int
 	priorities         []float64
+	costs              []int64
 	threshold          float64
 	sampling           bool
 	sampleUniform      func() float64
@@ -75,7 +79,8 @@ func NewDiagnostician() *Diagnostician {
 		errorRateThreshold: config.DefaultErrorRateThreshold,
 		rttSpikeThreshold:  config.DefaultRTTThreshold,
 		fsSlowThreshold:    config.DefaultFSSlowThreshold,
-		maxEvents:          defaultEventCapacity(),
+		maxEvents:          config.MaxEvents,
+		maxBytes:           defaultBufferBytes(),
 		errorCorrelator:    correlator.NewErrorCorrelator(30 * time.Second),
 		criticalPath:       criticalpath.New(),
 	}
@@ -89,7 +94,8 @@ func NewDiagnosticianWithThresholds(errorRate, rttSpike, fsSlow float64) *Diagno
 		errorRateThreshold: errorRate,
 		rttSpikeThreshold:  rttSpike,
 		fsSlowThreshold:    fsSlow,
-		maxEvents:          defaultEventCapacity(),
+		maxEvents:          config.MaxEvents,
+		maxBytes:           defaultBufferBytes(),
 		errorCorrelator:    correlator.NewErrorCorrelator(30 * time.Second),
 		criticalPath:       criticalpath.New(),
 	}
@@ -155,10 +161,11 @@ func (d *Diagnostician) AddEventWithContext(event *events.Event, k8sContext map[
 		d.logSamplingLocked()
 		return
 	}
-	if len(d.events) >= d.maxEvents {
-		d.compactLocked()
+	cost := bufferedEventBytes(event)
+	if d.fullLocked(cost) {
+		d.makeRoomLocked(cost)
 		d.logSamplingLocked()
-		if p >= d.threshold {
+		if d.sampling && p >= d.threshold {
 			d.droppedEvents++
 			return
 		}
@@ -166,6 +173,8 @@ func (d *Diagnostician) AddEventWithContext(event *events.Event, k8sContext map[
 	d.events = append(d.events, event)
 	d.enrichedEvents = append(d.enrichedEvents, k8sContext)
 	d.priorities = append(d.priorities, p)
+	d.costs = append(d.costs, cost)
+	d.heldBytes += cost
 }
 
 // GetEvents returns the buffered events in arrival order.
@@ -313,6 +322,13 @@ func kernelBucketUpperMs(bucket uint16) float64 {
 	return math.Exp2(float64(kernelagg.NativeIndex(bucket))/float64(uint(1)<<kernelagg.Schema)) * 1000
 }
 
+// LeaveCriticalPathToSession stops this diagnostician from following requests:
+// a per-pod diagnostician gets a sample of the session's events, and the
+// session's own reports where every request spent its time.
+func (d *Diagnostician) LeaveCriticalPathToSession() {
+	d.criticalPath = nil
+}
+
 // CriticalPath returns where the requests served during collection spent
 // their time.
 func (d *Diagnostician) CriticalPath() criticalpath.Summary {
@@ -362,8 +378,9 @@ func (d *Diagnostician) EventsSampledOut() int {
 
 // bufferSampling is what a full buffer saw and let go.
 type bufferSampling struct {
-	seen       int
-	sampledOut int
+	seen        int
+	sampledOut  int
+	memoryBound int64
 }
 
 // InheritSessionSampling records that the events this diagnostician is given
@@ -374,9 +391,10 @@ func (d *Diagnostician) InheritSessionSampling(session *Diagnostician) {
 	if out == 0 {
 		return
 	}
+	bound := session.BufferMemoryBound()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sessionSampling = &bufferSampling{seen: seen, sampledOut: out}
+	d.sessionSampling = &bufferSampling{seen: seen, sampledOut: out, memoryBound: bound}
 }
 
 // SessionSampling returns how many events the session buffer this

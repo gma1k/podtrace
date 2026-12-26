@@ -416,7 +416,9 @@ fmt:
 	$(GO) fmt ./...
 
 fmt-check:
-	@out=$$(gofmt -l $$(git ls-files '*.go')) && \
+	@files=$$(git ls-files '*.go' | while IFS= read -r file; do \
+		if [ -f "$$file" ]; then echo "$$file"; fi; done) && \
+	out=$$(gofmt -l $$files) && \
 	if [ -n "$$out" ]; then \
 		echo "These files are not gofmt-clean. Run 'make fmt':"; \
 		echo "$$out"; \

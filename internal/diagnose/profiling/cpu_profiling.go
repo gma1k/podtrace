@@ -12,6 +12,7 @@ import (
 	"github.com/gma1k/podtrace/internal/diagnose/tracker"
 	"github.com/gma1k/podtrace/internal/ebpf/cache"
 	"github.com/gma1k/podtrace/internal/events"
+	"github.com/gma1k/podtrace/internal/processorigin"
 	"github.com/gma1k/podtrace/internal/procfs"
 )
 
@@ -21,7 +22,8 @@ func GenerateCPUUsageReport(allEvents []*events.Event, duration time.Duration) s
 
 // GenerateProcessCPUReport reports CPU time per traced process. kernelNS is
 // the kernel's on-CPU time per process ID, which also covers processes that
-// exited before /proc could be read; /proc is the fallback for the rest.
+// exited before /proc could be read; /proc is the fallback for the rest, while
+// the pid still belongs to the process the events came from.
 func GenerateProcessCPUReport(allEvents []*events.Event, duration time.Duration, kernelNS map[uint32]uint64) string {
 	pidActivity := tracker.AnalyzeProcessActivity(allEvents)
 	if len(pidActivity) == 0 {
@@ -33,10 +35,12 @@ func GenerateProcessCPUReport(allEvents []*events.Event, duration time.Duration,
 	durationSec := duration.Seconds()
 	totalCPUPercent := 0.0
 
+	var holders processorigin.Checker
 	pidCPUTimes := make(map[uint32]cpuTimeInfo)
 	for _, info := range pidActivity {
 		deltaNS := kernelNS[info.Pid]
-		if deltaNS == 0 {
+		held := holders.SameProcess(info.Origin)
+		if deltaNS == 0 && held {
 			deltaNS = procCPUDeltaNS(info.Pid, duration)
 		}
 		if deltaNS > 0 {
@@ -48,12 +52,13 @@ func GenerateProcessCPUReport(allEvents []*events.Event, duration time.Duration,
 				cpuPercent: cpuPercent,
 				cpuTimeSec: float64(deltaNS) / 1e9,
 				name:       info.Name,
+				held:       held,
 			}
 		}
 	}
 
 	if len(pidCPUTimes) == 0 {
-		return report + "  " + cpuUnavailable(pidActivity) + "\n\n"
+		return report + "  " + cpuUnavailable(pidActivity, &holders) + "\n\n"
 	}
 
 	type cpuUsageInfo struct {
@@ -73,7 +78,11 @@ func GenerateProcessCPUReport(allEvents []*events.Event, duration time.Duration,
 			cpuPercent: cpuInfo.cpuPercent,
 			cpuTimeSec: cpuInfo.cpuTimeSec,
 		}
-		if IsKernelThread(pid, cpuInfo.name) {
+		kernel := kernelThreadName(cpuInfo.name)
+		if cpuInfo.held {
+			kernel = IsKernelThread(pid, cpuInfo.name)
+		}
+		if kernel {
 			kernelProcesses = append(kernelProcesses, info)
 		} else {
 			podProcesses = append(podProcesses, info)
@@ -248,10 +257,10 @@ func startedWithin(pid uint32, window time.Duration) bool {
 
 // cpuUnavailable says why no process got a CPU figure, instead of repeating
 // the event ranking the Process Activity section already shows.
-func cpuUnavailable(activity []tracker.PidInfo) string {
+func cpuUnavailable(activity []tracker.PidInfo, holders *processorigin.Checker) string {
 	exited := 0
 	for _, a := range activity {
-		if _, err := procfs.ReadFile(fmt.Sprintf("%d/stat", a.Pid)); err != nil {
+		if _, err := procfs.ReadFile(fmt.Sprintf("%d/stat", a.Pid)); err != nil || !holders.SameProcess(a.Origin) {
 			exited++
 		}
 	}
@@ -281,6 +290,7 @@ type cpuTimeInfo struct {
 	cpuPercent float64
 	cpuTimeSec float64
 	name       string
+	held       bool
 }
 
 func getProcessCPUTime(pid uint32) cpuTimeInfo {

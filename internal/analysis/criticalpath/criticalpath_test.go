@@ -204,7 +204,7 @@ func TestOpenRequestsAreBounded(t *testing.T) {
 	if s := c.Summary(); s.Evicted != 5 {
 		t.Errorf("evicted = %d, want 5", s.Evicted)
 	}
-	if _, ok := c.open[1]; ok {
+	if _, ok := c.open[requestKey{correlationID: 1}]; ok {
 		t.Error("the oldest request was kept and a newer one dropped")
 	}
 }
@@ -225,9 +225,9 @@ func TestEvictionSkipsRequestsThatAlreadyFinished(t *testing.T) {
 func TestARequestKeepsAtMostMaxIntervals(t *testing.T) {
 	c := New()
 	for i := uint64(0); i < maxIntervals+10; i++ {
-		c.Feed(wait(1, events.EventTCPRecv, i, i+1))
+		c.Feed(wait(1, events.EventTCPRecv, 2*i, 2*i+1))
 	}
-	c.Feed(finished(1, 0, maxIntervals+20, 0))
+	c.Feed(finished(1, 0, 2*maxIntervals+20, 0))
 	s := c.Summary()
 	if s.Truncated != 1 || !s.Slowest[0].Truncated {
 		t.Errorf("truncated = %d, request %+v", s.Truncated, s.Slowest[0].Truncated)
@@ -282,7 +282,7 @@ func TestFinishedIDsAreForgottenInOrder(t *testing.T) {
 		t.Errorf("remembers %d finished ids, want %d", len(c.finished), recentlyFinishedSize)
 	}
 	for _, id := range []uint64{1, 2, 3} {
-		if _, ok := c.finished[id]; ok {
+		if _, ok := c.finished[requestKey{correlationID: id}]; ok {
 			t.Errorf("id %d is still remembered after newer ones replaced it", id)
 		}
 	}
@@ -297,8 +297,8 @@ func TestEndpointsAreBounded(t *testing.T) {
 	if len(c.endpoints) != maxEndpoints {
 		t.Errorf("%d endpoints kept, want %d", len(c.endpoints), maxEndpoints)
 	}
-	if c.endpoints[maxEndpoints+2] != "GET /x" {
-		t.Errorf("a repeated id replaced its endpoint: %q", c.endpoints[maxEndpoints+2])
+	if c.endpoints[requestKey{correlationID: maxEndpoints + 2}] != "GET /x" {
+		t.Errorf("a repeated id replaced its endpoint: %q", c.endpoints[requestKey{correlationID: maxEndpoints + 2}])
 	}
 }
 
@@ -313,10 +313,9 @@ func TestAnEmptyOrInvertedRequestHasNoShares(t *testing.T) {
 	}
 }
 
-func TestBreakdownIgnoresAnIntervalOutsideTheRequestOrOfNoCategory(t *testing.T) {
+func TestBreakdownIgnoresAnIntervalOutsideTheRequest(t *testing.T) {
 	got := breakdown(100, 200, []interval{
-		{start: 0, end: 50, category: Network},
-		{start: 120, end: 130, category: "unknown"},
+		{start: 0, end: 50, rank: rankOf[Network]},
 	})
 	if len(got) != 1 || got[0].Category != Untraced || got[0].Duration != 100 {
 		t.Errorf("breakdown = %+v", got)
@@ -386,7 +385,7 @@ func TestTheOpenOrderDoesNotGrowWithFinishedRequests(t *testing.T) {
 	if len(c.openOrder) > 2*maxOpenRequests {
 		t.Errorf("the open order holds %d ids for %d open requests", len(c.openOrder), len(c.open))
 	}
-	if len(c.openOrder) == 0 || c.openOrder[0] != 1_000_000 {
+	if len(c.openOrder) == 0 || c.openOrder[0] != (requestKey{correlationID: 1_000_000}) {
 		t.Errorf("compaction lost the request still open: %v", c.openOrder[:min(3, len(c.openOrder))])
 	}
 }

@@ -31,7 +31,7 @@ func TestServedRequestKeepsItsEndpointThroughClientFanOut(t *testing.T) {
 	for id := uint64(100); id < 100+2*maxEndpoints; id++ {
 		c.Feed(roleEvent(id, events.EventHTTPReq, false, "/inventory"))
 	}
-	if got := c.endpoints[served]; got != "GET /checkout" {
+	if got := c.endpoints[requestKey{correlationID: served}]; got != "GET /checkout" {
 		t.Fatalf("served endpoint = %q after fan-out, want %q", got, "GET /checkout")
 	}
 }
@@ -39,7 +39,7 @@ func TestServedRequestKeepsItsEndpointThroughClientFanOut(t *testing.T) {
 func TestUnknownRoleEndpointsAreStillRemembered(t *testing.T) {
 	c := New()
 	c.Feed(httpEvent(7, events.EventHTTPReq))
-	if _, ok := c.endpoints[7]; !ok {
+	if _, ok := c.endpoints[requestKey{correlationID: 7}]; !ok {
 		t.Fatal("an event without a known role may be a served request and must keep its endpoint")
 	}
 }

@@ -46,6 +46,8 @@ var precedence = []Category{Database, Cache, Messaging, DNS, TLS, Connect, Netwo
 const (
 	maxOpenRequests      = 8192
 	maxIntervals         = 512
+	maxHeldIntervals     = 1 << 20
+	firstIntervals       = 8
 	maxEndpoints         = 8192
 	recentlyFinishedSize = 4096
 	slowestKept          = 5
@@ -130,9 +132,19 @@ type Summary struct {
 	Truncated int
 }
 
+// rankOf is each category's place in precedence.
+var rankOf = func() map[Category]uint8 {
+	ranks := make(map[Category]uint8, len(precedence))
+	for i, c := range precedence {
+		ranks[c] = uint8(i)
+	}
+	return ranks
+}()
+
+// interval is one wait, its category given by its place in precedence.
 type interval struct {
 	start, end uint64
-	category   Category
+	rank       uint8
 }
 
 type pending struct {
@@ -140,19 +152,48 @@ type pending struct {
 	truncated bool
 }
 
+// extendLast merges iv into the last wait when both are of one category and
+// overlap or touch, which leaves the time they cover unchanged.
+func (p *pending) extendLast(iv interval) bool {
+	if len(p.intervals) == 0 {
+		return false
+	}
+	last := &p.intervals[len(p.intervals)-1]
+	if last.rank != iv.rank || iv.start > last.end || iv.end < last.start {
+		return false
+	}
+	last.start, last.end = min(last.start, iv.start), max(last.end, iv.end)
+	return true
+}
+
+// requestKey is one request. Its correlation id is the time it started, so two
+// containers starting a request in the same nanosecond are told apart by their
+// cgroup.
+type requestKey struct {
+	cgroupID      uint64
+	correlationID uint64
+}
+
+func keyOf(e *events.Event) requestKey {
+	return requestKey{cgroupID: e.CgroupID, correlationID: e.CorrelationID}
+}
+
 // Collector accumulates requests from a stream of events. It is safe for
 // concurrent use and bounded however long it runs.
 type Collector struct {
 	mu sync.Mutex
 
-	open      map[uint64]*pending
-	openOrder []uint64
+	open      map[requestKey]*pending
+	openOrder []requestKey
 
-	endpoints     map[uint64]string
-	endpointOrder []uint64
+	// held counts the waits the open requests have room for.
+	held int
 
-	finished     map[uint64]struct{}
-	finishedRing []uint64
+	endpoints     map[requestKey]string
+	endpointOrder []requestKey
+
+	finished     map[requestKey]struct{}
+	finishedRing []requestKey
 	finishedNext int
 
 	byEndpoint map[string]*EndpointSummary
@@ -163,9 +204,9 @@ type Collector struct {
 // New returns an empty collector.
 func New() *Collector {
 	return &Collector{
-		open:       map[uint64]*pending{},
-		endpoints:  map[uint64]string{},
-		finished:   map[uint64]struct{}{},
+		open:       map[requestKey]*pending{},
+		endpoints:  map[requestKey]string{},
+		finished:   map[requestKey]struct{}{},
 		byEndpoint: map[string]*EndpointSummary{},
 		summary: Summary{
 			ByKind:     map[string]int{},
@@ -182,20 +223,21 @@ func (c *Collector) Feed(e *events.Event) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	id := keyOf(e)
 
 	switch e.Type {
 	case events.EventRequestDone:
 		c.finish(e)
 		return
 	case events.EventHTTPReq, events.EventHTTPResp:
-		if _, done := c.finished[e.CorrelationID]; done {
+		if _, done := c.finished[id]; done {
 			return
 		}
 		if e.HTTPRole() == events.HTTPRoleClient {
 			return
 		}
 		if e.Target != "" {
-			c.rememberEndpoint(e.CorrelationID, endpointOf(e))
+			c.rememberEndpoint(id, endpointOf(e))
 		}
 		return
 	}
@@ -204,28 +246,61 @@ func (c *Collector) Feed(e *events.Event) {
 	if !ok || e.LatencyNS == 0 || e.LatencyNS > e.Timestamp {
 		return
 	}
-	if _, done := c.finished[e.CorrelationID]; done {
+	if _, done := c.finished[id]; done {
 		c.summary.Late++
 		return
 	}
-	p := c.open[e.CorrelationID]
+	p := c.open[id]
 	if p == nil {
 		if len(c.open) >= maxOpenRequests {
 			c.evictOldest()
 		}
 		p = &pending{}
-		c.open[e.CorrelationID] = p
-		c.openOrder = append(c.openOrder, e.CorrelationID)
+		c.open[id] = p
+		c.openOrder = append(c.openOrder, id)
+	}
+	iv := interval{start: e.Timestamp - e.LatencyNS, end: e.Timestamp, rank: rankOf[category]}
+	if p.extendLast(iv) {
+		return
 	}
 	if len(p.intervals) >= maxIntervals {
 		p.truncated = true
 		return
 	}
-	p.intervals = append(p.intervals, interval{
-		start:    e.Timestamp - e.LatencyNS,
-		end:      e.Timestamp,
-		category: category,
-	})
+	c.growFor(id, p)
+	p.intervals = append(p.intervals, iv)
+}
+
+// growFor gives p, the request id, room for one more wait.
+func (c *Collector) growFor(id requestKey, p *pending) {
+	if len(p.intervals) < cap(p.intervals) {
+		return
+	}
+	size := min(max(2*cap(p.intervals), firstIntervals), maxIntervals)
+	more := size - cap(p.intervals)
+	for c.held+more > maxHeldIntervals && len(c.open) > 1 {
+		oldest := c.openOrder[0]
+		c.openOrder = c.openOrder[1:]
+		if oldest == id {
+			c.openOrder = append(c.openOrder, id)
+			continue
+		}
+		if c.forget(oldest) != nil {
+			c.summary.Evicted++
+		}
+	}
+	c.held += more
+	p.intervals = append(make([]interval, 0, size), p.intervals...)
+}
+
+// forget drops an open request and the room its waits took.
+func (c *Collector) forget(id requestKey) *pending {
+	p := c.open[id]
+	if p != nil {
+		c.held -= cap(p.intervals)
+		delete(c.open, id)
+	}
+	return p
 }
 
 // Summary returns a copy of what has been collected.
@@ -286,9 +361,8 @@ func (c *Collector) addToEndpoint(endpoint string, latency time.Duration, shares
 }
 
 func (c *Collector) finish(e *events.Event) {
-	id := e.CorrelationID
-	p := c.open[id]
-	delete(c.open, id)
+	id := keyOf(e)
+	p := c.forget(id)
 	endpoint := c.endpoints[id]
 	if endpoint == "" {
 		endpoint = e.Target
@@ -351,7 +425,7 @@ func (c *Collector) keepIfSlow(r Request) {
 	c.summary.Slowest = s
 }
 
-func (c *Collector) rememberEndpoint(id uint64, endpoint string) {
+func (c *Collector) rememberEndpoint(id requestKey, endpoint string) {
 	if _, ok := c.endpoints[id]; ok {
 		return
 	}
@@ -369,14 +443,14 @@ func (c *Collector) evictOldest() {
 		oldest := c.openOrder[0]
 		c.openOrder = c.openOrder[1:]
 		if _, ok := c.open[oldest]; ok {
-			delete(c.open, oldest)
+			c.forget(oldest)
 			c.summary.Evicted++
 			return
 		}
 	}
 }
 
-func (c *Collector) markFinished(id uint64) {
+func (c *Collector) markFinished(id requestKey) {
 	if len(c.finishedRing) < recentlyFinishedSize {
 		c.finishedRing = append(c.finishedRing, id)
 	} else {
@@ -385,14 +459,14 @@ func (c *Collector) markFinished(id uint64) {
 		c.finishedNext = (c.finishedNext + 1) % recentlyFinishedSize
 	}
 	c.finished[id] = struct{}{}
-	c.openOrder = compactOrder(c.openOrder, maxOpenRequests, func(k uint64) bool { _, ok := c.open[k]; return ok })
-	c.endpointOrder = compactOrder(c.endpointOrder, maxEndpoints, func(k uint64) bool { _, ok := c.endpoints[k]; return ok })
+	c.openOrder = compactOrder(c.openOrder, maxOpenRequests, func(k requestKey) bool { _, ok := c.open[k]; return ok })
+	c.endpointOrder = compactOrder(c.endpointOrder, maxEndpoints, func(k requestKey) bool { _, ok := c.endpoints[k]; return ok })
 }
 
 // compactOrder drops the ids that are no longer live from an insertion-order
 // slice once it holds twice the live bound: finished requests leave their ids
 // behind, and a long collection would otherwise keep every one.
-func compactOrder(order []uint64, bound int, live func(uint64) bool) []uint64 {
+func compactOrder(order []requestKey, bound int, live func(requestKey) bool) []requestKey {
 	if len(order) <= 2*bound {
 		return order
 	}
@@ -414,12 +488,8 @@ func breakdown(start, end uint64, intervals []interval) []Share {
 	}
 	type edge struct {
 		at    uint64
-		rank  int
+		rank  uint8
 		delta int
-	}
-	rankOf := make(map[Category]int, len(precedence))
-	for i, c := range precedence {
-		rankOf[c] = i
 	}
 	edges := make([]edge, 0, 2*len(intervals))
 	for _, iv := range intervals {
@@ -427,11 +497,7 @@ func breakdown(start, end uint64, intervals []interval) []Share {
 		if e <= s {
 			continue
 		}
-		r, ok := rankOf[iv.category]
-		if !ok {
-			continue
-		}
-		edges = append(edges, edge{s, r, +1}, edge{e, r, -1})
+		edges = append(edges, edge{s, iv.rank, +1}, edge{e, iv.rank, -1})
 	}
 	sort.Slice(edges, func(i, j int) bool { return edges[i].at < edges[j].at })
 

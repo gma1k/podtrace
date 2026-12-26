@@ -99,13 +99,13 @@ func TestTheNewMethodsAreSafeOnANilProfiler(t *testing.T) {
 func TestAFrameBudgetFallsBackToHexAddresses(t *testing.T) {
 	r := &namingResolver{}
 	f := &frameNames{ctx: context.Background(), resolver: r, memo: map[frameMemoKey]string{}, budget: 1}
-	if got := f.name(stackKey{pid: 1}, stackFrame{addr: 0xa}); got != "fn_a" {
+	if got := f.name("shop", stackKey{pid: 1}, stackFrame{addr: 0xa}); got != "fn_a" {
 		t.Errorf("first = %q", got)
 	}
-	if got := f.name(stackKey{pid: 1}, stackFrame{addr: 0xb}); got != "0xb" {
+	if got := f.name("shop", stackKey{pid: 1}, stackFrame{addr: 0xb}); got != "0xb" {
 		t.Errorf("past the budget = %q, want the hex address", got)
 	}
-	if f.name(stackKey{pid: 1}, stackFrame{addr: 0xa}) != "fn_a" || r.calls != 1 {
+	if f.name("shop", stackKey{pid: 1}, stackFrame{addr: 0xa}) != "fn_a" || r.calls != 1 {
 		t.Errorf("a remembered frame was resolved again (%d calls)", r.calls)
 	}
 }

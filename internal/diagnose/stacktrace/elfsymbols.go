@@ -52,7 +52,7 @@ func (t *symbolTable) lookup(addr uint64) string {
 }
 
 // lookupAt returns the function containing addr, reading names on demand
-// from path, which must be the same executable (same device and inode) the
+// from path, which must be the same executable (same fileID) the
 // table was built from. "" means nothing covers addr.
 func (t *symbolTable) lookupAt(path string, addr uint64) string {
 	if t == nil {
@@ -148,10 +148,12 @@ const (
 // sharedSymbolTables is the cache every Resolver uses.
 var sharedSymbolTables = &symbolTableCache{}
 
-// fileID identifies an executable by device and inode rather than by path.
+// fileID identifies an executable by what stat says of it rather than by path.
 type fileID struct {
-	dev uint64
-	ino uint64
+	dev     uint64
+	ino     uint64
+	size    int64
+	changed int64
 }
 
 type cachedTable struct {
@@ -217,16 +219,33 @@ func (c *symbolTableCache) get(exePath string) *symbolTable {
 	c.loading[id] = p
 	c.mu.Unlock()
 
+	verified := false
 	defer func() {
 		c.mu.Lock()
 		delete(c.loading, id)
-		c.entries = append([]cachedTable{{id: id, table: p.table}}, c.entries...)
+		if verified {
+			c.entries = append([]cachedTable{{id: id, table: p.table}}, c.entries...)
+		}
 		c.trimLocked()
 		c.mu.Unlock()
 		close(p.done)
 	}()
-	p.table = load(exePath)
-	return p.table
+	table := load(exePath)
+	verified = loadedFrom(table, id, func() (fileID, bool) { return stat(exePath) })
+	if !verified {
+		return nil
+	}
+	p.table = table
+	return table
+}
+
+// loadedFrom reports whether table was read from the file id.
+func loadedFrom(table *symbolTable, id fileID, now func() (fileID, bool)) bool {
+	if table != nil {
+		return table.id == (fileID{}) || table.id == id
+	}
+	current, ok := now()
+	return ok && current == id
 }
 
 // trimLocked evicts from the least recently used end until both bounds hold,
@@ -309,7 +328,7 @@ func functionSymbols(f *elf.File, budget int64) ([]funcSymbol, int64) {
 func functionSymbolsIn(f *elf.File, typ elf.SectionType, budget int64) ([]funcSymbol, int64) {
 	sizedOnly := typ == elf.SHT_DYNSYM
 	names := make(map[string]string)
-	out := make([]funcSymbol, 0, symbolCapacity(f, typ, budget))
+	var out []funcSymbol
 	var held int64
 	err := safeelf.ForEachSymbol(f, typ, func(name []byte, s safeelf.Symbol) bool {
 		if elf.ST_TYPE(s.Info) != elf.STT_FUNC || s.Value == 0 || len(name) == 0 || (sizedOnly && s.Size == 0) {
@@ -331,6 +350,9 @@ func functionSymbolsIn(f *elf.File, typ elf.SectionType, budget int64) ([]funcSy
 		}
 		if held > budget {
 			return false
+		}
+		if out == nil {
+			out = make([]funcSymbol, 0, symbolCapacity(f, typ, budget))
 		}
 		out = append(out, funcSymbol{Name: interned, Value: s.Value, Size: s.Size, Section: s.Section})
 		return true
@@ -382,7 +404,7 @@ func boundSizelessSymbols(syms []funcSymbol, sections []*elf.Section) []funcSymb
 	return out
 }
 
-// statFileID reads an executable's device and inode through the host view.
+// statFileID reads an executable's identity through the host view.
 func statFileID(path string) (fileID, bool) {
 	info, err := hostfs.Stat(path)
 	if err != nil {
@@ -406,5 +428,5 @@ func fileIDFromInfo(info os.FileInfo) (fileID, bool) {
 	if !ok {
 		return fileID{}, false
 	}
-	return fileID{dev: uint64(st.Dev), ino: st.Ino}, true
+	return fileID{dev: uint64(st.Dev), ino: st.Ino, size: st.Size, changed: changeTimeNs(st)}, true
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/cilium/ebpf/rlimit"
 
+	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -593,6 +594,9 @@ func TestKernelPipelinedMessagesStartOnlyWhereThePreviousOneEnded(t *testing.T) 
 }
 
 func TestKernelHTTPEventsCarryTheUserStackOfTheirCaller(t *testing.T) {
+	origFloor := config.MinLatencyForStackNS
+	config.MinLatencyForStackNS = 0
+	t.Cleanup(func() { config.MinLatencyForStackNS = origFloor })
 	c := startPipelineTracer(t)
 	stamp := fmt.Sprint(time.Now().UnixNano())
 	paths := stampedPaths(stamp, "stack", 2)

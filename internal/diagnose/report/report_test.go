@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gma1k/podtrace/internal/diagnose/analyzer"
-	"github.com/gma1k/podtrace/internal/diagnose/tracker"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -673,106 +672,16 @@ func TestContains(t *testing.T) {
 	}
 }
 
-// ---- determinePoolHealth tests ----
-
-func TestDeterminePoolHealth_OK(t *testing.T) {
-	stats := analyzer.PoolStats{
-		ReleaseRatio:   0.9,
-		MaxWaitTime:    100 * time.Millisecond,
-		ExhaustedCount: 0,
-		TotalAcquires:  100,
-	}
-	got := determinePoolHealth(stats)
-	if got != "OK - Pool operating normally" {
-		t.Errorf("expected OK, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealth_CriticalExhaustion(t *testing.T) {
-	stats := analyzer.PoolStats{
-		ExhaustedCount: 20,
-		TotalAcquires:  100,
-		ReleaseRatio:   0.9,
-	}
-	got := determinePoolHealth(stats)
-	if !strings.Contains(got, "CRITICAL") {
-		t.Errorf("expected CRITICAL for >10%% exhaustion, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealth_WarningExhaustion(t *testing.T) {
-	stats := analyzer.PoolStats{
-		ExhaustedCount: 7,
-		TotalAcquires:  100,
-		ReleaseRatio:   0.9,
-	}
-	got := determinePoolHealth(stats)
-	if !strings.Contains(got, "WARNING") {
-		t.Errorf("expected WARNING for 5-10%% exhaustion, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealth_LowReleaseRatio(t *testing.T) {
-	stats := analyzer.PoolStats{
-		TotalAcquires:  10,
-		TotalReleases:  3,
-		ExhaustedCount: 0,
-		ReleaseRatio:   0.3,
-	}
-	got := determinePoolHealth(stats)
-	if !strings.Contains(got, "WARNING") || !strings.Contains(got, "possible leak") {
-		t.Errorf("expected WARNING for low release ratio, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealth_HighWaitTime(t *testing.T) {
-	stats := analyzer.PoolStats{
-		ExhaustedCount: 0,
-		ReleaseRatio:   0.9,
-		MaxWaitTime:    2000 * time.Millisecond,
-	}
-	got := determinePoolHealth(stats)
-	if !strings.Contains(got, "WARNING") || !strings.Contains(got, "wait times") {
-		t.Errorf("expected WARNING for high wait times, got %q", got)
-	}
-}
-
-// ---- determinePoolHealthFromSummary tests ----
-
-func TestDeterminePoolHealthFromSummary_OK(t *testing.T) {
-	s := tracker.PoolSummary{
-		ReleaseRatio:   0.9,
-		MaxWaitTime:    50 * time.Millisecond,
-		ExhaustedCount: 0,
-	}
-	got := determinePoolHealthFromSummary(s)
-	if got != "OK - Pool operating normally" {
-		t.Errorf("expected OK, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealthFromSummary_Critical(t *testing.T) {
-	s := tracker.PoolSummary{
-		ExhaustedCount: 15,
-		AcquireCount:   100,
-		ReleaseRatio:   0.9,
-	}
-	got := determinePoolHealthFromSummary(s)
-	if !strings.Contains(got, "CRITICAL") {
-		t.Errorf("expected CRITICAL, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealthFromSummary_LowReuse(t *testing.T) {
-	s := tracker.PoolSummary{
-		AcquireCount:   10,
-		ReleaseCount:   2,
-		ExhaustedCount: 0,
-		ReleaseRatio:   0.2,
-	}
-	got := determinePoolHealthFromSummary(s)
-	if !strings.Contains(got, "WARNING") {
-		t.Errorf("expected WARNING for low reuse, got %q", got)
+func TestPoolHealthWarnsOnlyWhenConnectionsAreNotReleased(t *testing.T) {
+	for _, c := range []struct {
+		acquires int
+		ratio    float64
+		leak     bool
+	}{{100, 0.9, false}, {10, 0.5, false}, {10, 0.3, true}, {0, 0, false}} {
+		got := poolHealth(c.acquires, c.ratio)
+		if strings.Contains(got, "possible leak") != c.leak || strings.HasPrefix(got, "OK") == c.leak {
+			t.Errorf("health of %d acquires at ratio %v = %q", c.acquires, c.ratio, got)
+		}
 	}
 }
 
@@ -1014,33 +923,6 @@ func TestGenerateApplicationTracing_WithBursts(t *testing.T) {
 	duration := endTime.Sub(startTime)
 	result := GenerateApplicationTracing(d, duration)
 	_ = result // just verify no panic; burst may or may not be detected
-}
-
-// ─── determinePoolHealthFromSummary: uncovered paths ─────────────────────────
-
-func TestDeterminePoolHealthFromSummary_ModerateExhaustion(t *testing.T) {
-	// exhaustionRate = 6/100 = 6% > 5% but < 10% → "WARNING - Moderate..."
-	s := tracker.PoolSummary{
-		ExhaustedCount: 6,
-		AcquireCount:   100,
-		ReleaseRatio:   0.9,
-	}
-	got := determinePoolHealthFromSummary(s)
-	if !strings.Contains(got, "Moderate") {
-		t.Errorf("expected 'Moderate' warning, got %q", got)
-	}
-}
-
-func TestDeterminePoolHealthFromSummary_HighWaitTime(t *testing.T) {
-	s := tracker.PoolSummary{
-		ExhaustedCount: 0,
-		ReleaseRatio:   0.8,
-		MaxWaitTime:    2 * time.Second, // > 1000ms threshold
-	}
-	got := determinePoolHealthFromSummary(s)
-	if !strings.Contains(got, "wait time") {
-		t.Errorf("expected 'wait time' warning, got %q", got)
-	}
 }
 
 // ─── formatFileDescriptorLeak: more opens than closes ────────────────────────

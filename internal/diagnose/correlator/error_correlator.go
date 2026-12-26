@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,9 +116,7 @@ func (ec *ErrorCorrelator) buildChains() {
 		return
 	}
 
-	sort.Slice(ec.errors, func(i, j int) bool {
-		return ec.errors[i].Timestamp.Before(ec.errors[j].Timestamp)
-	})
+	slices.SortStableFunc(ec.errors, compareErrors)
 
 	type openChain struct {
 		root  time.Time
@@ -151,9 +150,23 @@ func (ec *ErrorCorrelator) buildChains() {
 	for _, oc := range open {
 		flush(oc)
 	}
-	sort.Slice(ec.chains, func(i, j int) bool {
-		return ec.chains[i].RootCause.Timestamp.Before(ec.chains[j].RootCause.Timestamp)
+	slices.SortFunc(ec.chains, func(a, b *ErrorChain) int {
+		if c := compareErrors(a.RootCause, b.RootCause); c != 0 {
+			return c
+		}
+		return strings.Compare(errorChainKey(a.RootCause), errorChainKey(b.RootCause))
 	})
+}
+
+// compareErrors orders errors by time, and those of one instant by what they
+// are, so the same errors make the same chains on every run.
+func compareErrors(a, b *ErrorEvent) int {
+	return cmp.Or(
+		a.Timestamp.Compare(b.Timestamp),
+		strings.Compare(a.Operation, b.Operation),
+		strings.Compare(a.Target, b.Target),
+		cmp.Compare(a.ErrorCode, b.ErrorCode),
+	)
 }
 
 // errorChainKey is the identifier errors are grouped by, most specific first.

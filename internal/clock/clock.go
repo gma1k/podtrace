@@ -108,6 +108,28 @@ func MonotonicToWallOffset() int64 {
 	return next.offset
 }
 
+// clockBoottime is CLOCK_BOOTTIME, which only Linux has and x/sys/unix only
+// names there; anywhere else reading it fails.
+const clockBoottime = 7
+
+// SuspendedNS is how long the machine has been suspended since boot, in
+// nanoseconds: what CLOCK_BOOTTIME, behind the start times in /proc, counts
+// and CLOCK_MONOTONIC, behind bpf_ktime_get_ns(), does not.
+func SuspendedNS() uint64 {
+	var monotonic, boottime unix.Timespec
+	if err := clockGettime(unix.CLOCK_MONOTONIC, &monotonic); err != nil {
+		return 0
+	}
+	if err := clockGettime(clockBoottime, &boottime); err != nil {
+		return 0
+	}
+	suspended := (boottime.Sec-monotonic.Sec)*int64(time.Second) + (boottime.Nsec - monotonic.Nsec)
+	if suspended <= stepThreshold {
+		return 0
+	}
+	return uint64(suspended)
+}
+
 func absDiff(a, b int64) int64 {
 	if a > b {
 		return a - b

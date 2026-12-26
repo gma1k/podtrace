@@ -295,8 +295,8 @@ type slowRequests struct {
 	stacks    map[stackKey]int
 }
 
-func (s *slowRequests) profile(names *frameNames) *RequestProfile {
-	frames, _ := selfFrames(s.stacks, names, false)
+func (s *slowRequests) profile(namespace string, names *frameNames) *RequestProfile {
+	frames, _ := selfFrames(namespace, s.stacks, names, false)
 	return &RequestProfile{
 		Quantile:              slowRequestQuantile,
 		ThresholdMilliseconds: float64(s.threshold) / 1e6,

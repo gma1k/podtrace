@@ -34,20 +34,6 @@ func codeAddress(t *testing.T) uint64 {
 	return uint64(pc)
 }
 
-func TestTicksToNS(t *testing.T) {
-	cases := []struct{ ticks, hz, want uint64 }{
-		{250, 100, 2_500_000_000},
-		{1, 1000, 1_000_000},
-		{7, 0, 0},
-		{30_000_000_017, 100, 300_000_000_170_000_000},
-	}
-	for _, c := range cases {
-		if got := ticksToNS(c.ticks, c.hz); got != c.want {
-			t.Errorf("ticksToNS(%d, %d) = %d, want %d", c.ticks, c.hz, got, c.want)
-		}
-	}
-}
-
 func TestSameProcessRefusesAPidNowInAnotherCgroup(t *testing.T) {
 	useIdentity(t, 99, true, 0, false)
 	r := &stackResolver{}

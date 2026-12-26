@@ -71,6 +71,17 @@ func (d *Diagnostician) priority(t events.EventType) float64 {
 	return uniform() * float64(samplingRate(t))
 }
 
+// makeRoomLocked compacts the buffer until it has room for one more event that
+// costs cost.
+func (d *Diagnostician) makeRoomLocked(cost int64) {
+	if d.outOfBytesLocked(cost) {
+		d.memoryBound = d.maxBytes
+	}
+	for len(d.events) > 0 && d.fullLocked(cost) {
+		d.compactLocked()
+	}
+}
+
 // compactLocked lowers the threshold so the buffer keeps the lowest
 // bufferKeepNumerator/bufferKeepDenominator of its events by priority, and
 // lets the rest go, keeping the survivors in order.
@@ -82,11 +93,13 @@ func (d *Diagnostician) compactLocked() {
 	kept := 0
 	for i, p := range d.priorities {
 		if p >= d.threshold {
+			d.heldBytes -= d.costs[i]
 			continue
 		}
 		d.events[kept] = d.events[i]
 		d.enrichedEvents[kept] = d.enrichedEvents[i]
 		d.priorities[kept] = p
+		d.costs[kept] = d.costs[i]
 		kept++
 	}
 	clear(d.events[kept:])
@@ -94,6 +107,7 @@ func (d *Diagnostician) compactLocked() {
 	d.events = d.events[:kept]
 	d.enrichedEvents = d.enrichedEvents[:kept]
 	d.priorities = d.priorities[:kept]
+	d.costs = d.costs[:kept]
 	d.droppedEvents += n - kept
 }
 

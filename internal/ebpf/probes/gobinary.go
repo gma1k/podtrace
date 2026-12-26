@@ -216,7 +216,11 @@ func parseGoBinary(path string) (*goBinary, bool) {
 	if err != nil {
 		return nil, false
 	}
-	funcs, err := safeelf.ParseGoFunctions(pclnData, text.Addr)
+	textStart, ok := safeelf.GoTextStart(f.File)
+	if !ok {
+		return nil, false
+	}
+	funcs, err := safeelf.ParseGoFunctions(pclnData, textStart)
 	if err != nil {
 		return nil, false
 	}

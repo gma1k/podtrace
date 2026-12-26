@@ -11,14 +11,13 @@ import (
 	"strings"
 
 	"github.com/gma1k/podtrace/internal/config"
-	"github.com/gma1k/podtrace/internal/ebpf/cache"
 	"github.com/gma1k/podtrace/internal/ebpf/safeelf"
 	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/hostfs"
 	"github.com/gma1k/podtrace/internal/proccgroup"
+	"github.com/gma1k/podtrace/internal/processorigin"
 	"github.com/gma1k/podtrace/internal/procfs"
 	"github.com/gma1k/podtrace/internal/procmaps"
-	"github.com/gma1k/podtrace/internal/safeconv"
 	"github.com/gma1k/podtrace/internal/sanitize"
 )
 
@@ -57,16 +56,10 @@ func NewResolver() *Resolver {
 const MaxFrameNameBytes = 4 << 10
 
 // Origin is the process a stack was captured in, as its event saw it.
-type Origin struct {
-	PID      uint32
-	CgroupID uint64
-	AtNS     uint64
-}
+type Origin = processorigin.Origin
 
 // OriginOf is the process e's stack was captured in.
-func OriginOf(e *events.Event) Origin {
-	return Origin{PID: e.PID, CgroupID: e.CgroupID, AtNS: e.Timestamp}
-}
+func OriginOf(e *events.Event) Origin { return processorigin.Of(e) }
 
 // ResolveFrame renders one instruction pointer captured in origin's address
 // space. Symbolising reads /proc/<pid> now, long after the capture, so when
@@ -89,67 +82,22 @@ type stackResolver struct {
 	addr2lineRuns  int
 	addr2lineFiles map[fileID]addr2lineRecord
 
-	processes map[uint32]processIdentity
-}
-
-// processIdentity is what /proc says about the process now holding a pid.
-type processIdentity struct {
-	cgroupID uint64
-	cgroupOK bool
-	startNS  uint64
-	startOK  bool
+	origins *processorigin.Checker
 }
 
 // Seams over /proc, replaceable so tests need no real processes.
 var (
 	processCgroupID = proccgroup.ID
-	processStartNS  = func(pid uint32) (uint64, bool) {
-		ticks, ok := procfs.StartTicks(pid)
-		if !ok {
-			return 0, false
-		}
-		return ticksToNS(ticks, cache.ClockTicks()), true
-	}
+	processStartNS  = processorigin.StartNS
 )
 
-// ticksToNS converts clock ticks to nanoseconds without overflowing.
-func ticksToNS(ticks, hz uint64) uint64 {
-	if hz == 0 {
-		return 0
-	}
-	return ticks/hz*1e9 + ticks%hz*1e9/hz
-}
-
-// identity looks up the process now holding pid, once per report.
-func (r *stackResolver) identity(pid uint32) processIdentity {
-	if id, ok := r.processes[pid]; ok {
-		return id
-	}
-	var id processIdentity
-	id.cgroupID, id.cgroupOK = processCgroupID(pid)
-	id.startNS, id.startOK = processStartNS(pid)
-	if r.processes == nil {
-		r.processes = make(map[uint32]processIdentity)
-	}
-	r.processes[pid] = id
-	return id
-}
-
 // sameProcess reports whether the process now holding origin's pid may be
-// the one that captured the stack: in the same cgroup, and started no later
-// than the capture.
+// the one that captured the stack.
 func (r *stackResolver) sameProcess(origin Origin) bool {
-	if origin.CgroupID == 0 && origin.AtNS == 0 {
-		return true
+	if r.origins == nil {
+		r.origins = &processorigin.Checker{CgroupID: processCgroupID, StartNS: processStartNS}
 	}
-	id := r.identity(origin.PID)
-	if origin.CgroupID != 0 && id.cgroupOK && id.cgroupID != origin.CgroupID {
-		return false
-	}
-	if origin.AtNS != 0 && id.startOK && id.startNS > origin.AtNS {
-		return false
-	}
-	return true
+	return r.origins.SameProcess(origin)
 }
 
 // resolveFrom is resolve for a frame of origin, refusing to name it from a
@@ -504,7 +452,7 @@ func GenerateStackTraceSectionWithContext(d Diagnostician, ctx context.Context) 
 		if len(e.Stack) == 0 {
 			continue
 		}
-		if e.LatencyNS < safeconv.Int64ToUint64(config.MinLatencyForStackNS) && e.Type != events.EventLockContention && e.Type != events.EventDBQuery {
+		if !e.StackShown(config.MinLatencyForStackNS) {
 			continue
 		}
 		processed++

@@ -113,9 +113,10 @@ func TestARefusedEventStillReleasesItsStack(t *testing.T) {
 	}
 	tr := refusingTracer()
 	ch := make(chan *events.Event, 1)
+	slow := uint64(config.MinLatencyForStackNS)
 
-	tr.processAndDispatch(context.Background(), &events.Event{Type: events.EventTCPSend, PID: deadPID, CgroupID: 222, StackKey: 1}, ch, stacks, gatedCounters(), time.Now())
-	tr.processAndDispatch(context.Background(), &events.Event{Type: events.EventTCPSend, PID: deadPID, CgroupID: 111, StackKey: 2}, ch, stacks, gatedCounters(), time.Now())
+	tr.processAndDispatch(context.Background(), &events.Event{Type: events.EventTCPSend, PID: deadPID, CgroupID: 222, StackKey: 1, LatencyNS: slow}, ch, stacks, gatedCounters(), time.Now())
+	tr.processAndDispatch(context.Background(), &events.Event{Type: events.EventTCPSend, PID: deadPID, CgroupID: 111, StackKey: 2, LatencyNS: slow}, ch, stacks, gatedCounters(), time.Now())
 
 	var value stackTraceValue
 	for _, key := range []uint64{1, 2} {
@@ -132,4 +133,26 @@ func TestARefusedEventStillReleasesItsStack(t *testing.T) {
 func TestAnEventWithoutAStackKeyLeavesTheMapAlone(t *testing.T) {
 	discardStack(nil, &events.Event{StackKey: 1})
 	discardStack(&ebpf.Map{}, &events.Event{})
+}
+
+func TestAFastEventsStackIsReleasedUnread(t *testing.T) {
+	stacks, err := ebpf.NewMap(&ebpf.MapSpec{
+		Type: ebpf.Hash, KeySize: 8, ValueSize: uint32(8*config.MaxStackDepth + 8), MaxEntries: 4,
+	})
+	if err != nil {
+		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+	}
+	defer func() { _ = stacks.Close() }()
+	key, value := uint64(1), stackTraceValue{Nr: 1}
+	if err := stacks.Put(&key, &value); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan *events.Event, 1)
+	refusingTracer().processAndDispatch(context.Background(), &events.Event{Type: events.EventTCPSend, PID: deadPID, CgroupID: 111, StackKey: key}, ch, stacks, gatedCounters(), time.Now())
+	if err := stacks.Lookup(&key, &value); err == nil {
+		t.Error("the stack is still in the map")
+	}
+	if e := receive(ch); e == nil || len(e.Stack) != 0 {
+		t.Errorf("event = %+v, want it without the stack no report shows", e)
+	}
 }

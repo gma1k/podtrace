@@ -22,7 +22,7 @@ type GoFunctions struct {
 }
 
 // ParseGoFunctions reads the function table of the .gopclntab data, whose
-// functions are in a .text section that starts at textStart, the way
+// functions count from textStart, as GoTextStart returns it, the way
 // debug/gosym reads it.
 func ParseGoFunctions(data []byte, textStart uint64) (*GoFunctions, error) {
 	if !IsGo12PCLNTab(data) {

@@ -57,3 +57,12 @@ func TestARequestDoneSampledOutOfTheBufferStillReachesTheCriticalPath(t *testing
 		t.Errorf("critical path counted %d requests, want 3", got)
 	}
 }
+
+func TestAPodsDiagnosticianLeavesTheCriticalPathToTheSession(t *testing.T) {
+	d := NewDiagnostician()
+	d.LeaveCriticalPathToSession()
+	d.AddEvent(&events.Event{Type: events.EventRequestDone, CorrelationID: 1, Timestamp: 10, LatencyNS: 5})
+	if got := d.CriticalPath().Requests; got != 0 || len(d.GetEvents()) != 1 {
+		t.Errorf("followed %d requests and kept %d events, want 0 and 1", got, len(d.GetEvents()))
+	}
+}

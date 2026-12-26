@@ -14,6 +14,7 @@ import (
 
 type fakeNamer struct {
 	known     map[stacktrace.BuildID]bool
+	scopes    map[string]bool
 	teaches   map[uint32][]stacktrace.BuildID
 	learned   []uint32
 	cgroups   []uint64
@@ -22,26 +23,34 @@ type fakeNamer struct {
 }
 
 func newFakeNamer() *fakeNamer {
-	return &fakeNamer{known: map[stacktrace.BuildID]bool{}, teaches: map[uint32][]stacktrace.BuildID{}}
+	return &fakeNamer{known: map[stacktrace.BuildID]bool{}, scopes: map[string]bool{}, teaches: map[uint32][]stacktrace.BuildID{}}
 }
 
-func (n *fakeNamer) Known(id stacktrace.BuildID) bool { return n.known[id] }
+func (n *fakeNamer) Known(_ string, id stacktrace.BuildID) bool { return n.known[id] }
 
-func (n *fakeNamer) Learn(pid uint32) {
+func (n *fakeNamer) Learn(scope string, _ uint64, pid uint32) {
+	n.scopes[scope] = true
 	n.learned = append(n.learned, pid)
 	for _, id := range n.teaches[pid] {
 		n.known[id] = true
 	}
 }
 
-func (n *fakeNamer) LearnCgroup(cgroupID uint64) { n.cgroups = append(n.cgroups, cgroupID) }
+func (n *fakeNamer) LearnCgroups(cgroups map[uint64]string) {
+	for cgroupID, scope := range cgroups {
+		n.scopes[scope] = true
+		n.cgroups = append(n.cgroups, cgroupID)
+	}
+}
 
-func (n *fakeNamer) Name(id stacktrace.BuildID, offset uint64) string {
+func (n *fakeNamer) Name(scope string, id stacktrace.BuildID, offset uint64) string {
+	n.scopes[scope] = true
 	n.named++
 	return fmt.Sprintf("fn_%x_%x", id[0], offset)
 }
 
-func (n *fakeNamer) Describe(id stacktrace.BuildID, offset uint64) string {
+func (n *fakeNamer) Describe(scope string, id stacktrace.BuildID, offset uint64) string {
+	n.scopes[scope] = true
 	n.described++
 	return fmt.Sprintf("file_%x+0x%x", id[0], offset)
 }
@@ -182,8 +191,8 @@ func TestADrainNamesEachDistinctFrameOnceWithinItsBound(t *testing.T) {
 	names := newFakeNamer()
 	p := buildIDProfiler(t, names)
 	p.learnBuildIDs([]oncpu.Sample{
-		{PID: 1, Frames: append(located(0xaa, 0x10, 0x20), oncpu.Frame{Address: 0x7f00}), Count: 1},
-		{PID: 2, Frames: located(0xaa, 0x10), Count: 1},
+		{CgroupID: 7, PID: 1, Frames: append(located(0xaa, 0x10, 0x20), oncpu.Frame{Address: 0x7f00}), Count: 1},
+		{CgroupID: 7, PID: 2, Frames: located(0xaa, 0x10), Count: 1},
 	})
 	if names.named != 2 {
 		t.Errorf("named %d frames, want the 2 distinct located ones", names.named)
@@ -196,7 +205,7 @@ func TestADrainNamesEachDistinctFrameOnceWithinItsBound(t *testing.T) {
 		for j := range offsets {
 			offsets[j] = uint64(i*config.MaxStackDepth + j + 1)
 		}
-		samples = append(samples, oncpu.Sample{PID: 9, Frames: located(0xdd, offsets...), Count: 1})
+		samples = append(samples, oncpu.Sample{CgroupID: 7, PID: 9, Frames: located(0xdd, offsets...), Count: 1})
 	}
 	p.learnBuildIDs(samples)
 	if names.named != maxPrimedFramesPerDrain {
@@ -205,17 +214,17 @@ func TestADrainNamesEachDistinctFrameOnceWithinItsBound(t *testing.T) {
 }
 
 func TestLearnedProcessesAreRememberedInTwoGenerations(t *testing.T) {
-	var l learnedPIDs
-	if !l.first(1) || l.first(1) {
+	var l learnedProcesses
+	if !l.first(processKey{pid: 1}) || l.first(processKey{pid: 1}) {
 		t.Fatal("a process is new once")
 	}
 	for pid := uint32(2); pid <= maxRememberedLearnedPIDs; pid++ {
-		l.first(pid)
+		l.first(processKey{pid: pid})
 	}
-	if !l.first(maxRememberedLearnedPIDs + 1) {
+	if !l.first(processKey{pid: maxRememberedLearnedPIDs + 1}) {
 		t.Fatal("a new process was taken as seen")
 	}
-	if l.first(1) {
+	if l.first(processKey{pid: 1}) {
 		t.Error("a process one generation old was taken as new")
 	}
 }
@@ -238,13 +247,13 @@ func TestPastTheLookupBudgetABuildIDFrameIsDescribedWithoutReadingFiles(t *testi
 	f := &frameNames{ctx: context.Background(), buildIDs: names, memo: map[frameMemoKey]string{}, budget: 1}
 	first := stackFrame{buildID: buildID(1), addr: 0x10}
 	second := stackFrame{buildID: buildID(1), addr: 0x20}
-	if got := f.name(stackKey{}, first); got != "fn_1_10" {
+	if got := f.name("shop", stackKey{}, first); got != "fn_1_10" {
 		t.Errorf("within the budget = %q", got)
 	}
-	if got := f.name(stackKey{}, second); got != "file_1+0x20" {
+	if got := f.name("shop", stackKey{}, second); got != "file_1+0x20" {
 		t.Errorf("past the budget = %q, want the description", got)
 	}
-	if f.name(stackKey{}, first) != "fn_1_10" || names.named != 1 || names.described != 1 {
+	if f.name("shop", stackKey{}, first) != "fn_1_10" || names.named != 1 || names.described != 1 {
 		t.Errorf("a remembered frame was named again (named %d described %d)", names.named, names.described)
 	}
 }

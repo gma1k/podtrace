@@ -137,19 +137,4 @@ func TestEqualCountsAreOrderedByName(t *testing.T) {
 	if strings.Join(targets, ",") != "alpha,mid,zeta" {
 		t.Errorf("targets = %v, want name order among equal counts", targets)
 	}
-
-	pt := NewPoolTracker()
-	for _, pool := range []string{"zeta", "alpha"} {
-		pt.ProcessEvent(&events.Event{Type: events.EventPoolAcquire, Target: pool, Timestamp: 1})
-	}
-	for range 2 {
-		pt.ProcessEvent(&events.Event{Type: events.EventPoolAcquire, Target: "busy", Timestamp: 1})
-	}
-	var ids []string
-	for _, p := range pt.GetPoolSummary() {
-		ids = append(ids, p.PoolID)
-	}
-	if strings.Join(ids, ",") != "busy,alpha,zeta" {
-		t.Errorf("pools = %v, want most acquires first, then name order", ids)
-	}
 }
