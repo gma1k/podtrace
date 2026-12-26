@@ -475,7 +475,7 @@ static __always_inline int tcp_sendmsg_return(void *ctx, long rc)
 			eg->latency_ns = latency_ns;
 			eg->error      = ret < 0 ? (s32)ret : 0;
 			eg->bytes      = bytes;
-			eg->tcp_state  = 0;
+			eg->tcp_state  = HTTP_ROLE_KNOWN;
 			eg->details[0] = '\0';
 			bpf_probe_read_kernel_str(eg->target, sizeof(eg->target), grpc_method_ptr);
 			capture_user_stack(ctx, pid, tid, eg);

@@ -150,6 +150,12 @@ data:
           {{- with .Values.agent.alerting.nodeRateLimitPerMinute }}
           nodeRateLimitPerMinute: {{ . | int }}
           {{- end }}
+        {{- else if .Values.agent.alerting.rateLimitPerMinute }}
+        {{- /* Issue activations write trigger Events with alerting off too,
+        and this budget bounds them. */}}
+        alerting:
+          enabled: false
+          rateLimitPerMinute: {{ .Values.agent.alerting.rateLimitPerMinute | int }}
         {{- end }}
         {{- /* Both switches are always written: the CRD defaults them to
         on, so leaving a block out would turn it on, not off. */}}

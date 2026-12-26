@@ -155,10 +155,13 @@ agent:
     minSeverity: ""
     # Alerts one namespace sends per minute from one node, as one budget for
     # the receivers and a separate one for trigger Events. Issue activations
-    # are exempt. 0 keeps the agent default of 10.
+    # use neither: their trigger Events have a budget five times this size,
+    # which applies with alerting off too.
+    # 0 keeps the agent default of 10.
     rateLimitPerMinute: 0
     # Alerts one node sends per minute to the receivers together, issue
-    # activations included; the last tenth is kept for issue activations.
+    # activations included; the last tenth is kept for issue activations,
+    # and one namespace's issue activations take at most half of it.
     # 0 keeps the agent default of 60.
     nodeRateLimitPerMinute: 0
 

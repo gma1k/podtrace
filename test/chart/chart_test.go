@@ -438,6 +438,13 @@ func TestChart_AgentTracingDefaultsOn(t *testing.T) {
 		t.Errorf("default alerting pins floor %q, namespace budget %v, node ceiling %v; the agent defaults must apply",
 			alerting.MinSeverity, alerting.RateLimitPerMinute, alerting.NodeRateLimitPerMinute)
 	}
+	if off := renderedTracerConfig(t, "operator.enabled=true").Spec.Agent.Alerting; off != nil {
+		t.Errorf("default render emits an alerting block: %+v", off)
+	}
+	off := renderedTracerConfig(t, "operator.enabled=true", "agent.alerting.rateLimitPerMinute=20").Spec.Agent.Alerting
+	if off == nil || off.Enabled || off.RateLimitPerMinute == nil || *off.RateLimitPerMinute != 20 {
+		t.Errorf("rateLimitPerMinute with alerting off rendered %+v; issue trigger Events would ignore it", off)
+	}
 	if bytes.Contains(out, []byte(`logLevel: "`)) {
 		t.Error("default render must not pin a logLevel (agent uses the binary default)")
 	}

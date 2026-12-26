@@ -659,6 +659,7 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		}
 		st.role = roleRequest
 		ev := d.buildRequestLocked(rec, method, path, traceparent, extra)
+		ev.GRPC = grpc
 		if req := d.streams[streamKey{conn: rec.ConnID, stream: rec.StreamID}]; req != nil && grpc {
 			req.grpc = true
 		}
@@ -683,6 +684,9 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 			if code, err := strconv.Atoi(grpcStatus); err == nil && code > 0 && code <= maxGrpcStatusCode {
 				ev.Error = safeconv.IntToInt32(code)
 			}
+		}
+		if ev != nil {
+			ev.GRPC = grpcStatus != ""
 		}
 		return ev
 	case grpcStatus != "":
@@ -916,6 +920,7 @@ func (d *Decoder) holdGRPCResponseLocked(rec *RawRecord, status, traceparent str
 		ev.Details = strings.Join(append([]string{ev.Details}, extra...), "\n")
 	}
 	setEventPeer(ev, rec)
+	ev.GRPC = true
 	req.held = ev
 	req.heldDir = rec.Direction
 	d.chargeStreamLocked(req)
@@ -967,6 +972,7 @@ func (d *Decoder) buildGrpcTrailerLocked(rec *RawRecord, grpcStatus string) *eve
 	ev.CgroupID = rec.CgroupID
 	ev.Type = events.EventHTTPResp
 	ev.TCPState = uint32(rec.Transport) | responseRoleBits(rec.Direction)
+	ev.GRPC = true
 	ev.Details = "grpc-status: " + grpcStatus
 	if code, err := strconv.Atoi(grpcStatus); err == nil && code > 0 && code <= maxGrpcStatusCode {
 		ev.Error = safeconv.IntToInt32(code)

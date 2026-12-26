@@ -91,10 +91,15 @@ type Issue struct {
 
 func (i Issue) String() string { return i.Message }
 
+// Key identifies the issue across evaluations.
 func (i Issue) Key() string {
+	container := i.Subject.Container
+	if i.Subject.Resource != "" {
+		container = ""
+	}
 	return strings.Join([]string{
 		string(i.ID), i.Subject.Namespace, i.Subject.Workload,
-		i.Subject.Container, i.Subject.Pod, i.Subject.Resource,
+		container, i.Subject.Pod, i.Subject.Resource,
 	}, "|")
 }
 

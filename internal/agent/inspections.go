@@ -30,6 +30,23 @@ type issueAlerter struct {
 
 	unresolvedPods prometheus.Counter
 	undelivered    prometheus.Counter
+
+	eventBudget   *alerting.NamespaceRateLimiter
+	eventsLimited prometheus.Counter
+}
+
+func newIssueAlerter(metrics *Metrics, manager *alerting.Manager, events alertSink, resolvePod func(string, string) string, logger logr.Logger) *issueAlerter {
+	return &issueAlerter{
+		events:         events,
+		manager:        manager,
+		resolvePod:     resolvePod,
+		now:            time.Now,
+		logger:         logger,
+		unresolvedPods: metrics.IssuePodUnresolved,
+		undelivered:    metrics.IssueAlertUndelivered,
+		eventBudget:    alerting.NewIssueEventRateLimiter(config.AlertRateLimitPerMinute),
+		eventsLimited:  metrics.AlertsRateLimited.WithLabelValues(alerting.DropReasonEventIssueRateLimit),
+	}
 }
 
 func (a *issueAlerter) IssueActivated(issue detector.Issue) {
@@ -77,7 +94,9 @@ func (a *issueAlerter) deliver(alert *alerting.Alert) {
 
 	// Otherwise the manager cannot produce the Event the trigger contract
 	// needs, so write it ourselves.
-	if a.events != nil {
+	if a.events != nil && a.eventBudget != nil && !a.eventBudget.Allow(alert.Namespace) {
+		a.eventsLimited.Inc()
+	} else if a.events != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := a.events.Send(ctx, alert); err != nil {
@@ -201,15 +220,7 @@ func buildInspectionEngine(metrics *Metrics, sink inspect.FamilySource, resolveP
 
 	var alerter *issueAlerter
 	if config.InspectionsAlerts {
-		alerter = &issueAlerter{
-			events:         events,
-			manager:        alerting.GetGlobalManager(),
-			resolvePod:     resolvePod,
-			now:            time.Now,
-			logger:         logger,
-			unresolvedPods: metrics.IssuePodUnresolved,
-			undelivered:    metrics.IssueAlertUndelivered,
-		}
+		alerter = newIssueAlerter(metrics, alerting.GetGlobalManager(), events, resolvePod, logger)
 		if events == nil {
 			logger.Info("inspection alerts are on but no Event writer is available; " +
 				"issues will be graphed and will not start sessions")

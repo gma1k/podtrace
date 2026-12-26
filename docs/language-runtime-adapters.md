@@ -56,6 +56,13 @@ Events emitted:
 
 Extracts the gRPC method path from HTTP/2 HEADERS frames. Uses a second kprobe on `tcp_sendmsg`, filtered by destination port (default 50051). Requires BTF.
 
+The destination port is the server's, so this event is always the caller
+sending a request, and its duration is that of one `tcp_sendmsg`, not of the
+call. The calls themselves, on both the client and the server and with their
+full duration and `grpc-status`, come from the HTTP/2 decoder on any port, and
+those are what the [gRPC metrics](continuous-metrics.md#application-layer)
+count.
+
 ```bash
 # Use the default gRPC port (50051)
 ./bin/podtrace -n production my-pod

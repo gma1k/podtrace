@@ -168,7 +168,8 @@ spec:
   separately for the receivers and for trigger Events, and
   `nodeRateLimitPerMinute` (default 60) caps what one node sends to the
   receivers, with its last tenth kept for issue activations. Issue activations
-  skip both per-namespace budgets. See
+  skip both per-namespace budgets: they share the node ceiling by namespace,
+  and their trigger Events have a budget of five times `rateLimitPerMinute`. See
   [alerting.md](alerting.md#rate-limiting).
 - **`egress`** — outbound connections to exporter, alerting and
   report-sink endpoints, applied to the agent DaemonSet, session Jobs and

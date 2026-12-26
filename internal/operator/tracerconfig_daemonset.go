@@ -104,12 +104,12 @@ func buildAgentDaemonSetSpec(tc *podtracev1alpha1.TracerConfig, systemNS string)
 		if a.MinSeverity != "" {
 			env = append(env, corev1.EnvVar{Name: "PODTRACE_ALERT_MIN_SEVERITY", Value: a.MinSeverity})
 		}
-		if a.RateLimitPerMinute != nil && *a.RateLimitPerMinute > 0 {
-			env = append(env, corev1.EnvVar{Name: "PODTRACE_ALERT_RATE_LIMIT", Value: itoa(int(*a.RateLimitPerMinute))})
-		}
 		if a.NodeRateLimitPerMinute != nil && *a.NodeRateLimitPerMinute > 0 {
 			env = append(env, corev1.EnvVar{Name: "PODTRACE_ALERT_NODE_RATE_LIMIT", Value: itoa(int(*a.NodeRateLimitPerMinute))})
 		}
+	}
+	if a := tc.Spec.Agent.Alerting; a != nil && a.RateLimitPerMinute != nil && *a.RateLimitPerMinute > 0 {
+		env = append(env, corev1.EnvVar{Name: "PODTRACE_ALERT_RATE_LIMIT", Value: itoa(int(*a.RateLimitPerMinute))})
 	}
 	env = append(env, redactionEnv(tc.Spec.Redaction)...)
 	env = append(env, captureEnv(tc.Spec.Capture)...)

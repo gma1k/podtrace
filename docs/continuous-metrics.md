@@ -239,7 +239,8 @@ Memcached, Kafka, databases) carry no role and are recorded in both places.
 `protocol` is one of `http`, `http2`, `http3`, `grpc`, `fastcgi`, `redis`,
 `memcached`, `kafka`, `database`, `unknown`. HTTP/2 and HTTP/3 keep their own
 values rather than collapsing into `http`, because distinguishing them is the
-point of podtrace's L7 coverage.
+point of podtrace's L7 coverage. A gRPC call the workload served is `grpc`, not
+`http2`, whatever port it came in on, and its `outcome` follows `grpc-status`.
 
 `status_class` is `1xx` through `5xx`, or `unknown` when the probe could not
 recover a status. The class rather than the exact code is deliberate: a code
@@ -263,8 +264,20 @@ inside a stack you already run rather than a second dialect to learn.
 | Metric | Attributes |
 |---|---|
 | `http_server_request_duration_seconds` | `http_request_method`, `http_response_status_code`, `network_protocol_name` |
-| `rpc_server_duration_seconds` | `rpc_system`, `rpc_method` |
+| `rpc_server_call_duration_seconds` | `rpc_system_name`, `rpc_method` |
 | `db_client_operation_duration_seconds` | `db_system_name`, `db_operation_name` |
+
+The RPC family is the convention's current `rpc.server.call.duration`, in
+seconds (OpenTelemetry semantic conventions 1.39 and later), and `rpc_method`
+is `package.Service/Method`. Earlier releases used the convention's older name,
+`rpc.server.duration`, with `rpc.system` and a leading `/` on the method. That
+name is defined in milliseconds, so a backend that knows it read podtrace's
+seconds 1000 times too small. Update any query that uses the old name.
+
+A served gRPC call is in the RPC family with its duration up to the trailers. It
+is an HTTP/2 request as well, so it is also in the HTTP family. A method whose
+path could not be recovered, on a connection opened before capture attached, is
+`_OTHER`.
 
 The two server families follow the native L7 families: they hold requests
 the workload served, never the responses to calls it made.
@@ -325,10 +338,11 @@ cases, both of them honest:
   capture attached, and some C-library HTTP/3 adapters measure timing
   without decoding the peer's headers.
 
-`http_response_status_code` is `0` on the same principle, for a response
-whose status could not be recovered — a gRPC-over-h2 stream, most often.
-The convention would have the attribute omitted; a Prometheus family has
-one fixed label set and cannot omit a label, so `0` is the sentinel.
+`http_response_status_code` is absent for a response whose status could not
+be recovered — a gRPC-over-h2 stream, most often — as the convention asks. In
+Prometheus the label is empty, which is the same as not being there, so
+`{http_response_status_code=""}` selects those responses. Over OTLP the
+attribute is left out.
 
 ### The service map
 

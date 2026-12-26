@@ -367,6 +367,9 @@ func (p *Producer) attributes(familyName string, m *dto.Metric) attribute.Set {
 	for _, pair := range pairs {
 		key := pair.GetName()
 		if semconvFamily {
+			if pair.GetValue() == "" {
+				continue
+			}
 			key = semconvAttributeKey(key)
 		}
 		attrs = append(attrs, attribute.String(key, pair.GetValue()))

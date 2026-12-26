@@ -183,6 +183,8 @@ type Event struct {
 
 	KernelAggregated bool
 
+	GRPC bool
+
 	L7Conn   uint64
 	L7Stream uint32
 
@@ -388,6 +390,20 @@ func (e *Event) IsServerL7Response() bool {
 		return false
 	}
 	return e.HTTPRole() == HTTPRoleServer
+}
+
+// GRPCMethod is the "/package.Service/Method" a gRPC event names, or "" when
+// the :path was not recovered. A decoded call's Target is "POST <path>"; the
+// probes' is the path alone.
+func (e *Event) GRPCMethod() string {
+	path := e.Target
+	if _, after, found := strings.Cut(path, " "); found {
+		path = after
+	}
+	if !strings.HasPrefix(path, "/") {
+		return ""
+	}
+	return path
 }
 
 // HTTPScheme returns the URL scheme implied by an HTTP event's transport:

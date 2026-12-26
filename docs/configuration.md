@@ -180,7 +180,7 @@ See [distributed-tracing.md](distributed-tracing.md) and
 | `PODTRACE_ALERT_SLACK_CHANNEL` | `#alerts` | |
 | `PODTRACE_ALERT_SPLUNK_ENABLED` | `false` | Gates the Splunk endpoint and token |
 | `PODTRACE_ALERT_DEDUP_WINDOW` | `5m` | Suppress repeats inside this window |
-| `PODTRACE_ALERT_RATE_LIMIT` | `10` | Alerts per minute, per namespace, for the external receivers and, as a separate budget, for trigger Events; issue activations are exempt from both. TracerConfig `spec.agent.alerting.rateLimitPerMinute` |
+| `PODTRACE_ALERT_RATE_LIMIT` | `10` | Alerts per minute, per namespace, for the external receivers and, as a separate budget, for trigger Events; issue activations use neither, and get their own trigger Event budget of five times this value. TracerConfig `spec.agent.alerting.rateLimitPerMinute` |
 | `PODTRACE_ALERT_NODE_RATE_LIMIT` | `60` | Alerts per minute a node sends to the webhook, Slack and Splunk receivers; trigger Events are exempt. TracerConfig `spec.agent.alerting.nodeRateLimitPerMinute` |
 | `PODTRACE_ALERT_HTTP_TIMEOUT` | `10s` | |
 | `PODTRACE_ALERT_MAX_RETRIES` | `3` | |

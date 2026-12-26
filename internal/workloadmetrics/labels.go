@@ -35,14 +35,10 @@ func labelValue(v string) string {
 func protocolLabel(e *events.Event) string {
 	switch e.Type {
 	case events.EventHTTPResp, events.EventHTTPReq:
-		switch e.HTTPProtoLabel() {
-		case "HTTP/3":
-			return "http3"
-		case "HTTP/2":
-			return "http2"
-		default:
-			return "http"
+		if e.GRPC {
+			return "grpc"
 		}
+		return httpVersionLabel(e)
 	case events.EventGRPCMethod:
 		return "grpc"
 	case events.EventFastCGIReq, events.EventFastCGIResp:
@@ -57,6 +53,17 @@ func protocolLabel(e *events.Event) string {
 		return "database"
 	default:
 		return "unknown"
+	}
+}
+
+func httpVersionLabel(e *events.Event) string {
+	switch e.HTTPProtoLabel() {
+	case "HTTP/3":
+		return "http3"
+	case "HTTP/2":
+		return "http2"
+	default:
+		return "http"
 	}
 }
 

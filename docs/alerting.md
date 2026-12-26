@@ -284,24 +284,39 @@ budgets, so a limit on one lane never drops an alert from the other:
   sessions.
 
 An issue activation from [Continuous Inspections](continuous-inspections.md)
-skips both per-namespace budgets. It is raised once per activation, after the
+uses neither per-namespace budget. It is raised once per activation, after the
 rule's hold time, and never repeated, so a namespace's storm of recurring
 resource alerts would otherwise spend the budget first and leave the issue
 unseen in Slack and its schedule unfired until it clears and fires again.
-Issue activations are still deduplicated, and still count against the node
-ceiling for the external receivers. Recurring alerts may fill only nine tenths
-of that ceiling (all of it below 10), so the last tenth, 6 a minute at the
-default, stays free for issue activations: a recurring alert is tried again on
-its next occurrence, an issue activation never is.
+Issue activations are still deduplicated, and have limits of their own:
+
+- **External receivers.** They count against the node ceiling, shared out by
+  namespace: a namespace's issue activation is sent only while that namespace
+  holds fewer places in the last minute than are still free. At the default of
+  60, one namespace's flapping issues stop at 30, a second namespace's at 15,
+  and a namespace that has sent nothing gets its first one through as long as
+  any place is left. If one namespace legitimately raises more, increase
+  `nodeRateLimitPerMinute`.
+- **Trigger Events.** Each namespace has an issue budget of five times
+  `rateLimitPerMinute`, 50 a minute at the default, that recurring alerts never
+  spend. It applies with alerting off too, when issues still write Events.
+
+Recurring alerts may fill only nine tenths of the node ceiling (all of it below
+10), so the last tenth, 6 a minute at the default, stays free for issue
+activations: a recurring alert is tried again on its next occurrence, an issue
+activation never is.
 
 Every dropped occurrence is counted in
 `podtrace_agent_alerts_rate_limited_total{reason}`, where `reason` is
-`namespace_rate_limit` or `node_rate_limit` for the external receivers, or
-`event_namespace_rate_limit` for trigger Events. `event_duplicate` counts a
+`namespace_rate_limit`, `node_rate_limit` or `issue_node_share` (an issue
+activation over its namespace's share of the node ceiling) for the external
+receivers, or `event_namespace_rate_limit` or `event_issue_rate_limit` for
+trigger Events. `event_duplicate` counts a
 trigger Event the agent did not write because the same alert, on the same pod,
 container and resource (cpu or memory saturation are separate), was written in
 the last 30 seconds. A dropped alert is not
-suppressed: it is tried again the next time it occurs. During a sustained
+suppressed: it is tried again the next time it occurs, which for an issue is
+when it clears and fires again, or worsens. During a sustained
 storm the counter therefore climbs with every occurrence, so read its rate,
 not its value, as the size of the storm.
 

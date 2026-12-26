@@ -984,7 +984,7 @@ func TestProducerOverTheRealSinkCoversTheWholeSurface(t *testing.T) {
 	}
 	for _, name := range []string{
 		"http.server.request.duration",
-		"rpc.server.duration",
+		"rpc.server.call.duration",
 		"db.client.operation.duration",
 	} {
 		findMetric(t, metrics, name)

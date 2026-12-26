@@ -736,9 +736,12 @@ func HandleEventWithContext(e *events.Event, k8sContext map[string]interface{}) 
 		}
 		fastcgiLatencyHistogram.WithLabelValues(method, boundProcessName(e), namespace).Observe(latSec)
 
-	case events.EventGRPCMethod:
+	case events.EventHTTPResp:
+		if !e.GRPC {
+			return
+		}
 		latSec := float64(e.LatencyNS) / 1e9
-		method := methodCardinality.bound(e.Target)
+		method := methodCardinality.bound(e.GRPCMethod())
 		if method == "" {
 			method = "unknown"
 		}

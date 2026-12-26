@@ -37,6 +37,7 @@ type Manager struct {
 	nodeRateLimiter   *RateLimiter
 	eventDeduplicator *AlertDeduplicator
 	eventRateLimiter  *NamespaceRateLimiter
+	issueRateLimiter  *NamespaceRateLimiter
 	dropObserver      func(reason string)
 	enabled           bool
 	mu                sync.RWMutex
@@ -162,6 +163,8 @@ const (
 	DropReasonNamespaceRateLimit      = "namespace_rate_limit"
 	DropReasonNodeRateLimit           = "node_rate_limit"
 	DropReasonEventNamespaceRateLimit = "event_namespace_rate_limit"
+	DropReasonIssueNodeShare          = "issue_node_share"
+	DropReasonEventIssueRateLimit     = "event_issue_rate_limit"
 )
 
 // NamespaceScopedSender is implemented by a sender whose output stays inside
@@ -202,11 +205,11 @@ func (m *Manager) SendAlert(alert *Alert) {
 		}
 	}
 	deduplicator, rateLimiter, nodeRateLimiter := m.deduplicator, m.rateLimiter, m.nodeRateLimiter
-	eventDeduplicator, eventRateLimiter := m.eventDeduplicator, m.eventRateLimiter
+	eventDeduplicator, eventRateLimiter, issueRateLimiter := m.eventDeduplicator, m.eventRateLimiter, m.issueRateLimiter
 	dropObserver := m.dropObserver
 	m.mu.RUnlock()
 
-	if len(scoped) > 0 && !admitToTriggerLane(alert, eventDeduplicator, eventRateLimiter, dropObserver) {
+	if len(scoped) > 0 && !admitToTriggerLane(alert, eventDeduplicator, eventRateLimiter, issueRateLimiter, dropObserver) {
 		scoped = nil
 	}
 	if len(external) > 0 && !admitToExternalLane(alert, deduplicator, rateLimiter, nodeRateLimiter, dropObserver) {
@@ -237,19 +240,20 @@ func raisedOnce(alert *Alert) bool {
 
 // admitToTriggerLane decides whether the namespace-scoped senders get the
 // alert.
-func admitToTriggerLane(alert *Alert, deduplicator *AlertDeduplicator, rateLimiter *NamespaceRateLimiter, dropObserver func(string)) bool {
+func admitToTriggerLane(alert *Alert, deduplicator *AlertDeduplicator, rateLimiter, issueRateLimiter *NamespaceRateLimiter, dropObserver func(string)) bool {
 	if alert.PodName == "" || alert.Namespace == "" {
 		return false
 	}
 	if !deduplicator.ShouldSend(alert) {
 		return false
 	}
+	reason := DropReasonEventNamespaceRateLimit
 	if raisedOnce(alert) {
-		return true
+		rateLimiter, reason = issueRateLimiter, DropReasonEventIssueRateLimit
 	}
 	if !rateLimiter.Allow(alert.Namespace) {
 		deduplicator.Forget(alert)
-		observeDrop(dropObserver, DropReasonEventNamespaceRateLimit)
+		observeDrop(dropObserver, reason)
 		return false
 	}
 	return true
@@ -274,12 +278,15 @@ func admitToExternalLane(alert *Alert, deduplicator *AlertDeduplicator, rateLimi
 		}
 		spentNamespace = true
 	}
-	if nodeRateLimiter != nil && !nodeAdmits(nodeRateLimiter, alert) {
+	if nodeRateLimiter == nil {
+		return true
+	}
+	if reason := spendNodeCeiling(nodeRateLimiter, alert); reason != "" {
 		if spentNamespace {
 			rateLimiter.Refund(alert.Namespace)
 		}
 		deduplicator.Forget(alert)
-		observeDrop(dropObserver, DropReasonNodeRateLimit)
+		observeDrop(dropObserver, reason)
 		return false
 	}
 	return true
@@ -289,12 +296,23 @@ func admitToExternalLane(alert *Alert, deduplicator *AlertDeduplicator, rateLimi
 // activations: a tenth of it, none below a ceiling of 10.
 const oneShotNodeReserveDivisor = 10
 
-// nodeAdmits spends one admission of the node ceiling.
-func nodeAdmits(limiter *RateLimiter, alert *Alert) bool {
-	if raisedOnce(alert) {
-		return limiter.Allow()
+// spendNodeCeiling spends one admission of the node ceiling, or returns why it
+// could not.
+func spendNodeCeiling(limiter *RateLimiter, alert *Alert) string {
+	if !raisedOnce(alert) {
+		if limiter.AllowKeeping(limiter.limit / oneShotNodeReserveDivisor) {
+			return ""
+		}
+		return DropReasonNodeRateLimit
 	}
-	return limiter.AllowKeeping(limiter.limit / oneShotNodeReserveDivisor)
+	switch limiter.AllowSharing(alert.Namespace) {
+	case shareAdmitted:
+		return ""
+	case shareExceeded:
+		return DropReasonIssueNodeShare
+	default:
+		return DropReasonNodeRateLimit
+	}
 }
 
 // laneGoroutines is how many wg slots deliver uses for a lane: one per sender
@@ -356,7 +374,7 @@ func (m *Manager) cleanupLoop() {
 		case <-m.cleanupTicker.C:
 			m.mu.RLock()
 			deduplicators := []*AlertDeduplicator{m.deduplicator, m.eventDeduplicator}
-			rateLimiters := []*NamespaceRateLimiter{m.rateLimiter, m.eventRateLimiter}
+			rateLimiters := []*NamespaceRateLimiter{m.rateLimiter, m.eventRateLimiter, m.issueRateLimiter}
 			m.mu.RUnlock()
 			for _, deduplicator := range deduplicators {
 				if deduplicator != nil {
@@ -412,7 +430,7 @@ func (m *Manager) AddSender(sender Sender) {
 }
 
 // addSenderLocked appends sender, giving the trigger lane its own
-// deduplicator and namespace budget the first time a namespace-scoped sender
+// deduplicator and namespace budgets the first time a namespace-scoped sender
 // joins. The caller holds m.mu.
 func (m *Manager) addSenderLocked(sender Sender) {
 	if namespaceScoped(sender) {
@@ -421,6 +439,9 @@ func (m *Manager) addSenderLocked(sender Sender) {
 		}
 		if m.eventRateLimiter == nil {
 			m.eventRateLimiter = NewNamespaceRateLimiter(config.AlertRateLimitPerMinute)
+		}
+		if m.issueRateLimiter == nil {
+			m.issueRateLimiter = NewIssueEventRateLimiter(m.eventRateLimiter.limit)
 		}
 	}
 	m.senders = append(m.senders, sender)

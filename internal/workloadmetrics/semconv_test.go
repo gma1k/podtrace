@@ -176,7 +176,7 @@ func TestRPCAndDBConventionsMapTheirSystems(t *testing.T) {
 		family          string
 		labels          map[string]string
 	}{
-		{events.EventGRPCMethod, "/svc/Method", "", semconvRPCDuration, map[string]string{"rpc_system": "grpc", "rpc_method": "/svc/Method"}},
+		{events.EventGRPCMethod, "/svc/Method", "", semconvRPCDuration, map[string]string{"rpc_system_name": "grpc", "rpc_method": "svc/Method"}},
 		{events.EventRedisCmd, "", "GET", semconvDBDuration, map[string]string{"db_system_name": "redis", "db_operation_name": "GET"}},
 		{events.EventMemcachedCmd, "", "get", semconvDBDuration, map[string]string{"db_system_name": "memcached", "db_operation_name": "get"}},
 		{events.EventDBQuery, "select * from users where email = 'a@b.c'", "", semconvDBDuration, map[string]string{"db_system_name": "other_sql", "db_operation_name": "SELECT"}},
@@ -311,8 +311,8 @@ func TestNetworkProtocolAndSystemFallbacks(t *testing.T) {
 	if got := dbSystem(events.EventExec); got != "unknown" {
 		t.Errorf("dbSystem fallback = %q, want unknown", got)
 	}
-	if got := statusCodeLabel(&events.Event{}); got != "0" {
-		t.Errorf("statusCodeLabel with no status = %q, want 0", got)
+	if got := statusCodeLabel(&events.Event{}); got != "" {
+		t.Errorf("statusCodeLabel with no status = %q, want it empty so the attribute is absent", got)
 	}
 	if got := firstLine("GET\r\nHost: x"); got != "GET" {
 		t.Errorf("firstLine = %q, want GET; a newline in a label value corrupts the "+

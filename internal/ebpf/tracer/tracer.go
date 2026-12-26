@@ -2286,7 +2286,8 @@ func (t *Tracer) handleEventRecord(ctx context.Context, raw []byte, eventChan ch
 	if event == nil || !t.admitParsed(event, stackMap, ec) {
 		return
 	}
-	if !isGRPCProbeEvent(event) || !t.joinsGRPC() {
+	event.GRPC = isGRPCProbeEvent(event)
+	if !event.GRPC || !t.joinsGRPC() {
 		t.dispatchAdmitted(ctx, event, eventChan, stackMap, ec, processingStart)
 		return
 	}
