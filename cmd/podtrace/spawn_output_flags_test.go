@@ -36,28 +36,47 @@ func TestCheckSpawnOutputFlagsRefusesPodLocalFiles(t *testing.T) {
 	}
 }
 
-func TestCheckSpawnOutputFlagsKeepsReportTo(t *testing.T) {
+func TestCheckSpawnOutputFlagsRefusesReportToWithoutAServiceAccount(t *testing.T) {
 	cmd := outputFlagsCmd(t, map[string]string{"report-to": "configmap/ns/name"})
-	for _, sa := range []string{"", "reporter"} {
-		if err := checkSpawnOutputFlags(cmd, sa); err != nil {
-			t.Errorf("--report-to with service account %q refused: %v", sa, err)
-		}
+	err := checkSpawnOutputFlags(cmd, "")
+	if err == nil || !strings.Contains(err.Error(), "--service-account") || !strings.Contains(err.Error(), "--local") {
+		t.Errorf("checkSpawnOutputFlags = %v, want a refusal naming --service-account and --local", err)
+	}
+	if err := checkSpawnOutputFlags(cmd, "reporter"); err != nil {
+		t.Errorf("--report-to with a service account refused: %v", err)
+	}
+	if err := checkSpawnOutputFlags(outputFlagsCmd(t, map[string]string{"report-to": ""}), ""); err != nil {
+		t.Errorf("an empty --report-to refused: %v", err)
 	}
 	if err := checkSpawnOutputFlags(outputFlagsCmd(t, nil), ""); err != nil {
 		t.Errorf("no output flags refused: %v", err)
 	}
 }
 
-func TestMaybeSpawnOnNodeRefusesSummaryFileBeforeSpawning(t *testing.T) {
+func spawnWith(t *testing.T, flags map[string]string) (bool, error) {
+	t.Helper()
 	saveSpawnGlobals(t)
 	saveNodespawnGlobals(t)
 	t.Setenv(nodespawn.EnvNodeLocalSentinel, "")
 	t.Setenv("PODTRACE_SPAWN_NAMESPACE", "")
 	localMode = false
 	spawnImage = "ghcr.io/gma1k/podtrace:test"
-
-	handled, err := maybeSpawnOnNode(context.Background(), nil, outputFlagsCmd(t, map[string]string{"summary-file": "out.json"}),
+	return maybeSpawnOnNode(context.Background(), nil, outputFlagsCmd(t, flags),
 		clusterResolver{}, pkgkube.TargetSelection{AllInNamespace: true, Namespaces: []string{"default"}})
+}
+
+func TestMaybeSpawnOnNodeRefusesARelativeBTFFileFromTheEnvironment(t *testing.T) {
+	t.Setenv("PODTRACE_BTF_FILE", "btf/vmlinux")
+
+	handled, err := spawnWith(t, nil)
+
+	if !handled || err == nil || !strings.Contains(err.Error(), "PODTRACE_BTF_FILE") {
+		t.Fatalf("maybeSpawnOnNode = (%v, %v), want the PODTRACE_BTF_FILE refusal", handled, err)
+	}
+}
+
+func TestMaybeSpawnOnNodeRefusesSummaryFileBeforeSpawning(t *testing.T) {
+	handled, err := spawnWith(t, map[string]string{"summary-file": "out.json"})
 
 	if !handled || err == nil || !strings.Contains(err.Error(), "--summary-file") {
 		t.Fatalf("maybeSpawnOnNode = (%v, %v), want the summary-file refusal", handled, err)

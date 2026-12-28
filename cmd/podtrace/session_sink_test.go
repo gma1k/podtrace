@@ -178,7 +178,7 @@ func TestUpsertReportConfigMap_PreservesExistingKeys(t *testing.T) {
 	}
 }
 
-func TestEmitSessionArtifacts_AllThreeSinks(t *testing.T) {
+func TestWriteSummaryArtifactsWritesBothFiles(t *testing.T) {
 	defer func() {
 		summaryFile = ""
 		terminationMessagePath = ""
@@ -190,11 +190,8 @@ func TestEmitSessionArtifacts_AllThreeSinks(t *testing.T) {
 	reportTo = ""
 
 	summary := SessionSummary{TotalEvents: 42, DNSEvents: 10}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := emitSessionArtifacts(ctx, summary, "report body"); err != nil {
-		t.Fatalf("emit: %v", err)
+	if errs := writeSummaryArtifacts(summary); errs != nil {
+		t.Fatalf("writeSummaryArtifacts: %v", errs)
 	}
 
 	if raw, err := os.ReadFile(summaryFile); err != nil {
@@ -210,20 +207,14 @@ func TestEmitSessionArtifacts_AllThreeSinks(t *testing.T) {
 	}
 }
 
-func TestEmitSessionArtifacts_NoSinks_IsNoop(t *testing.T) {
-	defer func() {
-		summaryFile = ""
-		terminationMessagePath = ""
-		reportTo = ""
-	}()
-	summaryFile = ""
-	terminationMessagePath = ""
-	reportTo = ""
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := emitSessionArtifacts(ctx, SessionSummary{}, ""); err != nil {
-		t.Fatalf("no-sinks emit should be no-op: %v", err)
+func TestWithoutSinksNothingIsWritten(t *testing.T) {
+	saveSinkGlobals(t)
+	summaryFile, terminationMessagePath, reportTo = "", "", ""
+	if errs := writeSummaryArtifacts(SessionSummary{}); errs != nil {
+		t.Errorf("writeSummaryArtifacts = %v, want nothing", errs)
+	}
+	if errs := deliverReport(context.Background(), "report"); errs != nil {
+		t.Errorf("deliverReport = %v, want nothing", errs)
 	}
 }
 

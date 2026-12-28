@@ -41,9 +41,11 @@ type Manager struct {
 	wg              sync.WaitGroup
 	cancelLoops     context.CancelFunc
 
-	exportMu sync.Mutex
-	statsMu  sync.Mutex
-	stats    map[string]*ExporterStatus
+	exportSlotOnce sync.Once
+	exportSlot     chan struct{}
+
+	statsMu sync.Mutex
+	stats   map[string]*ExporterStatus
 }
 
 // ExporterStatus is the delivery record of one exporter over the
@@ -171,7 +173,7 @@ func (m *Manager) exportLoop(ctx context.Context) {
 
 // exportTick runs one periodic export under a deadline, so a collector
 // that answers slowly cannot hold the export (and every other exporter
-// waiting on exportMu) for many intervals.
+// waiting for its turn) for many intervals.
 func (m *Manager) exportTick(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, m.exportTickTimeout())
 	defer cancel()
@@ -257,12 +259,12 @@ func (m *Manager) exporterTargets() []exporterTarget {
 
 // exportTraces hands each span to every exporter exactly once: the tracker
 // snapshot advances a per-trace watermark, so a tick no longer re-sends every
-// accumulated trace (which duplicated spans in all backends on every 5s
-// interval). force (shutdown) flushes spans of traces that are still
-// settling.
-func (m *Manager) exportTraces(ctx context.Context, force bool) {
-	m.exportMu.Lock()
-	defer m.exportMu.Unlock()
+// accumulated trace.
+func (m *Manager) exportTraces(ctx context.Context, force bool) bool {
+	if !m.acquireExport(ctx) {
+		return false
+	}
+	defer m.releaseExport()
 	var wg sync.WaitGroup
 	for _, target := range m.exporterTargets() {
 		wg.Add(1)
@@ -272,6 +274,28 @@ func (m *Manager) exportTraces(ctx context.Context, force bool) {
 		}()
 	}
 	wg.Wait()
+	return true
+}
+
+// acquireExport takes the single export slot, waiting for a running export
+// no longer than ctx allows.
+func (m *Manager) acquireExport(ctx context.Context) bool {
+	m.exportSlotOnce.Do(func() { m.exportSlot = make(chan struct{}, 1) })
+	select {
+	case m.exportSlot <- struct{}{}:
+		return true
+	default:
+	}
+	select {
+	case m.exportSlot <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (m *Manager) releaseExport() {
+	<-m.exportSlot
 }
 
 func (m *Manager) exportTo(ctx context.Context, target exporterTarget, force bool) {
@@ -396,15 +420,36 @@ func (m *Manager) recordExport(name string, err error, rejected int64) {
 }
 
 // Flush exports every pending span now, including spans of traces that are
-// still settling, without stopping the manager. A bounded run (a session
-// Job) calls it before reading ExportStatus so the status covers the final
-// batch too; ctx bounds the flush so an unreachable collector cannot hold
-// the run past its deadline.
+// still settling, without stopping the manager.
 func (m *Manager) Flush(ctx context.Context) {
 	if !m.enabled {
 		return
 	}
-	m.exportTraces(ctx, true)
+	if !m.exportTraces(ctx, true) {
+		m.recordUnflushed(ctx.Err())
+	}
+}
+
+// recordUnflushed counts a failed batch for every exporter that still has
+// spans to deliver when the flush gave up, so its status does not read as if
+// everything had been sent.
+func (m *Manager) recordUnflushed(cause error) {
+	for _, target := range m.exporterTargets() {
+		if m.hasPendingSpans(target.name) {
+			m.recordExport(target.name, fmt.Errorf("final export not started: the previous one was still running: %w", cause), 0)
+		}
+	}
+}
+
+// hasPendingSpans reports whether the exporter has yet to be offered spans it
+// may be sent.
+func (m *Manager) hasPendingSpans(exporter string) bool {
+	for _, t := range m.traceTracker.SnapshotForExport(m.exportInterval, true, exporter) {
+		if m.exportUnsampled || !t.UpstreamDeclined() {
+			return true
+		}
+	}
+	return false
 }
 
 // ExportStatus returns the delivery record of every exporter that has

@@ -8,9 +8,10 @@ import (
 	"time"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/diagnose"
 )
 
-func TestEmitSessionArtifacts_AggregatesSinkErrors(t *testing.T) {
+func TestFinalizeDiagnoseOutputsAggregatesSinkErrors(t *testing.T) {
 	saveSinkGlobals(t)
 	t.Setenv(config.EnvArtifactBaseDir, "")
 
@@ -19,10 +20,7 @@ func TestEmitSessionArtifacts_AggregatesSinkErrors(t *testing.T) {
 	terminationMessagePath = filepath.Join(dir, "missing-term-dir", "term.json")
 	reportTo = ""
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	err := emitSessionArtifacts(ctx, SessionSummary{TotalEvents: 1}, "report body")
+	err := finalizeDiagnoseOutputs(context.Background(), "report body", diagnose.NewDiagnostician(), time.Time{})
 	if err == nil {
 		t.Fatal("expected an aggregated error when both file sinks fail")
 		return

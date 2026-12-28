@@ -93,7 +93,7 @@ func applySessionSummaries(session *podtracev1alpha1.PodTraceSession, summaryByN
 // Job, reads its terminationMessage, and decodes the JSON into
 // sessionSummaryJSON.
 func readTerminationSummaryForJob(ctx context.Context, c client.Client, job *batchv1.Job) (*sessionSummaryJSON, error) {
-	if job.Status.CompletionTime == nil && job.Status.Failed == 0 {
+	if job.Status.CompletionTime == nil && job.Status.Failed == 0 && !jobSucceeded(job) && !jobFailed(job) {
 		return nil, nil
 	}
 	var pods corev1.PodList

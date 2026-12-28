@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -16,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	podtracev1alpha1 "github.com/gma1k/podtrace/api/v1alpha1"
+	"github.com/gma1k/podtrace/internal/reportsink"
 )
 
 // A reportRef.secret report reaches the tenant namespace in two steps.
@@ -183,6 +183,8 @@ func publishSessionSecretReport(ctx context.Context, c client.Client, reader cli
 		return fmt.Errorf("%w: no Job delivered its report to a staging Secret", errNothingStaged)
 	}
 
+	reportsink.Fit(data, 0)
+
 	_, name := reportRefResource(s.Spec.ReportRef)
 	labels := sessionRBACLabels(s)
 	labels[reportManagedBy] = reportManagedVal
@@ -213,23 +215,11 @@ func stagedReportData(staged *corev1.Secret) map[string][]byte {
 	}
 	out := map[string][]byte{}
 	for k, v := range staged.Data {
-		if isStagedReportKey(k) {
+		if reportsink.IsReportKey(k) {
 			out[k] = v
 		}
 	}
 	return out
-}
-
-func isStagedReportKey(key string) bool {
-	if key == "report.txt" {
-		return true
-	}
-	node, ok := strings.CutPrefix(key, "report-")
-	if !ok {
-		return false
-	}
-	node, ok = strings.CutSuffix(node, ".txt")
-	return ok && node != ""
 }
 
 // cleanupStagingNamespaces removes the staging Secrets and grant from every

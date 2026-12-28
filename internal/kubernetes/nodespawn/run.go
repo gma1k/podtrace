@@ -143,6 +143,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			SplunkToken:           opts.SplunkToken,
 			SecretEnv:             opts.SecretEnv,
 			BTFFile:               opts.BTFFile,
+			RuntimeSocketDir:      runtimeSocketDir(ctx, opts.Clientset, node),
 			AttachHandshake:       !opts.attachDenied,
 		})
 		if err != nil {

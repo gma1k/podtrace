@@ -152,7 +152,9 @@ the audit log.
 The optional [deploy/cli-rbac/role.yaml](../deploy/cli-rbac/role.yaml) ServiceAccount + ClusterRole gives
 the spawn pod an identity, with `--service-account=podtrace-cli`, that may
 read pods for peer enrichment. `--report-to` uploads from inside the pod, so
-it needs a ServiceAccount that may write the named ConfigMap or Secret.
+it needs `--service-account` naming a ServiceAccount that may write the
+ConfigMap or Secret. Without one the CLI refuses the flag before it traces;
+`--local` uploads with your kubeconfig instead.
 Kubernetes `Event` correlation runs on the workstation with your kubeconfig.
 
 ## Settings the spawned pod receives
@@ -169,12 +171,23 @@ tracing switches `PODTRACE_TRACING_ENABLED`, `PODTRACE_TRACING_SAMPLE_RATE`,
 `PODTRACE_TRACING_EXPORTER_TIMEOUT` and `PODTRACE_CAPTURE_HEADERS` are set
 on it as plain environment.
 
+`PODTRACE_BTF_FILE` works like `--btf-file`, which wins over it: it names a
+file on the **node**, which is mounted into the pod. `PODTRACE_CRI_ENDPOINT`
+names a socket on the node and is mounted the same way.
+
 ## PodSecurity
 
 The spawn pod is privileged: `hostPID=true`, capabilities `BPF`,
 `SYS_ADMIN`, `PERFMON`, `SYS_RESOURCE`, `NET_ADMIN`, plus hostPath
-mounts for `/sys/fs/bpf`, `/sys/kernel/btf`, `/proc`, `/sys/fs/cgroup`,
-`/run/containerd`.
+mounts for `/sys/fs/bpf`, `/sys/kernel/btf`, `/proc`, `/sys/fs/cgroup`
+and the directory of the node's container runtime socket.
+
+The CLI picks that directory from the Node object: `/run/crio` for CRI-O,
+`/run/k3s/containerd` for k3s and RKE2, `/var/snap/microk8s/common/run` for
+MicroK8s, and `/run/containerd` otherwise, including when you may not read
+nodes. With the socket, a trace of one named container keeps following it
+across restarts. For any other runtime, such as cri-dockerd, set
+`PODTRACE_CRI_ENDPOINT` to its socket on the node.
 
 By default the spawn pod and its credential Secret go to the dedicated
 `podtrace-cli` namespace, never the traced pod's namespace: a tenant with

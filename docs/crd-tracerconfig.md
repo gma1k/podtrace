@@ -521,7 +521,8 @@ podtrace -n shop checkout-7d9f --diagnose 30s \
 ```
 
 The path is on the **node**, not on your workstation, and is mounted as the
-file itself. Unnecessary on any node with `/sys/kernel/btf/vmlinux`, which is
+file itself. `PODTRACE_BTF_FILE` sets the same path from the environment.
+Unnecessary on any node with `/sys/kernel/btf/vmlinux`, which is
 nearly all of them.
 
 ### Confirm it took

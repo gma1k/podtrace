@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/kubernetes/nodespawn"
@@ -17,6 +18,19 @@ func validateBTFFileFlag(path string) error {
 		return nil
 	}
 	return fmt.Errorf("--btf-file %q must be an absolute path on the node", path)
+}
+
+// spawnBTFPath returns the node's BTF file a spawn pod mounts: --btf-file, or
+// PODTRACE_BTF_FILE when the flag is not given.
+func spawnBTFPath(flag string) (string, error) {
+	if flag != "" {
+		return flag, validateBTFFileFlag(flag)
+	}
+	path := strings.TrimSpace(os.Getenv("PODTRACE_BTF_FILE"))
+	if path != "" && !filepath.IsAbs(path) {
+		return "", fmt.Errorf("PODTRACE_BTF_FILE %q must be an absolute path on the node", path)
+	}
+	return path, nil
 }
 
 // applyLocalBTFFile hands --btf-file to a trace that runs in this process:

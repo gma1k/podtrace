@@ -12,7 +12,7 @@ import (
 	"github.com/gma1k/podtrace/internal/tracing"
 )
 
-func withSessionExportStatus(t *testing.T, fn func() []tracing.ExporterStatus) {
+func withSessionExportStatus(t *testing.T, fn func(time.Duration) []tracing.ExporterStatus) {
 	t.Helper()
 	saved := sessionExportStatus
 	t.Cleanup(func() { sessionExportStatus = saved })
@@ -21,19 +21,19 @@ func withSessionExportStatus(t *testing.T, fn func() []tracing.ExporterStatus) {
 
 func TestCollectSessionExportsWithoutTracingIsEmpty(t *testing.T) {
 	withSessionExportStatus(t, nil)
-	if got := collectSessionExports(); got != nil {
+	if got := collectSessionExports(time.Second); got != nil {
 		t.Fatalf("collectSessionExports = %+v, want nil", got)
 	}
 }
 
 func TestCollectSessionExportsCopiesEveryExporter(t *testing.T) {
-	withSessionExportStatus(t, func() []tracing.ExporterStatus {
+	withSessionExportStatus(t, func(time.Duration) []tracing.ExporterStatus {
 		return []tracing.ExporterStatus{
 			{Exporter: "otlp", FailedBatches: 8, LastError: "dial tcp: lookup recv: no such host"},
 			{Exporter: "zipkin", SucceededBatches: 3, RejectedSpans: 2},
 		}
 	})
-	got := collectSessionExports()
+	got := collectSessionExports(time.Second)
 	want := []SessionExportStatus{
 		{Exporter: "otlp", Failed: 8, LastError: "dial tcp: lookup recv: no such host"},
 		{Exporter: "zipkin", Succeeded: 3, RejectedSpans: 2},
@@ -44,10 +44,10 @@ func TestCollectSessionExportsCopiesEveryExporter(t *testing.T) {
 }
 
 func TestCollectSessionExportsTruncatesLongErrors(t *testing.T) {
-	withSessionExportStatus(t, func() []tracing.ExporterStatus {
+	withSessionExportStatus(t, func(time.Duration) []tracing.ExporterStatus {
 		return []tracing.ExporterStatus{{Exporter: "otlp", FailedBatches: 1, LastError: strings.Repeat("é", 400)}}
 	})
-	got := collectSessionExports()
+	got := collectSessionExports(time.Second)
 	if len(got) != 1 || len(got[0].LastError) > maxExportErrorBytes+3 {
 		t.Fatalf("LastError not truncated: %d bytes", len(got[0].LastError))
 	}
@@ -61,14 +61,14 @@ func TestCollectSessionExportsTruncatesLongErrors(t *testing.T) {
 
 func TestTerminationMessageWithEveryExporterFailingFitsTheLimit(t *testing.T) {
 	long := strings.Repeat("x", 2000)
-	withSessionExportStatus(t, func() []tracing.ExporterStatus {
+	withSessionExportStatus(t, func(time.Duration) []tracing.ExporterStatus {
 		var out []tracing.ExporterStatus
 		for _, name := range []string{"datadog", "jaeger", "otlp", "splunk", "zipkin"} {
 			out = append(out, tracing.ExporterStatus{Exporter: name, FailedBatches: 1 << 40, LastError: long})
 		}
 		return out
 	})
-	summary := SessionSummary{TotalEvents: 1 << 40, Node: strings.Repeat("n", 253), Exports: collectSessionExports()}
+	summary := SessionSummary{TotalEvents: 1 << 40, Node: strings.Repeat("n", 253), Exports: collectSessionExports(time.Second)}
 	dir := t.TempDir()
 	if err := writeTerminationMessage(filepath.Join(dir, "termination-log"), summary); err != nil {
 		t.Fatalf("writeTerminationMessage: %v", err)
@@ -109,7 +109,7 @@ func (r *recordingExportSource) ExportStatus() []tracing.ExporterStatus {
 func TestFlushingExportStatusFlushesBeforeReadingStatus(t *testing.T) {
 	src := &recordingExportSource{}
 
-	got := flushingExportStatus(src)()
+	got := flushingExportStatus(src)(time.Second)
 
 	if len(src.calls) != 2 || src.calls[0] != "flush" || src.calls[1] != "status" {
 		t.Errorf("calls = %v, want [flush status]", src.calls)
@@ -123,12 +123,12 @@ func TestFlushingExportStatusBoundsTheFlush(t *testing.T) {
 	src := &recordingExportSource{}
 	start := time.Now()
 
-	flushingExportStatus(src)()
+	flushingExportStatus(src)(3 * time.Second)
 
 	if src.flushDeadline.IsZero() {
 		t.Fatal("the session flush has no deadline; an unreachable collector would hold the Job until it is killed")
 	}
-	if limit := start.Add(sessionExportFlushTimeout + time.Second); src.flushDeadline.After(limit) {
+	if limit := start.Add(4 * time.Second); src.flushDeadline.After(limit) {
 		t.Errorf("flush deadline %s is later than %s", src.flushDeadline, limit)
 	}
 }

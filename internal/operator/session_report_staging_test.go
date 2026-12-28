@@ -33,6 +33,29 @@ func stagedReport(s *podtracev1alpha1.PodTraceSession, node, body string) *corev
 	}
 }
 
+func TestPublishedReportsTooLargeForOneSecretAreShortened(t *testing.T) {
+	s := secretReportSession()
+	long := strings.Repeat("line\n", 180_000)
+	c := fake.NewClientBuilder().WithScheme(newOperatorScheme(t)).
+		WithObjects(stagedReport(s, "n1", long), stagedReport(s, "n2", long), stagedReport(s, "n3", "short")).Build()
+
+	if err := publishSessionSecretReport(context.Background(), c, c, s, []string{sessMoreSysNS}); err != nil {
+		t.Fatal(err)
+	}
+
+	var got corev1.Secret
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "report", Namespace: s.Namespace}, &got); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, value := range got.Data {
+		total += len(value)
+	}
+	if total > corev1.MaxSecretSize || len(got.Data) != 3 || string(got.Data["report-n3.txt"]) != "short" {
+		t.Errorf("published %d keys and %d bytes; want all three within %d", len(got.Data), total, corev1.MaxSecretSize)
+	}
+}
+
 func operatorSecretVerbs() map[string]bool {
 	return map[string]bool{"get": true, "list": true, "watch": true, "create": true, "delete": true}
 }

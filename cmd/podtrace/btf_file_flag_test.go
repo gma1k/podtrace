@@ -31,6 +31,33 @@ func TestValidateBTFFileFlag(t *testing.T) {
 	}
 }
 
+func TestSpawnBTFPath(t *testing.T) {
+	tests := []struct {
+		name, flag, env, want, wantErr string
+	}{
+		{name: "neither"},
+		{name: "environment", env: " /boot/vmlinux.btf ", want: "/boot/vmlinux.btf"},
+		{name: "flag wins", flag: "/flag.btf", env: "/env.btf", want: "/flag.btf"},
+		{name: "relative environment", env: "vmlinux.btf", wantErr: "PODTRACE_BTF_FILE"},
+		{name: "relative flag", flag: "vmlinux.btf", wantErr: "--btf-file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PODTRACE_BTF_FILE", tt.env)
+			got, err := spawnBTFPath(tt.flag)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("spawnBTFPath = %v, want an error naming %s", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("spawnBTFPath = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestApplyLocalBTFFile_LocalRunUsesTheFlag(t *testing.T) {
 	keepBTFFilePath(t, "/from/env/vmlinux")
 	t.Setenv(nodespawn.EnvNodeLocalSentinel, "")
