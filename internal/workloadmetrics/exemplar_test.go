@@ -203,13 +203,10 @@ type plainCounter struct{ prometheus.Counter }
 func (plainCounter) Add(float64) {}
 func (plainCounter) Inc()        {}
 
-func TestTheSinkEnrichesTraceContextItselfLikeTheAgentDoes(t *testing.T) {
+func TestAResponseJoinedToItsRequestCarriesTheExemplar(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	enrich := tracing.NewContextEnricher().Enrich
-	sink, err := New(reg, Options{
-		Lookup:       kernelTestLookup,
-		TraceContext: enrich,
-	})
+	sink, err := New(reg, Options{Lookup: kernelTestLookup})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -232,16 +229,16 @@ func TestTheSinkEnrichesTraceContextItselfLikeTheAgentDoes(t *testing.T) {
 			Details:       "200",
 		},
 	}
+	for _, e := range batch {
+		enrich(e)
+	}
 	if err := sink.Export(t.Context(), batch); err != nil {
 		t.Fatalf("Export: %v", err)
 	}
 
 	got := exemplarsOn(t, reg, "podtrace_workload_l7_requests_total")
 	if len(got) == 0 {
-		t.Fatalf("no exemplar after the sink enriched the batch itself.\n\nThe response " +
-			"event arrives with only a status code in Details; its trace id comes from " +
-			"joining it to the request. If that join is not wired into the sink, the " +
-			"metric-to-trace link is silently absent on every node.")
+		t.Fatal("no exemplar on a response joined to its traced request")
 	}
 	if got[0] != testTraceID {
 		t.Errorf("exemplar trace_id = %q, want %q from the request's traceparent",
@@ -251,18 +248,17 @@ func TestTheSinkEnrichesTraceContextItselfLikeTheAgentDoes(t *testing.T) {
 
 func TestUntracedTrafficStillNeedsNoEnrichment(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	sink, err := New(reg, Options{
-		Lookup:       kernelTestLookup,
-		TraceContext: tracing.NewContextEnricher().Enrich,
-	})
+	sink, err := New(reg, Options{Lookup: kernelTestLookup})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	if err := sink.Export(t.Context(), []*events.Event{{
+	untraced := &events.Event{
 		Type: events.EventHTTPResp, CgroupID: kernelTestCgroup,
 		CorrelationID: 42, LatencyNS: 1_000_000, Details: "200",
-	}}); err != nil {
+	}
+	tracing.NewContextEnricher().Enrich(untraced)
+	if err := sink.Export(t.Context(), []*events.Event{untraced}); err != nil {
 		t.Fatalf("Export: %v", err)
 	}
 

@@ -88,7 +88,7 @@ static __always_inline void h3_capture_tp(u64 goroutine, u64 name_ptr, u64 name_
 static const struct h3_pending_hdrs h3_pending_hdrs_zero = {};
 
 static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name_len,
-					   u64 val_ptr, u64 val_len, u8 keep_existing)
+					   u64 val_ptr, u64 val_len, u8 response)
 {
 	if (!name_ptr || !val_ptr || val_len == 0)
 		return;
@@ -119,11 +119,11 @@ static __always_inline void h3_capture_hdr(u64 goroutine, u64 name_ptr, u64 name
 			if (!p)
 				return;
 		}
-		if (keep_existing && p->vlen[slot])
+		if (response && p->vlen[slot])
 			return;
 		u32 vn = h3_userlen(val_len, H3_HDR_VAL_MAX);
 		if (vn && bpf_probe_read_user(p->val[slot], vn, (void *)val_ptr) == 0)
-			p->vlen[slot] = (u8)vn;
+			p->vlen[slot] = (u8)vn | (response ? H3_HDR_FROM_RESPONSE : 0);
 		return;
 	}
 }

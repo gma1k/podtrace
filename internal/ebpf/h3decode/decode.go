@@ -15,12 +15,13 @@ import (
 
 // Offsets mirror struct h3_txn_record in bpf/events.h.
 const (
-	methodMax         = 16  // H3_TXN_METHOD_MAX
-	pathMax           = 256 // H3_TXN_PATH_MAX
-	tpMax             = 64  // H3_TXN_TP_MAX
-	hdrSlots          = 4   // H3_HDR_SLOTS
-	hdrValMax         = 64  // H3_HDR_VAL_MAX
-	methodOffset      = 40  // start of method[]
+	methodMax         = 16   // H3_TXN_METHOD_MAX
+	pathMax           = 256  // H3_TXN_PATH_MAX
+	tpMax             = 64   // H3_TXN_TP_MAX
+	hdrSlots          = 4    // H3_HDR_SLOTS
+	hdrValMax         = 64   // H3_HDR_VAL_MAX
+	hdrFromResponse   = 0x80 // H3_HDR_FROM_RESPONSE
+	methodOffset      = 40   // start of method[]
 	pathOffset        = methodOffset + methodMax
 	tpOffset          = pathOffset + pathMax
 	peerOffset        = tpOffset + tpMax // peer_daddr6[16]
@@ -39,9 +40,12 @@ const (
 	FlagAborted      = 0x4
 )
 
+// Header is one captured header. FromResponse says the response carried it,
+// not the request.
 type Header struct {
-	Name  string
-	Value string
+	Name         string
+	Value        string
+	FromResponse bool
 }
 
 // Txn is one decoded HTTP/3 transaction.
@@ -81,7 +85,7 @@ func (d *Decoder) ParseRecord(data []byte) (*Txn, bool) {
 	}
 	if len(d.headerNames) > 0 {
 		for slot := 0; slot < hdrSlots && slot < len(d.headerNames); slot++ {
-			vlen := int(data[hdrLenOffset+slot])
+			vlen := int(data[hdrLenOffset+slot] &^ hdrFromResponse)
 			if vlen == 0 {
 				continue
 			}
@@ -92,6 +96,8 @@ func (d *Decoder) ParseRecord(data []byte) (*Txn, bool) {
 			t.Headers = append(t.Headers, Header{
 				Name:  d.headerNames[slot],
 				Value: events.BoundField(string(data[off:off+vlen]), hdrValMax),
+				FromResponse: data[hdrLenOffset+slot]&hdrFromResponse != 0 ||
+					t.Flags&FlagResponseOnly != 0,
 			})
 		}
 	}
@@ -177,17 +183,19 @@ func (t *Txn) Events() []*events.Event {
 	}
 	status := strconv.Itoa(int(t.Status))
 	if t.Status == 0 {
-		// Paired without a readable status (C-library adapters measure TTFB
-		// but cannot decode the peer's headers) or a client-side error.
 		status = ""
 	}
 	if t.Flags&FlagAborted != 0 {
 		status = "aborted"
 	}
 
-	var extra []string
+	var extra, requestExtra []string
 	for _, h := range t.Headers {
-		extra = append(extra, h.Name+": "+h.Value)
+		line := h.Name + ": " + h.Value
+		extra = append(extra, line)
+		if !h.FromResponse {
+			requestExtra = append(requestExtra, line)
+		}
 	}
 
 	var out []*events.Event
@@ -206,7 +214,7 @@ func (t *Txn) Events() []*events.Event {
 		if t.Traceparent != "" {
 			lines = append(lines, "traceparent: "+t.Traceparent)
 		}
-		lines = append(lines, extra...)
+		lines = append(lines, requestExtra...)
 		req.Details = strings.Join(lines, "\n")
 		setTxnPeer(req, t)
 		out = append(out, req)

@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/netguard"
 )
 
 type SlackSender struct {
@@ -104,10 +104,7 @@ func (s *SlackSender) Send(ctx context.Context, alert *Alert) error {
 	if err != nil {
 		return fmt.Errorf("failed to send request: %w", redactSendError(err))
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
+	defer netguard.DrainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return statusErrorFrom(resp)
 	}

@@ -14,7 +14,7 @@ import (
 
 func TestAnInvalidUTF8B3TraceIDNeitherPanicsNorBecomesAnExemplar(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	sink, err := New(reg, Options{Lookup: kernelTestLookup, TraceContext: tracing.NewContextEnricher().Enrich})
+	sink, err := New(reg, Options{Lookup: kernelTestLookup})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -25,6 +25,7 @@ func TestAnInvalidUTF8B3TraceIDNeitherPanicsNorBecomesAnExemplar(t *testing.T) {
 		LatencyNS: 1_000_000,
 		Details:   "x-b3-traceid:\xff\xfe\r\nx-b3-spanid:ab",
 	}}
+	tracing.NewContextEnricher().Enrich(batch[0])
 	if err := sink.Export(t.Context(), batch); err != nil {
 		t.Fatalf("Export: %v", err)
 	}

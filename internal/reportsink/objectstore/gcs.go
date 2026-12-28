@@ -89,7 +89,8 @@ func newGCSSink(ctx context.Context, cfg Config, d destination) (Sink, error) {
 }
 
 // loggingGCSShouldRetry mirrors storage.ShouldRetry's decision while
-// emitting one structured log line per evaluation.
+// emitting one structured log line per evaluation, with the credentials of
+// any URL in the error redacted.
 func loggingGCSShouldRetry(err error) bool {
 	if err == nil {
 		return false
@@ -97,7 +98,7 @@ func loggingGCSShouldRetry(err error) bool {
 	shouldRetry := storage.ShouldRetry(err)
 	_, _ = fmt.Fprintf(os.Stderr,
 		`{"component":"objectstore.retry","backend":"gs","retry":%v,"error":%q}`+"\n",
-		shouldRetry, err.Error(),
+		shouldRetry, redactErrorText(err),
 	)
 	return shouldRetry
 }
@@ -107,10 +108,6 @@ func (g *gcsSink) Upload(ctx context.Context, keyHint, contentType string, body 
 	if key == "" {
 		return "", fmt.Errorf("gcs: resolved object key is empty (URI must include a key or prefix)")
 	}
-	// Aborting a GCS upload requires cancelling the writer's context:
-	// Close() FINALIZES the object with whatever bytes were buffered, so
-	// closing after a mid-stream copy failure committed a silently
-	// truncated report (which a prefix-keyed retry would not overwrite).
 	writeCtx, cancelWrite := context.WithCancel(ctx)
 	defer cancelWrite()
 	w := g.client.Bucket(g.dest.bucket).Object(key).NewWriter(writeCtx)

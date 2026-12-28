@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/events"
 	"github.com/gma1k/podtrace/internal/tracing/context"
 )
 
@@ -116,6 +117,19 @@ func (e *HTTPExtractor) ExtractFromHTTPResponse(resp *http.Response) *context.Tr
 	}
 
 	return e.ExtractFromHeaders(headers)
+}
+
+// ExtractFromEvent reads the context of the upstream span an event names in
+// its captured headers, or nil when it names none.
+func (e *HTTPExtractor) ExtractFromEvent(event *events.Event) *context.TraceContext {
+	if event.Details == "" || event.IsClientL7Response() {
+		return nil
+	}
+	tc := e.ExtractFromRawHeaders(event.Details)
+	if tc == nil || !tc.HasRemoteParent() {
+		return nil
+	}
+	return tc
 }
 
 // ExtractFromRawHeaders reads the trace context from a block of captured

@@ -65,7 +65,8 @@ static inline int get_path_str_from_file(struct file *file, char *out_buf, u32 b
         return 0;
     }
 
-    const unsigned char *name = BPF_CORE_READ(file, f_path.dentry, d_name.name);
+    const unsigned char *name = NULL;
+    BPF_CORE_READ_INTO(&name, file, f_path.dentry, d_name.name);
     if (!name) {
         out_buf[0] = '\0';
         return 0;

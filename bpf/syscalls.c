@@ -154,7 +154,8 @@ int kprobe_vfs_unlink(struct pt_regs *ctx) {
 	struct dentry *de = bpf_core_type_exists(struct renamedata) ? de_parm3 : de_parm2;
 	if (de) {
 		char buf[MAX_STRING_LEN] = {};
-		const unsigned char *name = BPF_CORE_READ(de, d_name.name);
+		const unsigned char *name = NULL;
+		BPF_CORE_READ_INTO(&name, de, d_name.name);
 		if (name) {
 			bpf_probe_read_kernel_str(buf, sizeof(buf), name);
 			bpf_map_update_elem(&syscall_paths, &key, buf, BPF_ANY);
@@ -226,8 +227,10 @@ int kprobe_vfs_rename(struct pt_regs *ctx) {
 	}
 	if (old_de && new_de) {
 		char buf[MAX_STRING_LEN] = {};
-		const unsigned char *old_name = BPF_CORE_READ(old_de, d_name.name);
-		const unsigned char *new_name = BPF_CORE_READ(new_de, d_name.name);
+		const unsigned char *old_name = NULL;
+		const unsigned char *new_name = NULL;
+		BPF_CORE_READ_INTO(&old_name, old_de, d_name.name);
+		BPF_CORE_READ_INTO(&new_name, new_de, d_name.name);
 		if (old_name)
 			bpf_probe_read_kernel_str(buf, MAX_STRING_LEN / 2 - 1, old_name);
 		buf[MAX_STRING_LEN / 2 - 1] = '>';

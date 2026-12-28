@@ -216,8 +216,11 @@ func TestH3ClientResponseHeadersNeverOverwriteTheRequest(t *testing.T) {
 	if !strings.Contains(field, "if (!response)\n\t\th3_capture_tp(") {
 		t.Fatal("a response's traceparent must never replace the request's")
 	}
-	if !strings.Contains(functionBody(t, text, "h3_capture_hdr"), "if (keep_existing && p->vlen[slot])\n\t\t\treturn;") {
+	if !strings.Contains(functionBody(t, text, "h3_capture_hdr"), "if (response && p->vlen[slot])\n\t\t\treturn;") {
 		t.Fatal("a response header must only fill a slot the request left empty")
+	}
+	if !strings.Contains(functionBody(t, text, "h3_capture_hdr"), "(u8)vn | (response ? H3_HDR_FROM_RESPONSE : 0);") {
+		t.Fatal("a header the response carried must be marked, or it reads as the request's")
 	}
 	if !strings.Contains(functionBody(t, text, "uprobe_h3_parse_headers_ret"), ".response = key != 0,") {
 		t.Fatal("parseHeaders on a client in-flight key decodes a response")

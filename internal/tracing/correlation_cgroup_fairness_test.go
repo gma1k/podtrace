@@ -101,15 +101,15 @@ func TestTheEnricherCarriesTheRequestsCgroupIntoTheCache(t *testing.T) {
 }
 
 func TestTheManagerCarriesTheRequestsCgroupIntoTheCache(t *testing.T) {
-	m := &Manager{corr: newCorrelationCache(16)}
+	m := newTestManager(false)
 	req := &events.Event{
 		Type:          events.EventHTTPReq,
 		CgroupID:      43,
 		CorrelationID: 9,
-		TraceID:       "4bf92f3577b34da6a3ce929d0e0e4736",
-		ParentSpanID:  "00f067aa0ba902b7",
+		Details:       enricherHeader,
 	}
-	if !m.assignSpanIdentity(req, true) {
+	m.ProcessEvent(req, nil)
+	if req.SpanID == "" {
 		t.Fatal("the request got no span identity")
 	}
 	if m.corr.groups[43] == nil || m.corr.groups[43].Len() != 1 {

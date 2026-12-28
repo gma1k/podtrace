@@ -99,18 +99,32 @@ func isAllZeroHex(s string) bool {
 	return true
 }
 
+// w3cVersion is the traceparent version this package implements, and
+// w3cInvalidVersion the one the spec forbids.
+const (
+	w3cVersion        = "00"
+	w3cInvalidVersion = "ff"
+)
+
+// ParseW3CTraceParent parses a traceparent header. A version above 00 is read
+// as the spec asks: its first four fields mean what they mean in version 00,
+// and fields after them are ignored.
 func ParseW3CTraceParent(traceParent string) (*TraceContext, error) {
 	if traceParent == "" {
 		return nil, fmt.Errorf("empty traceparent")
 	}
 
-	parts := strings.Split(traceParent, "-")
-	if len(parts) != 4 {
+	parts := strings.SplitN(traceParent, "-", 5)
+	if len(parts) < 4 {
 		return nil, fmt.Errorf("invalid traceparent format")
 	}
 
-	if parts[0] != "00" {
-		return nil, fmt.Errorf("unsupported version: %s", parts[0])
+	version := parts[0]
+	if len(version) != 2 || !isLowerHex(version) || version == w3cInvalidVersion {
+		return nil, fmt.Errorf("invalid version: %q", version)
+	}
+	if version == w3cVersion && len(parts) != 4 {
+		return nil, fmt.Errorf("invalid traceparent format")
 	}
 
 	traceID := parts[1]

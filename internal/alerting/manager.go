@@ -76,10 +76,17 @@ func RedactURLForLog(raw string) string {
 
 var embeddedURLPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>` + "`" + `]+`)
 
+// RedactURLsInText returns s with every URL in it cut down to scheme://host.
 func RedactURLsInText(s string) string {
+	return RewriteURLsInText(s, redactURLForLog)
+}
+
+// RewriteURLsInText returns s with every URL in it replaced by rewrite's
+// result.
+func RewriteURLsInText(s string, rewrite func(string) string) string {
 	return embeddedURLPattern.ReplaceAllStringFunc(s, func(match string) string {
 		trimmed := strings.TrimRight(match, `.,:;!?)]}"'`)
-		return redactURLForLog(trimmed) + match[len(trimmed):]
+		return rewrite(trimmed) + match[len(trimmed):]
 	})
 }
 

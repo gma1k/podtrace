@@ -112,7 +112,7 @@ func TestParseW3CTraceParent(t *testing.T) {
 		{"valid", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", false, true},
 		{"empty", "", true, false},
 		{"invalid format", "invalid", true, false},
-		{"wrong version", "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", true, false},
+		{"forbidden version", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", true, false},
 		{"short trace ID", "00-abc-00f067aa0ba902b7-01", true, false},
 	}
 

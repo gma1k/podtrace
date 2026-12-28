@@ -59,7 +59,8 @@
 `Podtrace` extracts trace context from HTTP/HTTP2 headers (including gRPC metadata) in the following order:
 
 1. **W3C Trace Context** (preferred)
-   - `traceparent`: `00-<trace-id>-<span-id>-<flags>`
+   - `traceparent`: `00-<trace-id>-<span-id>-<flags>`.
+     A later version is read by these same four fields
    - `tracestate`: Additional trace state
 
 2. **B3 Propagation** (Jaeger/Zipkin)
@@ -96,10 +97,12 @@ code change. From then on, podtrace joins its events to the traces the SDK
 starts: every L7 event that carries a `traceparent` gets that trace id, and
 the response is joined to its request on the same connection.
 
-`traceparent` is a request header. Podtrace reads it from requests and from
-the responses a traced process sends. A response the process receives
-carries whatever its server chose, so its `traceparent` is not read, and a
-server cannot place the client's spans in a trace of its choice.
+`traceparent` is a request header, and the request decides the trace: its
+response joins the same span whatever trace headers the response carries. When
+a request has no context, podtrace reads the one on the response its traced
+server sends. A response the process receives carries whatever its server
+chose, so neither its `traceparent` nor its B3 headers are read, and a server
+cannot place the client's spans in a trace of its choice.
 
 ### Span synthesis for traffic with no trace context
 
@@ -279,7 +282,9 @@ span is not exported: the backend would hold it with no parent. The span
 still counts in the request flow graph and the diagnose report. A B3
 request with no `X-B3-Sampled` header leaves the decision to the receiver
 and is exported, and so is every span synthesized for traffic without
-trace context. The sample rate above applies on top of this.
+trace context. When a later request of the same trace is sampled, the
+session exports the spans it held back with it. The sample rate above applies
+on top of this.
 
 To export these spans as well, set `exportUnsampledSpans: true` on the
 ExporterConfig, `--tracing-export-unsampled-spans` on the CLI, or

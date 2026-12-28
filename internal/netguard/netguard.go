@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -229,6 +230,17 @@ func HardenedTransport() *http.Transport {
 	tr.Proxy = guardedProxy
 	tr.DialContext = dialGuarded
 	return tr
+}
+
+// maxDrainBytes is how much of an unread response body is read to reuse its
+// connection.
+const maxDrainBytes = 64 << 10
+
+// DrainAndClose reads what is left of a response body, so its connection can
+// be reused, and closes it.
+func DrainAndClose(body io.ReadCloser) {
+	_, _ = io.CopyN(io.Discard, body, maxDrainBytes)
+	_ = body.Close()
 }
 
 // HardenedClient returns an *http.Client for exporter egress that refuses

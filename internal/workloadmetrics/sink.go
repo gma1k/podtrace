@@ -26,8 +26,6 @@ type Options struct {
 
 	Lookup func(cgroupID uint64) (events.K8sMetadata, bool)
 
-	TraceContext func(*events.Event) bool
-
 	ResolvePeer func(peerIP string, peerPort uint16) (PeerIdentity, bool)
 
 	OnBudgetExhausted func(budget int)
@@ -75,8 +73,6 @@ type Sink struct {
 	dnsPacketCapture bool
 
 	excludedNamespaces map[string]struct{}
-
-	traceContext func(*events.Event) bool
 
 	mu        sync.Mutex
 	seen      map[string]*seriesEntry
@@ -164,7 +160,6 @@ func New(reg prometheus.Registerer, opts Options) (*Sink, error) {
 		resolvePeer:    opts.ResolvePeer,
 		own:            own,
 		lookup:         opts.Lookup,
-		traceContext:   opts.TraceContext,
 		includePod:     opts.IncludePodLabel,
 		includeProcess: opts.IncludeProcessLabel,
 
@@ -423,9 +418,6 @@ func (s *Sink) Export(_ context.Context, batch []*events.Event) error {
 		if s.excludes(e) {
 			s.c.eventsTotal.WithLabelValues("excluded").Inc()
 			continue
-		}
-		if s.traceContext != nil {
-			s.traceContext(e)
 		}
 		base, ok := s.baseLabelValues(e)
 		if !ok {

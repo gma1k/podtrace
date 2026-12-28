@@ -76,9 +76,10 @@ init-namespace pids differ from the node's.
 separated) names up to 4 headers (names ≤ 32 chars, values truncated at 64
 bytes) whose values are appended to HTTP/2 and HTTP/3 event `Details`, one
 `name: value` line each. HTTP/1.x is not supported (its in-kernel scan window
-is too narrow). Captured values pass through the PII redaction engine when
-`spec.redaction` is enabled — enable redaction before capturing headers that
-may carry user data.
+is too narrow). A request event lists the headers of the request; a header
+only the response carried is listed on the response event. Captured values
+pass through the PII redaction engine when `spec.redaction` is enabled —
+enable redaction before capturing headers that may carry user data.
 
 ```yaml
 apiVersion: podtrace.io/v1alpha1
