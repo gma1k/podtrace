@@ -6,20 +6,36 @@ import (
 	"time"
 )
 
+const costRuns = 3
+
+func timeRun(transform func(string) string, in string) time.Duration {
+	start := time.Now()
+	transform(in)
+	return time.Since(start)
+}
+
 func fastestRun(transform func(string) string, in string) time.Duration {
-	best := time.Duration(-1)
-	for i := 0; i < 3; i++ {
-		start := time.Now()
-		transform(in)
-		if took := time.Since(start); best < 0 || took < best {
-			best = took
-		}
+	best := timeRun(transform, in)
+	for i := 1; i < costRuns; i++ {
+		best = min(best, timeRun(transform, in))
+	}
+	return best
+}
+
+func fastestRunUnlessWithin(limit time.Duration, transform func(string) string, in string) time.Duration {
+	best := timeRun(transform, in)
+	for i := 1; i < costRuns && best > limit; i++ {
+		best = min(best, timeRun(transform, in))
 	}
 	return best
 }
 
 func TestCredentialScannersStayLinearOnHostileText(t *testing.T) {
-	const growth = 16
+	const (
+		growth                     = 16
+		midwayLinearAndQuadratic   = 4 * growth
+		shortestMeasurableDuration = 500 * time.Microsecond
+	)
 	for _, c := range []struct {
 		name      string
 		transform func(string) string
@@ -48,9 +64,10 @@ func TestCredentialScannersStayLinearOnHostileText(t *testing.T) {
 		{"card-shaped groups", redactCardNumbers, "4111 1111 1111 1112 ", 16 << 10},
 	} {
 		short := fastestRun(c.transform, strings.Repeat(c.unit, c.small/len(c.unit))+" token")
-		long := fastestRun(c.transform, strings.Repeat(c.unit, growth*c.small/len(c.unit))+" token")
-		if ratio := float64(long) / float64(max(short, time.Millisecond)); ratio > 2*growth {
-			t.Errorf("%s: %dx the text took %.1fx the time (%v, %v), want linear growth", c.name, growth, ratio, short, long)
+		limit := midwayLinearAndQuadratic * max(short, shortestMeasurableDuration)
+		long := fastestRunUnlessWithin(limit, c.transform, strings.Repeat(c.unit, growth*c.small/len(c.unit))+" token")
+		if long > limit {
+			t.Errorf("%s: %dx the text took %v against %v for the short text, want at most %v for linear growth", c.name, growth, long, short, limit)
 		}
 	}
 }
