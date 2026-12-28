@@ -212,10 +212,7 @@ func (r *PodTraceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	pt.Status.ObservedGeneration = pt.Generation
 
 	if err := r.Status().Update(ctx, &pt); err != nil {
-		if apierrors.IsConflict(err) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("update status: %w", err)
+		return statusWriteFailed("update", err)
 	}
 	return ctrl.Result{}, nil
 }

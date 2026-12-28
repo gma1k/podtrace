@@ -140,8 +140,14 @@ func TestAnEvictedIssueStaysOutWhileItsNamespaceHoldsItsShare(t *testing.T) {
 	if got := activeByNamespace(h); got["hog"] != 3 {
 		t.Fatalf("precondition: active = %v", got)
 	}
-	if got := len(h.evaluate(t)); got != 1 {
-		t.Fatalf("activated %d once the quiet namespace cleared, want the hog issue back", got)
+	if got := len(h.evaluate(t)); got != 0 {
+		t.Fatalf("activated %d once the quiet namespace cleared, want no second alert for an issue that never stopped", got)
+	}
+	if got := activeByNamespace(h); got["hog"] != 4 {
+		t.Fatalf("active = %v, want the evicted hog issue tracked again", got)
+	}
+	if got := h.counterValue(t, "podtrace_inspections_transitions_total", map[string]string{"transition": "readmitted"}); got != 1 {
+		t.Fatalf("readmitted transitions = %v, want 1", got)
 	}
 }
 

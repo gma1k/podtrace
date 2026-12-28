@@ -238,6 +238,7 @@ func (h *Handler) doProfile(ctx context.Context, ptype ProfileType, duration tim
 			logger.Warn("CPU profile fetch failed", zap.String("error", cpu.Error))
 			metricsexporter.RecordProfilingFetchError(h.podIP, ProfileCPU.String())
 		}
+		h.noteMissedEndpoint(cpu)
 		h.mu.Lock()
 		next := h.resultCopyLocked()
 		if cpu.Available {
@@ -522,7 +523,8 @@ func (h *Handler) resultMap() map[string]interface{} {
 	}
 }
 
-// HTTPResult handles GET /profile/result
+// HTTPResult handles GET /profile/result. It answers 204, which carries no
+// body, until a profile has been taken.
 func (h *Handler) HTTPResult(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -530,9 +532,7 @@ func (h *Handler) HTTPResult(w http.ResponseWriter, r *http.Request) {
 	}
 	body := h.resultMap()
 	if body == nil {
-		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNoContent)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "no_result"})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

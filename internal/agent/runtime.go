@@ -833,7 +833,7 @@ func renderProfile(profiler *profiling.ContinuousProfiler) http.HandlerFunc {
 			_ = writeProfileJSON(w, profiler.Source(), profiles, profiler.Dropped(), profiler.Unjoined())
 		case "folded":
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_ = profiling.WriteFolded(w, profiler.Stacks(ctx, sel))
+			_ = profiling.WriteFolded(w, profiling.LimitFolded(profiler.Stacks(ctx, sel), profiling.MaxFoldedBytes))
 		case "pprof":
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", `attachment; filename="profile.pb.gz"`)

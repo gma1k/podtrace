@@ -322,10 +322,17 @@ cannot be recorded are counted in
 workloads per node, 4096 distinct stacks per workload, and for requests, 8192
 latencies (reservoir-sampled past that), 4096 sampled requests per workload
 and 256 stacks per request. The stacks kept over both windows are bounded in
-bytes too: 192 MiB for the workloads' stacks and 64 MiB for the requests'.
-Past a bound a new stack is refused, while stacks already kept go on counting.
-Anything refused is counted in `droppedSamples`, so a node profiling only part
-of what it sees says so rather than quietly under-reporting.
+bytes too: 192 MiB for the workloads' stacks and 64 MiB for the requests',
+of which each window has 24 MiB and requests still waiting for their reply
+16 MiB. Past a bound a new stack is refused, while stacks already kept go on
+counting. Anything refused is counted in `droppedSamples`, so a node profiling
+only part of what it sees says so rather than quietly under-reporting.
+
+When a window's request bytes or a workload's 4096 places are full, a slower
+request takes the place of the fastest ones kept, since only the slowest are
+reported. Room comes from the workload holding the most, so a busy workload
+cannot keep a quiet one's requests out. The samples given up are counted in
+that workload's `displacedSamples`.
 
 A flame graph (`format=folded` or `format=pprof`) is drawn from at most 65,536
 stacks per node, split fairly between the workloads in it: a workload that
@@ -333,7 +340,9 @@ needs less than an even split keeps all of its stacks, and the rest share what
 it leaves. Past its share a workload keeps its busiest stacks. The samples of
 the stacks it leaves out are charged to one `[podtrace: rarest stacks omitted]`
 frame, so the graph's totals stay true and the frame sums across nodes when
-`status` merges them.
+`status` merges them. `format=folded` repeats every name on every line, so its
+text is also held to 96 MiB per node in the same way; `format=pprof` stores
+each name once and keeps every stack.
 
 The 200 workloads are shared fairly between namespaces. While there is room,
 any workload is taken. Once there is none, each namespace with a workload in
@@ -383,7 +392,7 @@ Profiling is controlled through the Podtrace management HTTP server (`PODTRACE_M
 |---|---|---|
 | `/profile/start` | POST | Trigger an immediate profiling capture |
 | `/profile/status` | GET | Check whether a capture is in progress or complete |
-| `/profile/result` | GET | Retrieve the latest correlated profiling result |
+| `/profile/result` | GET | Retrieve the latest correlated profiling result, or `204 No Content` when there is none yet |
 
 ```bash
 # Trigger a profiling capture

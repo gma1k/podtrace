@@ -598,9 +598,13 @@ as many places as it needs. Once the budget is full, a namespace below its
 split takes a place from the namespace furthest above its own: first an issue
 still waiting out its hold time, otherwise the least severe active one. That
 issue still fires, so it is not reported as cleared. Its
-`podtrace_issue_active` series is withdrawn, and it is counted under
+`podtrace_issue_active` series is withdrawn, the agent logs that it is no
+longer tracked, and it is counted under
 `podtrace_inspections_transitions_total{transition="evicted"}` and
-`podtrace_inspections_dropped_total`. A namespace that sets tiny limits on
+`podtrace_inspections_dropped_total`. If it gets a place back while still
+firing, it is counted as `readmitted` and keeps its original start time; it
+alerts again only if it became more severe. Once it stops firing it is
+reported as cleared. A namespace that sets tiny limits on
 hundreds of containers therefore cannot keep other tenants' issues on the
 node from being tracked.
 

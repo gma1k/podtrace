@@ -374,10 +374,7 @@ func (r *PodTraceSessionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	if err := r.Status().Update(ctx, &session); err != nil {
-		if apierrors.IsConflict(err) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("update status: %w", err)
+		return statusWriteFailed("update", err)
 	}
 
 	if !isTerminal(session.Status.State) {

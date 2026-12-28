@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,17 +52,17 @@ const maxRenderedStacks = 1 << 16
 // graph to keep it within maxRenderedStacks.
 const OmittedStacksFrame = "[podtrace: rarest stacks omitted]"
 
-// renderShares splits maxRenderedStacks between workloads holding the given
-// numbers of stacks: one that needs less than an even split keeps all of its
-// stacks, and what it leaves is shared among the rest.
-func renderShares(sizes []int) []int {
+// fairShares splits total between workloads of the given sizes: one that needs
+// less than an even split gets all it needs, and what it leaves is shared
+// among the rest.
+func fairShares(sizes []int, total int) []int {
 	order := make([]int, len(sizes))
 	for i := range order {
 		order[i] = i
 	}
 	sort.Slice(order, func(a, b int) bool { return sizes[order[a]] < sizes[order[b]] })
 	shares := make([]int, len(sizes))
-	remaining := maxRenderedStacks
+	remaining := total
 	for rank, i := range order {
 		share := min(sizes[i], remaining/(len(sizes)-rank))
 		shares[i] = share
@@ -105,7 +106,7 @@ func (p *ContinuousProfiler) Stacks(ctx context.Context, sel StackSelection) []W
 		keys = append(keys, key)
 		sizes = append(sizes, len(stacks))
 	}
-	shares := renderShares(sizes)
+	shares := fairShares(sizes, maxRenderedStacks)
 
 	out := make([]WorkloadStacks, 0, len(picked))
 	for i, key := range keys {
@@ -150,11 +151,73 @@ func foldedFrame(name string) string {
 	return strings.ReplaceAll(sanitize.Terminal(name), ";", ":")
 }
 
+// MaxFoldedBytes bounds the folded text an agent serves, below what the status
+// command accepts from one agent.
+const MaxFoldedBytes = 96 << 20
+
+// maxFoldedCountBytes is the most a folded line's count and separators take.
+const maxFoldedCountBytes = 24
+
+// LimitFolded returns profiles with the stacks WriteFolded renders in at most
+// about maxBytes, split fairly between the workloads.
+func LimitFolded(profiles []WorkloadStacks, maxBytes int) []WorkloadStacks {
+	widths := map[string]int{}
+	width := func(name string) int {
+		w, ok := widths[name]
+		if !ok {
+			w = len(foldedFrame(name)) + 1
+			widths[name] = w
+		}
+		return w
+	}
+	lineBytes := func(ws WorkloadStacks, frames []string) int {
+		n := width(ws.Namespace+"/"+ws.Workload) + maxFoldedCountBytes
+		for _, f := range frames {
+			n += width(f)
+		}
+		return n
+	}
+
+	sizes := make([]int, len(profiles))
+	total := 0
+	for i, ws := range profiles {
+		for _, s := range ws.Stacks {
+			sizes[i] += lineBytes(ws, s.Frames)
+		}
+		total += sizes[i]
+	}
+	if total <= maxBytes {
+		return profiles
+	}
+
+	out := make([]WorkloadStacks, len(profiles))
+	for i, share := range fairShares(sizes, maxBytes) {
+		out[i] = profiles[i]
+		if sizes[i] <= share {
+			continue
+		}
+		omitted := []string{OmittedStacksFrame}
+		left := share - lineBytes(out[i], omitted)
+		kept := 0
+		for _, s := range out[i].Stacks {
+			left -= lineBytes(out[i], s.Frames)
+			if left < 0 {
+				break
+			}
+			kept++
+		}
+		samples := 0
+		for _, s := range out[i].Stacks[kept:] {
+			samples += s.Count
+		}
+		out[i].Stacks = append(slices.Clone(out[i].Stacks[:kept]), NamedStack{Frames: omitted, Count: samples})
+	}
+	return out
+}
+
 // WriteFolded writes stacks in the folded format flamegraph.pl, speedscope
 // and Grafana read: one line per stack, frames outermost first separated by
-// ';', then a space and the sample count. The first frame is the workload, so
-// the stacks of several workloads, or of several nodes, can be summed line by
-// line into one graph.
+// ';', then a space and the sample count.
 func WriteFolded(w io.Writer, profiles []WorkloadStacks) error {
 	bw := bufio.NewWriter(w)
 	for _, ws := range profiles {

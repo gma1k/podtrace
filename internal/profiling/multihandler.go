@@ -153,7 +153,8 @@ func (m *MultiHandler) HTTPStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HTTPResult returns a per-pod result array (pods without a result are omitted).
+// HTTPResult returns a per-pod result array (pods without a result are
+// omitted), or 204 with no body when no pod has one.
 func (m *MultiHandler) HTTPResult(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -165,12 +166,11 @@ func (m *MultiHandler) HTTPResult(w http.ResponseWriter, r *http.Request) {
 			results = append(results, body)
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
 	if len(results) == 0 {
 		w.WriteHeader(http.StatusNoContent)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "no_result"})
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"pods":    len(m.handlers),
 		"results": results,

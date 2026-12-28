@@ -158,8 +158,6 @@ func nativeBuckets(h *dto.Histogram) []Bucket {
 	if len(h.GetPositiveSpan()) == 0 && h.GetZeroCount() == 0 {
 		return nil
 	}
-	base := nativeBase(h.GetSchema())
-
 	out := make([]Bucket, 0, len(h.GetPositiveDelta())+1)
 	var cumulative uint64
 	if zero := h.GetZeroCount(); zero > 0 {
@@ -187,24 +185,23 @@ func nativeBuckets(h *dto.Histogram) []Bucket {
 				return nil
 			}
 			cumulative += uint64(count)
-			out = append(out, Bucket{UpperBound: math.Pow(base, float64(index)), Count: cumulative})
+			out = append(out, Bucket{UpperBound: nativeBoundary(index, h.GetSchema()), Count: cumulative})
 			index++
 		}
 	}
 	return out
 }
 
-// nativeBase is the growth factor between adjacent buckets of a schema.
-func nativeBase(schema int32) float64 {
-	return math.Pow(2, math.Pow(2, -float64(schema)))
+// nativeBoundary is the upper bound of a schema's bucket index.
+func nativeBoundary(index, schema int32) float64 {
+	return math.Exp2(math.Ldexp(float64(index), -int(schema)))
 }
 
 // nativeBoundaryAtOrAbove returns the smallest bucket boundary of the schema
 // that is not below bound.
 func nativeBoundaryAtOrAbove(bound float64, schema int32) float64 {
-	base := nativeBase(schema)
-	index := math.Ceil(math.Log(bound)/math.Log(base) - 1e-9)
-	return math.Pow(base, index)
+	index := math.Ceil(math.Ldexp(math.Log2(bound), int(schema)) - 1e-9)
+	return math.Exp2(math.Ldexp(index, -int(schema)))
 }
 
 // seriesKey identifies a series across snapshots so a delta can be taken.

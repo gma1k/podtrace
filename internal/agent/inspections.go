@@ -122,6 +122,12 @@ func (a *issueAlerter) IssueCleared(issue detector.Issue) {
 		"workload", issue.Subject.Workload, "resource", issue.Subject.Resource)
 }
 
+func (a *issueAlerter) IssueEvicted(issue detector.Issue) {
+	a.logger.Info("issue still firing but no longer tracked: its namespace is over its share of the inspection budget",
+		"issue", issue.ID, "namespace", issue.Subject.Namespace,
+		"workload", issue.Subject.Workload, "resource", issue.Subject.Resource)
+}
+
 // withLikelyCauses appends what likely caused the issue to its message.
 func withLikelyCauses(issue detector.Issue) string {
 	if len(issue.Causes) == 0 {
