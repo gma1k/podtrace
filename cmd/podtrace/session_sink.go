@@ -22,6 +22,7 @@ import (
 	"github.com/gma1k/podtrace/internal/hostfs"
 	"github.com/gma1k/podtrace/internal/logger"
 	"github.com/gma1k/podtrace/internal/redactor"
+	"github.com/gma1k/podtrace/internal/reportsink"
 	"github.com/gma1k/podtrace/internal/safeconv"
 	"github.com/gma1k/podtrace/internal/tracing"
 	"go.uber.org/zap"
@@ -30,23 +31,30 @@ import (
 // finalizeDiagnoseOutputs writes every requested artifact and returns the
 // delivery failures, so a session Job whose report never arrived fails
 // instead of completing with a missing or empty report.
-func finalizeDiagnoseOutputs(ctx context.Context, report string, d *diagnose.Diagnostician) error {
+func finalizeDiagnoseOutputs(ctx context.Context, report string, d *diagnose.Diagnostician, deadline time.Time) error {
 	if summaryFile == "" && terminationMessagePath == "" && reportTo == "" {
 		return nil
 	}
-	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeGracePeriod)
-	defer cancel()
-	node := os.Getenv("NODE_NAME")
-	summary := computeSessionSummary(d, node)
-	summary.Exports = collectSessionExports()
-	if err := emitSessionArtifacts(finalizeCtx, summary, report); err != nil {
+	var errs []string
+	sidecarUploads := isObjectStoreURI(reportTo)
+	if !sidecarUploads {
+		errs = append(errs, deliverReport(ctx, report)...)
+	}
+	summary := computeSessionSummary(d, os.Getenv("NODE_NAME"))
+	summary.Exports = collectSessionExports(exportFlushBudget(deadline, time.Now()))
+	errs = append(errs, writeSummaryArtifacts(summary)...)
+	if sidecarUploads {
+		errs = append(errs, deliverReport(ctx, report)...)
+	}
+	if len(errs) > 0 {
+		err := fmt.Errorf("session artifact emission: %s", strings.Join(errs, "; "))
 		logger.Error("Diagnose artifacts were not delivered", zap.Error(err))
 		return err
 	}
 	return nil
 }
 
-// finalizeGracePeriod bounds report/summary delivery after shutdown began so
+// finalizeGracePeriod bounds report delivery after shutdown began so
 // a hung sink cannot exceed the pod's termination grace period.
 const finalizeGracePeriod = 30 * time.Second
 
@@ -79,9 +87,7 @@ type SessionExportStatus struct {
 
 const maxExportErrorBytes = 300
 
-var sessionExportStatus func() []tracing.ExporterStatus
-
-const sessionExportFlushTimeout = 30 * time.Second
+var sessionExportStatus func(flushBudget time.Duration) []tracing.ExporterStatus
 
 type exportStatusSource interface {
 	Flush(ctx context.Context)
@@ -89,22 +95,23 @@ type exportStatusSource interface {
 }
 
 // flushingExportStatus builds the sessionExportStatus hook for src, flushing
-// pending spans first so the status covers the final batch.
-func flushingExportStatus(src exportStatusSource) func() []tracing.ExporterStatus {
-	return func() []tracing.ExporterStatus {
-		ctx, cancel := context.WithTimeout(context.Background(), sessionExportFlushTimeout)
+// pending spans first, for at most the given budget, so the status covers the
+// final batch.
+func flushingExportStatus(src exportStatusSource) func(time.Duration) []tracing.ExporterStatus {
+	return func(flushBudget time.Duration) []tracing.ExporterStatus {
+		ctx, cancel := context.WithTimeout(context.Background(), flushBudget)
 		defer cancel()
 		src.Flush(ctx)
 		return src.ExportStatus()
 	}
 }
 
-func collectSessionExports() []SessionExportStatus {
+func collectSessionExports(flushBudget time.Duration) []SessionExportStatus {
 	if sessionExportStatus == nil {
 		return nil
 	}
 	var out []SessionExportStatus
-	for _, st := range sessionExportStatus() {
+	for _, st := range sessionExportStatus(flushBudget) {
 		lastError := st.LastError
 		if len(lastError) > maxExportErrorBytes {
 			lastError = strings.ToValidUTF8(lastError[:maxExportErrorBytes], "") + "..."
@@ -121,8 +128,7 @@ func collectSessionExports() []SessionExportStatus {
 }
 
 // computeSessionSummary rolls up every event a Diagnostician saw into the
-// small struct Kubernetes surfaces in pod status. It counts the whole
-// stream, not the buffer, which keeps only a sample once it fills.
+// small struct Kubernetes surfaces in pod status.
 func computeSessionSummary(d *diagnose.Diagnostician, node string) SessionSummary {
 	summary := SessionSummary{
 		TotalEvents:    int64(d.EventsSeen()),
@@ -148,17 +154,14 @@ func computeSessionSummary(d *diagnose.Diagnostician, node string) SessionSummar
 	return summary
 }
 
-// emitSessionArtifacts writes the three session artifacts that the
-// operator expects when a diagnose session completes:
+// writeSummaryArtifacts writes the summary where the operator and the
+// uploader sidecar read it, returning what failed:
 //
 //   - summaryFile: full-fat JSON including per-category breakdown.
 //   - terminationMessagePath: compact JSON (<=4KB) surfaced in pod status
 //     via Kubernetes' terminationMessagePath contract.
-//   - reportTo: patches a ConfigMap or Secret with the human-readable
-//     report text (the "full artifact" per spec.reportRef).
-func emitSessionArtifacts(ctx context.Context, summary SessionSummary, reportText string) error {
+func writeSummaryArtifacts(summary SessionSummary) []string {
 	var errs []string
-
 	if summaryFile != "" {
 		if err := writeSummaryFile(summaryFile, summary); err != nil {
 			errs = append(errs, fmt.Sprintf("summary-file: %v", err))
@@ -169,16 +172,22 @@ func emitSessionArtifacts(ctx context.Context, summary SessionSummary, reportTex
 			errs = append(errs, fmt.Sprintf("termination-message: %v", err))
 		}
 	}
-	if reportTo != "" {
-		if err := uploadReport(ctx, reportTo, reportText); err != nil {
-			errs = append(errs, fmt.Sprintf("report-to: %v", err))
-		}
-	}
+	return errs
+}
 
-	if len(errs) == 0 {
+// deliverReport sends the human-readable report (the "full artifact" per
+// spec.reportRef) to --report-to, returning what failed. It outlives ctx, so
+// a stopped run still delivers its report.
+func deliverReport(ctx context.Context, reportText string) []string {
+	if reportTo == "" {
 		return nil
 	}
-	return fmt.Errorf("session artifact emission: %s", strings.Join(errs, "; "))
+	deliverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeGracePeriod)
+	defer cancel()
+	if err := uploadReport(deliverCtx, reportTo, reportText); err != nil {
+		return []string{fmt.Sprintf("report-to: %v", err)}
+	}
+	return nil
 }
 
 // k8sTerminationLog is the fixed kubelet termination-message path, the one
@@ -196,8 +205,7 @@ func writeArtifactFile(path string, data []byte, perm os.FileMode) error {
 	return hostfs.WriteFileWithin(base, path, data, perm)
 }
 
-// writeSummaryFile writes the JSON summary to the given path. Used by
-// the sidecar uploader (reads this file) as the source of truth for
+// writeSummaryFile writes the JSON summary to the given path.
 // summary content when the CLI succeeds.
 func writeSummaryFile(path string, summary SessionSummary) error {
 	data, err := json.MarshalIndent(summary, "", "  ")
@@ -240,7 +248,7 @@ func validateReportTo(spec string) error {
 	if spec == "" {
 		return nil
 	}
-	if strings.Contains(spec, "://") {
+	if isObjectStoreURI(spec) {
 		if config.ArtifactBaseDir() == "" {
 			return fmt.Errorf("--report-to %q: object-store reports are uploaded by a session Job's report-uploader sidecar; use a PodTraceSession with spec.reportRef.objectStore, or configmap|secret/<namespace>/<name>", spec)
 		}
@@ -261,7 +269,7 @@ func uploadReport(ctx context.Context, spec, reportText string) error {
 		return err
 	}
 	reportText = redactReportText(reportText)
-	if strings.Contains(spec, "://") {
+	if isObjectStoreURI(spec) {
 
 		if err := hostfs.WriteFileAtomic(objectStoreReportFile, []byte(reportText), 0o644); err != nil {
 			return fmt.Errorf("write report file for sidecar: %w", err)
@@ -336,6 +344,15 @@ var reportSinkLabels = map[string]string{
 	"podtrace.io/kind":       "session-report",
 }
 
+// fitReports shortens the reports of an object that would be too large for
+// the API server to accept.
+func fitReports[V ~string | ~[]byte](data map[string]V, otherBytes int) {
+	if shortened := reportsink.Fit(data, otherBytes); len(shortened) > 0 {
+		logger.Warn("Reports shortened to fit the 1 MiB one ConfigMap or Secret may hold; use spec.reportRef.objectStore for full reports",
+			zap.Strings("keys", shortened))
+	}
+}
+
 // upsertReportConfigMap writes reportText under the given per-node data key,
 // creating the ConfigMap if absent.
 func upsertReportConfigMap(ctx context.Context, client kubernetes.Interface, namespace, name, key, reportText string) error {
@@ -347,6 +364,7 @@ func upsertReportConfigMap(ctx context.Context, client kubernetes.Interface, nam
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: reportSinkLabels},
 				Data:       map[string]string{key: reportText},
 			}
+			fitReports(cm.Data, 0)
 			_, cerr := cms.Create(ctx, cm, metav1.CreateOptions{})
 			if cerr == nil || !apierrors.IsAlreadyExists(cerr) {
 				return cerr
@@ -360,6 +378,11 @@ func upsertReportConfigMap(ctx context.Context, client kubernetes.Interface, nam
 			existing.Data = map[string]string{}
 		}
 		existing.Data[key] = reportText
+		binaryBytes := 0
+		for _, value := range existing.BinaryData {
+			binaryBytes += len(value)
+		}
+		fitReports(existing.Data, binaryBytes)
 		_, uerr := cms.Update(ctx, existing, metav1.UpdateOptions{})
 		return uerr
 	})
@@ -380,6 +403,7 @@ func upsertReportSecret(ctx context.Context, client kubernetes.Interface, namesp
 				Type:       corev1.SecretTypeOpaque,
 				Data:       map[string][]byte{key: []byte(reportText)},
 			}
+			fitReports(sec.Data, 0)
 			_, cerr := secrets.Create(ctx, sec, metav1.CreateOptions{})
 			if cerr == nil || !apierrors.IsAlreadyExists(cerr) {
 				return cerr
@@ -393,6 +417,7 @@ func upsertReportSecret(ctx context.Context, client kubernetes.Interface, namesp
 			existing.Data = map[string][]byte{}
 		}
 		existing.Data[key] = []byte(reportText)
+		fitReports(existing.Data, 0)
 		_, uerr := secrets.Update(ctx, existing, metav1.UpdateOptions{})
 		if apierrors.IsForbidden(uerr) {
 			return replaceReportSecret(ctx, secrets, existing)

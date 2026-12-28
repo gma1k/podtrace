@@ -15,6 +15,26 @@ const sessionReportMargin = 15 * time.Second
 // exporting and uploading once the report is built.
 const reportDeliveryReserve = 5 * time.Second
 
+// sessionExportFlushTimeout bounds the flush of pending spans when no
+// deadline is near.
+const sessionExportFlushTimeout = 30 * time.Second
+
+// minExportFlush is the least time the flush is given, so a collector that
+// answers promptly still gets the last spans of a run short on time.
+const minExportFlush = time.Second
+
+// processExitReserve is the time kept before the deadline for the process to
+// exit, the report uploader to finish and the Job to be recorded as complete,
+// which takes a few seconds after the exit.
+const processExitReserve = 6 * time.Second
+
+// exportFlushReserve is the time kept before the deadline once the flush
+// ends: the summary, an object-store report and the exit follow it.
+const exportFlushReserve = processExitReserve + time.Second
+
+// minTracingShutdown is the least time closing the exporters is given.
+const minTracingShutdown = 500 * time.Millisecond
+
 // minReportBudget is the least time a report is given, so a run that is
 // already past its deadline still says what it can.
 const minReportBudget = time.Second
@@ -61,6 +81,27 @@ func reportBudget(deadline, now time.Time) time.Duration {
 		budget = min(budget, deadline.Sub(now)-reportDeliveryReserve)
 	}
 	return max(budget, minReportBudget)
+}
+
+// exportFlushBudget is how long delivering the pending spans may take, cut so
+// that the remaining artifacts still fit before the deadline.
+func exportFlushBudget(deadline, now time.Time) time.Duration {
+	budget := sessionExportFlushTimeout
+	if !deadline.IsZero() {
+		budget = min(budget, deadline.Sub(now)-exportFlushReserve)
+	}
+	return max(budget, minExportFlush)
+}
+
+// tracingShutdownBudget is how long closing the exporters may take: the
+// configured shutdown timeout, cut so that the Job completes before the
+// deadline.
+func tracingShutdownBudget(deadline, now time.Time) time.Duration {
+	budget := config.ShutdownTimeout
+	if !deadline.IsZero() {
+		budget = min(budget, max(deadline.Sub(now)-processExitReserve, minTracingShutdown))
+	}
+	return budget
 }
 
 // shortenedCollectionNote heads a report whose collection was cut short.

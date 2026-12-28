@@ -229,3 +229,36 @@ func TestPopulateSessionSummaries_MalformedMessageIsNonFatal(t *testing.T) {
 		t.Errorf("TotalEvents=%d want 0", s.Status.Jobs[0].TotalEvents)
 	}
 }
+
+func TestCollectSessionSummariesReadsAPodThatFinishedAtTheJobDeadline(t *testing.T) {
+	deadlineExceeded := func(conditionType batchv1.JobConditionType) batchv1.JobCondition {
+		return batchv1.JobCondition{Type: conditionType, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonDeadlineExceeded}
+	}
+	for name, status := range map[string]batchv1.JobStatus{
+		"pod counted as succeeded": {Succeeded: 1, Conditions: []batchv1.JobCondition{
+			deadlineExceeded(batchv1.JobFailureTarget), deadlineExceeded(batchv1.JobFailed),
+		}},
+		"no pod counted": {Conditions: []batchv1.JobCondition{deadlineExceeded(batchv1.JobFailed)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "pts-s-a", Namespace: "podtrace-system", Labels: map[string]string{LabelNodeName: "node-a"}},
+				Status:     status,
+			}
+			pod := podWithTerminationSummary("pts-s-a-xyz", "podtrace-system", "pts-s-a", sessionSummaryJSON{
+				TotalEvents: 5,
+				Exports:     []sessionExportJSON{{Exporter: "otlp", Failed: 1, LastError: "deadline exceeded"}},
+			})
+			c := fake.NewClientBuilder().WithScheme(newSummaryScheme(t)).WithObjects(pod).Build()
+
+			byNode, err := collectSessionSummaries(context.Background(), c, []batchv1.Job{job})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := byNode["node-a"]
+			if got.TotalEvents != 5 || len(got.Exports) != 1 || got.Exports[0].Failed != 1 {
+				t.Fatalf("summary = %+v, want the finished pod's events and export record", got)
+			}
+		})
+	}
+}

@@ -23,7 +23,7 @@ func TestFinalizeDiagnoseOutputsReturnsDeliveryFailures(t *testing.T) {
 	terminationMessagePath = filepath.Join(dir, "termination.json")
 	reportTo = ""
 
-	err := finalizeDiagnoseOutputs(context.Background(), "report", diagnose.NewDiagnostician())
+	err := finalizeDiagnoseOutputs(context.Background(), "report", diagnose.NewDiagnostician(), time.Time{})
 
 	if err == nil || !strings.Contains(err.Error(), "summary-file") {
 		t.Fatalf("finalizeDiagnoseOutputs = %v, want the summary-file failure", err)
@@ -39,7 +39,7 @@ func TestFinalizeDiagnoseOutputsSucceeds(t *testing.T) {
 	terminationMessagePath = ""
 	reportTo = ""
 
-	if err := finalizeDiagnoseOutputs(context.Background(), "report", diagnose.NewDiagnostician()); err != nil {
+	if err := finalizeDiagnoseOutputs(context.Background(), "report", diagnose.NewDiagnostician(), time.Time{}); err != nil {
 		t.Fatalf("finalizeDiagnoseOutputs = %v, want nil", err)
 	}
 }

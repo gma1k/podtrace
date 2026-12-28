@@ -30,8 +30,8 @@ Once the upload succeeds, the operator surfaces:
 
 | Sink | Best for | Max size |
 |---|---|---|
-| `configMap` | small text reports a human will copy/paste | ~1 MiB (etcd limit) |
-| `secret` | reports containing sensitive paths or payloads | ~1 MiB (etcd limit) |
+| `configMap` | small text reports a human will copy/paste | 1 MiB for all nodes together; longer reports are shortened |
+| `secret` | reports containing sensitive paths or payloads | 1 MiB for all nodes together; longer reports are shortened |
 | `objectStore` | large reports, archival, downstream pipelines | bucket-dependent (TB-scale) |
 
 The three sinks are mutually exclusive — set at most one.

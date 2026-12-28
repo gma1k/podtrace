@@ -159,6 +159,10 @@ func maybeSpawnOnNode(ctx context.Context, stop <-chan struct{}, cmd *cobra.Comm
 	if err := checkSpawnOutputFlags(cmd, sa); err != nil {
 		return true, err
 	}
+	btfFile, err := spawnBTFPath(spawnBTFFile)
+	if err != nil {
+		return true, err
+	}
 
 	image, warnDev := nodespawn.ResolveImage(nodespawn.ResolveImageOptions{
 		Override: spawnImage,
@@ -256,7 +260,7 @@ func maybeSpawnOnNode(ctx context.Context, stop <-chan struct{}, cmd *cobra.Comm
 		ServiceAccountName:    sa,
 		KeepSpawnPodOnFailure: keepSpawnPodOnFailure,
 		Stop:                  stop,
-		BTFFile:               spawnBTFFile,
+		BTFFile:               btfFile,
 	})
 	if err != nil {
 		var exitErr *nodespawn.ExitError
@@ -269,26 +273,24 @@ func maybeSpawnOnNode(ctx context.Context, stop <-chan struct{}, cmd *cobra.Comm
 }
 
 // podLocalFileFlags name files the tracing process itself reads or writes.
-// In spawn mode that process runs in an ephemeral pod on the node, so the
-// path resolves inside that pod and never reaches the workstation.
 var podLocalFileFlags = []struct{ name, reason string }{
 	{"summary-file", "is written inside the spawned pod, which is deleted when the trace ends"},
 	{"termination-message-path", "is written inside the spawned pod, which is deleted when the trace ends"},
 	{"exporter-from-file", "is read inside the spawned pod, where the workstation's file does not exist"},
 }
 
-// checkSpawnOutputFlags refuses flags whose file would be lost in the spawn
-// pod. --report-to still works there when the spawn ServiceAccount may
-// write the target, so it only warns when no ServiceAccount was chosen.
+// checkSpawnOutputFlags refuses, before anything is traced, flags whose
+// output the spawn pod cannot deliver: files that would be lost with the pod,
+// and a --report-to upload from a pod that has no cluster credentials because
+// no ServiceAccount was chosen.
 func checkSpawnOutputFlags(cmd *cobra.Command, serviceAccount string) error {
 	for _, f := range podLocalFileFlags {
 		if cmd.Flags().Changed(f.name) {
 			return fmt.Errorf("--%s %s; rerun with --local to trace from this machine, or use a PodTraceSession with spec.reportRef", f.name, f.reason)
 		}
 	}
-	if cmd.Flags().Changed("report-to") && serviceAccount == "" {
-		logger.Warn("--report-to is uploaded by the spawned pod using its ServiceAccount; without --service-account that is the namespace default, which usually may not write ConfigMaps or Secrets",
-			zap.String("report_to", reportTo))
+	if f := cmd.Flags().Lookup("report-to"); f != nil && f.Value.String() != "" && serviceAccount == "" {
+		return fmt.Errorf("--report-to %s is uploaded by the spawned pod, which has no cluster credentials without a ServiceAccount; name one that may write it with --service-account or PODTRACE_SPAWN_SA, or rerun with --local to upload with your kubeconfig", f.Value.String())
 	}
 	return nil
 }

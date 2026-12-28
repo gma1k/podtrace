@@ -71,7 +71,7 @@ Other rules:
 | Variable | Default | Notes |
 |---|---|---|
 | `PODTRACE_BPF_OBJECT` | unset (the embedded object) | Loads this object instead of the embedded one. Ignored with an error when podtrace runs with file capabilities or setuid; run as root to override |
-| `PODTRACE_BTF_FILE` | unset | Explicit BTF path when the kernel exposes none |
+| `PODTRACE_BTF_FILE` | unset | Explicit BTF path when the kernel exposes none. When the CLI spawns a pod it is an absolute path on the node, as with `--btf-file` |
 | `PODTRACE_RING_BUFFER_SIZE_KB` | `2048` | Raise if you see dropped events |
 | `PODTRACE_BPF_HASH_MAP_SIZE` | `4096` | Max entries in the per-program hash maps |
 | `PODTRACE_BPF_LOG_LEVEL` | unset | Verifier log level; `0` or unset stays quiet |
@@ -136,7 +136,7 @@ says so. Without a memory limit only the event count bounds them.
 | Variable | Default | Notes |
 |---|---|---|
 | `PODTRACE_CRI_RESOLVE` | `true` | Resolve cgroup paths via the CRI socket |
-| `PODTRACE_CRI_ENDPOINT` | autodetected | Explicit CRI socket path |
+| `PODTRACE_CRI_ENDPOINT` | autodetected | Explicit CRI socket path. When the CLI spawns a pod it is a path on the node |
 | `PODTRACE_CRI_CGROUP_FIELDS` | unset | Extra comma-separated JSON fields to search for the cgroup path |
 | `PODTRACE_CRI_ALLOW_PODMAN` | off | Convention 2: exactly `1` |
 

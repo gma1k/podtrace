@@ -63,11 +63,16 @@ var passthroughEnv = []string{
 	"PODTRACE_REDACT_DNS_NAMES",
 	"PODTRACE_ALLOW_BROAD_CGROUP",
 	"PODTRACE_ALLOW_ROOT_CGROUP",
+	"PODTRACE_CRI_RESOLVE",
+	"PODTRACE_CRI_CGROUP_FIELDS",
 }
 
-// ForwardsEnv reports whether a spawn pod copies the named setting from the
-// CLI's environment.
+// ForwardsEnv reports whether a spawn pod gets the named setting from the
+// CLI's environment in its spec.
 func ForwardsEnv(name string) bool {
+	if name == envCRIEndpoint {
+		return criSocketPath(os.Getenv(envCRIEndpoint)) != ""
+	}
 	return slices.Contains(passthroughEnv, name)
 }
 
@@ -89,6 +94,10 @@ type PodSpecOptions struct {
 	SecretEnv map[string]string
 
 	BTFFile string
+
+	// RuntimeSocketDir is the directory on the node that holds its container
+	// runtime's CRI socket; empty means containerd's usual one.
+	RuntimeSocketDir string
 
 	NodeName              string
 	Namespace             string
@@ -137,7 +146,6 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 		{Name: "btf", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/btf"}}},
 		{Name: "proc", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/proc"}}},
 		{Name: "cgroup", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/cgroup"}}},
-		{Name: "containerd-sock", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/run/containerd"}}},
 		{Name: "debug", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/debug", Type: &hpDir}}},
 		{Name: "tracing", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/tracing", Type: &hpDir}}},
 		{Name: "securityfs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/security", Type: &hpRequiredDir}}},
@@ -149,11 +157,15 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 		{Name: "proc", MountPath: "/host/proc", ReadOnly: true},
 		{Name: "cgroup", MountPath: "/sys/fs/cgroup", ReadOnly: true},
 		{Name: "cgroup", MountPath: "/host/sys/fs/cgroup", ReadOnly: true},
-		{Name: "containerd-sock", MountPath: "/run/containerd", ReadOnly: true},
 		{Name: "debug", MountPath: "/sys/kernel/debug"},
 		{Name: "tracing", MountPath: "/sys/kernel/tracing"},
 		{Name: "securityfs", MountPath: "/host/sys/kernel/security", ReadOnly: true},
 	}
+
+	criSocket := criSocketPath(os.Getenv(envCRIEndpoint))
+	socketVolumes, socketMounts := runtimeSocketMounts(opts.RuntimeSocketDir, criSocket)
+	volumes = append(volumes, socketVolumes...)
+	mounts = append(mounts, socketMounts...)
 
 	env := []corev1.EnvVar{
 		{Name: EnvNodeLocalSentinel, Value: "1"},
@@ -173,6 +185,9 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 		if v := os.Getenv(name); v != "" {
 			env = append(env, corev1.EnvVar{Name: name, Value: v})
 		}
+	}
+	if criSocket != "" {
+		env = append(env, corev1.EnvVar{Name: envCRIEndpoint, Value: "unix://" + criSocket})
 	}
 	env = append(env, opts.ExtraEnv...)
 

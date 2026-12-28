@@ -63,6 +63,8 @@ settings from your environment:
 - Redaction: `PODTRACE_REDACT_PII` and `PODTRACE_REDACT_DNS_NAMES`, plus `PODTRACE_REDACT_CUSTOM_RULES` through the Secret.
 - Egress: `PODTRACE_OTLP_INSECURE`, `PODTRACE_EXPORTER_INSECURE`, `PODTRACE_EXPORTER_BLOCK_PRIVATE` and `PODTRACE_EGRESS_NO_PROXY`, plus `PODTRACE_EGRESS_HTTP_PROXY` and `PODTRACE_EGRESS_HTTPS_PROXY` through the Secret, so a proxy URL may carry `user:password@`.
 - Cgroup overrides: `PODTRACE_ALLOW_BROAD_CGROUP`, `PODTRACE_ALLOW_ROOT_CGROUP`.
+- Node paths: `PODTRACE_BTF_FILE` (as `--btf-file`) and `PODTRACE_CRI_ENDPOINT`. Both name a file on the node, not on your workstation, and are mounted into the pod.
+- Container runtime lookups: `PODTRACE_CRI_RESOLVE`, `PODTRACE_CRI_CGROUP_FIELDS`.
 - Alert thresholds and the management API: `PODTRACE_ALERT_{WARN,CRIT,EMERG}_PCT`, `PODTRACE_MANAGEMENT_PORT`, `PODTRACE_PROFILING_PPROF_PORTS`.
 
 When it spawns, the CLI names any other `PODTRACE_*` setting you have set,

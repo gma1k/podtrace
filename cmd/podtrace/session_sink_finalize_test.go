@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/diagnose"
@@ -32,7 +33,7 @@ func TestFinalizeDiagnoseOutputs_AllEmptyIsNoOp(t *testing.T) {
 	reportTo = ""
 
 	d := diagnose.NewDiagnostician()
-	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d); err != nil {
+	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d, time.Time{}); err != nil {
 		t.Fatalf("finalizeDiagnoseOutputs: %v", err)
 	}
 }
@@ -49,7 +50,7 @@ func TestFinalizeDiagnoseOutputs_WritesSummaryFile(t *testing.T) {
 	t.Setenv("NODE_NAME", "node-under-test")
 
 	d := diagnose.NewDiagnostician()
-	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d); err != nil {
+	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d, time.Time{}); err != nil {
 		t.Fatalf("finalizeDiagnoseOutputs: %v", err)
 	}
 
@@ -79,7 +80,7 @@ func TestFinalizeDiagnoseOutputs_WritesTerminationMessage(t *testing.T) {
 	reportTo = ""
 
 	d := diagnose.NewDiagnostician()
-	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d); err != nil {
+	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d, time.Time{}); err != nil {
 		t.Fatalf("finalizeDiagnoseOutputs: %v", err)
 	}
 
@@ -105,7 +106,7 @@ func TestFinalizeDiagnoseOutputs_LocalAndObjectStoreSink(t *testing.T) {
 	t.Setenv(config.EnvArtifactBaseDir, "")
 
 	d := diagnose.NewDiagnostician()
-	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d); err == nil {
+	if err := finalizeDiagnoseOutputs(context.Background(), "report text", d, time.Time{}); err == nil {
 		t.Error("an object-store sink outside a session Job must be reported as undelivered")
 	}
 
