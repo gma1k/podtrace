@@ -148,7 +148,8 @@ func EnrichTxn(txn *h3decode.Txn, sec Section) bool {
 		txn.Path = sec.Path
 		changed = true
 	}
-	if txn.Traceparent == "" && sec.Traceparent != "" && sec.Method != "" {
+	if sec.Traceparent != "" && sec.Method != "" && sec.Traceparent != txn.Traceparent &&
+		(txn.Traceparent == "" || txn.Flags&h3decode.FlagResponseOnly != 0) {
 		txn.Traceparent = sec.Traceparent
 		changed = true
 	}

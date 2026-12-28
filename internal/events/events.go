@@ -72,6 +72,28 @@ func BoundField(v string, max int) string {
 	}, v)
 }
 
+// Bounds on a W3C traceparent: the length of its four version-00 fields, and
+// the most an event keeps.
+const (
+	traceparentFieldsLen = 55
+	MaxTraceparentLength = 64
+)
+
+// BoundTraceparent returns a traceparent header as an event carries it, or ""
+// when it cannot be one.
+func BoundTraceparent(v string) string {
+	if len(v) > MaxTraceparentLength {
+		if v[2] != '-' || v[:2] == "00" || v[traceparentFieldsLen] != '-' {
+			return ""
+		}
+		v = v[:traceparentFieldsLen]
+	}
+	if HasControl(v) {
+		return ""
+	}
+	return v
+}
+
 // HasControl reports whether s holds an ASCII control character.
 func HasControl(s string) bool {
 	return strings.IndexFunc(s, isControl) >= 0

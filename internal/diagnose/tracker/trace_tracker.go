@@ -30,6 +30,7 @@ type Trace struct {
 	mu        sync.RWMutex
 
 	exportedSpans map[string]int
+	declinedSpans map[string]int
 	spanIndex     map[string]*Span
 	lastUpdate    time.Time
 	recency       *list.Element
@@ -56,14 +57,25 @@ func (t *Trace) noteUpstreamDecision(e *events.Event) {
 	}
 	if e.TraceFlags&0x01 != 0 {
 		t.upstream |= upstreamSampled
+		t.reofferDeclined()
 		return
 	}
 	t.upstream |= upstreamNotSampled
 }
 
+// reofferDeclined moves each exporter's watermark back over the spans withheld
+// from it while the trace was declined, so a trace that turns out to be
+// sampled is exported whole.
+func (t *Trace) reofferDeclined() {
+	for exporter, n := range t.declinedSpans {
+		t.exportedSpans[exporter] = max(0, t.exportedSpans[exporter]-n)
+	}
+	t.declinedSpans = nil
+}
+
 // UpstreamDeclined reports whether the service that called into this trace
 // chose not to sample it: every event with an upstream parent carried the
-// "not sampled" flag. Call it on a snapshot.
+// "not sampled" flag. Call it on a snapshot, or holding t.mu.
 func (t *Trace) UpstreamDeclined() bool {
 	return t.upstream == upstreamNotSampled
 }
@@ -384,6 +396,18 @@ func (tt *TraceTracker) SnapshotForExport(settle time.Duration, force bool, expo
 // CommitExport advances the named exporter's watermark on each trace by the
 // number of spans it accepted in the matching snapshot.
 func (tt *TraceTracker) CommitExport(exported []*Trace, exporter string) {
+	tt.commit(exported, exporter, false)
+}
+
+// CommitDeclined advances the named exporter's watermark past spans withheld
+// from it because their upstream declined the trace. They are offered again if
+// a sampled event joins the trace, including one that joined since the
+// snapshot was taken.
+func (tt *TraceTracker) CommitDeclined(declined []*Trace, exporter string) {
+	tt.commit(declined, exporter, true)
+}
+
+func (tt *TraceTracker) commit(exported []*Trace, exporter string, declined bool) {
 	tt.mu.RLock()
 	defer tt.mu.RUnlock()
 	for _, snap := range exported {
@@ -392,8 +416,18 @@ func (tt *TraceTracker) CommitExport(exported []*Trace, exporter string) {
 			continue
 		}
 		live.mu.Lock()
+		if declined && !live.UpstreamDeclined() {
+			live.mu.Unlock()
+			continue
+		}
 		if live.exportedSpans == nil {
 			live.exportedSpans = make(map[string]int)
+		}
+		if declined {
+			if live.declinedSpans == nil {
+				live.declinedSpans = make(map[string]int)
+			}
+			live.declinedSpans[exporter] += len(snap.Spans)
 		}
 		live.exportedSpans[exporter] += len(snap.Spans)
 		if live.exportedSpans[exporter] > len(live.Spans) {

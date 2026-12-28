@@ -166,6 +166,7 @@ struct h3_peer_paths {
 #define H3_HDR_SLOTS    4
 #define H3_HDR_NAME_MAX 32
 #define H3_HDR_VAL_MAX  64
+#define H3_HDR_FROM_RESPONSE 0x80
 
 #define H3_TXN_F_REQ_ONLY  0x1
 #define H3_TXN_F_RESP_ONLY 0x2

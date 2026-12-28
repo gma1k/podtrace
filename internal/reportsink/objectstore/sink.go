@@ -167,6 +167,14 @@ func New(ctx context.Context, cfg Config) (Sink, error) {
 	if err := cfg.Policy.check(d, cfg.Credentials); err != nil {
 		return nil, err
 	}
+	sink, err := newBackend(ctx, cfg, d)
+	if err != nil {
+		return nil, redactError(err)
+	}
+	return redactingSink{sink}, nil
+}
+
+func newBackend(ctx context.Context, cfg Config, d destination) (Sink, error) {
 	switch d.scheme {
 	case SchemeS3:
 		return newS3Sink(ctx, cfg, d)

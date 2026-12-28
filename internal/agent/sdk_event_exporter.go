@@ -281,9 +281,9 @@ func (e *sdkEventExporter) Export(ctx context.Context, batch []*events.Event) er
 func (e *sdkEventExporter) remoteParent(ev *events.Event) (trace.SpanContext, bool) {
 	traceIDHex, parentSpanHex := ev.TraceID, ev.ParentSpanID
 	sampled := ev.TraceFlags&0x01 == 1
-	if traceIDHex == "" && (ev.Type == events.EventHTTPReq || ev.Type == events.EventHTTPResp) && ev.Details != "" && e.extractor != nil {
-		tc := e.extractor.ExtractFromRawHeaders(ev.Details)
-		if tc == nil || !tc.HasRemoteParent() {
+	if traceIDHex == "" && (ev.Type == events.EventHTTPReq || ev.Type == events.EventHTTPResp) && e.extractor != nil {
+		tc := e.extractor.ExtractFromEvent(ev)
+		if tc == nil {
 			return trace.SpanContext{}, false
 		}
 		traceIDHex, parentSpanHex, sampled = tc.TraceID, tc.ParentSpanID, tc.IsSampled()

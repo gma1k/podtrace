@@ -132,62 +132,10 @@ func (m *Manager) ProcessEvent(event *events.Event, k8sContext interface{}) {
 		return
 	}
 
-	haveContext := false
-	if event.Details != "" {
-		if tc := m.extractor.ExtractFromRawHeaders(event.Details); tc != nil && tc.HasRemoteParent() {
-			event.TraceID = tc.TraceID
-			event.ParentSpanID = tc.ParentSpanID
-			event.TraceFlags = tc.Flags
-			event.TraceState = tc.State
-			haveContext = true
-		}
-	}
-
-	if m.assignSpanIdentity(event, haveContext) {
+	identified := assignIdentity(event, m.extractor, m.corr, m.synthesize)
+	if identified || (!isCorrelatableL7(event) && event.TraceID != "") {
 		m.traceTracker.ProcessEvent(event, k8sContext)
 	}
-}
-
-// assignSpanIdentity gives the event a stable per-request span id and, for the
-// response event (which carries no headers), joins it to the request's trace.
-func (m *Manager) assignSpanIdentity(event *events.Event, haveContext bool) bool {
-	if haveContext {
-		if isCorrelatableL7(event) {
-			key := correlationKey(event)
-			event.SpanID = deriveSpanID(key)
-			m.corr.store(key, correlationEntry{
-				traceID:      event.TraceID,
-				parentSpanID: event.ParentSpanID,
-				spanID:       event.SpanID,
-				flags:        event.TraceFlags,
-				state:        event.TraceState,
-				cgroup:       event.CgroupID,
-			})
-		} else {
-			event.SpanID = deriveSpanID(event.TraceID + event.ParentSpanID)
-		}
-		return true
-	}
-
-	if isCorrelatableL7(event) {
-		key := correlationKey(event)
-		if e, ok := m.corr.loadDelete(key); ok {
-			event.TraceID = e.traceID
-			event.ParentSpanID = e.parentSpanID
-			event.SpanID = e.spanID
-			event.TraceFlags = e.flags
-			event.TraceState = e.state
-			return true
-		}
-		if m.synthesize {
-			event.TraceID = deriveTraceID(key)
-			event.SpanID = deriveSpanID(key)
-			return true
-		}
-		return false
-	}
-
-	return event.TraceID != ""
 }
 
 func (m *Manager) Start(ctx context.Context) error {
@@ -352,8 +300,8 @@ func (m *Manager) exportTo(ctx context.Context, target exporterTarget, force boo
 }
 
 // withoutDeclinedTraces drops the traces whose upstream service chose not to
-// sample them, unless exportUnsampled is set, and marks them handed to the
-// exporter so they are not offered again.
+// sample them, unless exportUnsampled is set, and marks them withheld from the
+// exporter so they are offered again only if a sampled event joins the trace.
 func (m *Manager) withoutDeclinedTraces(traces []*tracker.Trace, exporter string) []*tracker.Trace {
 	if m.exportUnsampled {
 		return traces
@@ -368,7 +316,7 @@ func (m *Manager) withoutDeclinedTraces(traces []*tracker.Trace, exporter string
 		kept = append(kept, t)
 	}
 	if len(declined) > 0 {
-		m.traceTracker.CommitExport(declined, exporter)
+		m.traceTracker.CommitDeclined(declined, exporter)
 	}
 	return kept
 }

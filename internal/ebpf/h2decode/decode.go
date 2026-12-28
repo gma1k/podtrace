@@ -57,15 +57,8 @@ const (
 	methodMax        = 16
 	pathMax          = 2048
 	grpcStatusMax    = 16
-	traceparentMax   = 64
 	capturedValueMax = 64
 )
-
-// validTraceparent reports whether a traceparent value fits the W3C length
-// and holds no control characters.
-func validTraceparent(v string) bool {
-	return len(v) <= traceparentMax && !events.HasControl(v)
-}
 
 // validStatus reports whether a :status value is the three-digit code RFC
 // 9113 §8.3.2 requires.
@@ -625,8 +618,8 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		case f.Name == "grpc-status":
 			grpcStatus = events.BoundField(f.Value, grpcStatusMax)
 		case strings.EqualFold(f.Name, "traceparent"):
-			if validTraceparent(f.Value) {
-				traceparent = f.Value
+			if v := events.BoundTraceparent(f.Value); v != "" {
+				traceparent = v
 			}
 		default:
 			for i, want := range d.captureHeaders {

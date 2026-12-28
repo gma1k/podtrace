@@ -472,17 +472,14 @@ func (a *Assembler) retryBlocked(key ConnKey, cs *connState) {
 }
 
 // Bounds on the strings a Section keeps, matching what the BPF transaction
-// record carries for method and traceparent.
+// record carries for method and path.
 const (
-	sectionMethodMax      = 16
-	sectionPathMax        = 2048
-	sectionTraceparentMax = 64
+	sectionMethodMax = 16
+	sectionPathMax   = 2048
 )
 
 // emit reports a decoded inbound section. Its traceparent is kept only when
-// the section is a request: an inbound response's traceparent was chosen by
-// the peer the traced process called, and must not pick the trace its client
-// spans join.
+// the section is a request.
 func (a *Assembler) emit(key ConnKey, cs *connState, streamID uint64, fields []qpackdecode.HeaderField) {
 	sec := Section{StreamID: streamID}
 	var traceparent string
@@ -495,8 +492,8 @@ func (a *Assembler) emit(key ConnKey, cs *connState, streamID uint64, fields []q
 		case ":status":
 			sec.Status = parseStatus(f.Value)
 		case "traceparent":
-			if len(f.Value) <= sectionTraceparentMax && !events.HasControl(f.Value) {
-				traceparent = f.Value
+			if v := events.BoundTraceparent(f.Value); v != "" {
+				traceparent = v
 			}
 		}
 	}

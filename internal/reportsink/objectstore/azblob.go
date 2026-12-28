@@ -145,13 +145,9 @@ func (p *azureRetryLogPolicy) Do(req *policy.Request) (*http.Response, error) {
 	if resp != nil {
 		status = resp.StatusCode
 	}
-	errStr := ""
-	if err != nil {
-		errStr = err.Error()
-	}
 	_, _ = fmt.Fprintf(os.Stderr,
 		`{"component":"objectstore.retry","backend":%q,"method":%q,"url":%q,"status":%d,"attempt":%d,"took_ms":%d,"error":%q}`+"\n",
-		SchemeAzure, raw.Method, redactURL(raw.URL), status, attempt, took.Milliseconds(), errStr,
+		SchemeAzure, raw.Method, redactURL(raw.URL), status, attempt, took.Milliseconds(), redactErrorText(err),
 	)
 	return resp, err
 }

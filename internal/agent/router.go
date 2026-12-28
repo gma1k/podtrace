@@ -27,6 +27,8 @@ type Router struct {
 	inflight *sync.WaitGroup
 	parentOf func(uint64) (uint64, bool)
 
+	traceContext func(*events.Event) bool
+
 	onRulesChanged func(hasRules bool)
 
 	published   bool
@@ -72,6 +74,13 @@ func NewRouter(stats *perCRStats) *Router {
 // the matching K8sMetadata before delegating to the per-CR exporters.
 func (r *Router) WithEnricher(e *PodEnricher) *Router {
 	r.enricher = e
+	return r
+}
+
+// WithTraceContext returns a Router that gives each event the trace of its
+// request.
+func (r *Router) WithTraceContext(assign func(*events.Event) bool) *Router {
+	r.traceContext = assign
 	return r
 }
 
@@ -186,6 +195,8 @@ func (r *Router) Export(ctx context.Context, batch []*events.Event) error {
 	r.mu.RUnlock()
 	defer wg.Done()
 
+	assignTraceContext(r.traceContext, batch)
+
 	if len(rules) == 0 || len(batch) == 0 {
 		return nil
 	}
@@ -233,6 +244,19 @@ func (r *Router) Export(ctx context.Context, batch []*events.Event) error {
 		r.stats.incr(rules[i].Key, int64(len(filtered[i])))
 	}
 	return nil
+}
+
+// assignTraceContext runs assign over every event of batch, once: a response
+// uses up the context its request left for it.
+func assignTraceContext(assign func(*events.Event) bool, batch []*events.Event) {
+	if assign == nil {
+		return
+	}
+	for _, ev := range batch {
+		if ev != nil {
+			assign(ev)
+		}
+	}
 }
 
 func (r *Router) Close(ctx context.Context) error {

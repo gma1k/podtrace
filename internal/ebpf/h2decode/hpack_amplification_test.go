@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/gma1k/podtrace/internal/events"
 )
 
 func literalWithIndexing(block *bytes.Buffer, name, value string) {
@@ -69,12 +71,12 @@ func TestOverlongStatusesAreCut(t *testing.T) {
 func TestATraceparentLongerThanW3CIsDropped(t *testing.T) {
 	be := newBlockEncoder()
 	d := New()
-	ev := singleEvent(t, d.Ingest(rec(3, DirEgress, 0, 1, be.encode(reqFields("GET", "/a", hf("traceparent", strings.Repeat("0", traceparentMax+1)))...))))
+	ev := singleEvent(t, d.Ingest(rec(3, DirEgress, 0, 1, be.encode(reqFields("GET", "/a", hf("traceparent", strings.Repeat("0", events.MaxTraceparentLength+1)))...))))
 	if ev.Details != "" {
 		t.Fatalf("details = %q, want the overlong traceparent dropped", ev.Details)
 	}
-	ev = singleEvent(t, d.Ingest(rec(3, DirEgress, 1, 3, be.encode(reqFields("GET", "/a", hf("traceparent", strings.Repeat("0", traceparentMax)))...))))
-	if ev.Details != "traceparent: "+strings.Repeat("0", traceparentMax) {
+	ev = singleEvent(t, d.Ingest(rec(3, DirEgress, 1, 3, be.encode(reqFields("GET", "/a", hf("traceparent", strings.Repeat("0", events.MaxTraceparentLength)))...))))
+	if ev.Details != "traceparent: "+strings.Repeat("0", events.MaxTraceparentLength) {
 		t.Fatalf("details = %q, want a traceparent at the bound kept", ev.Details)
 	}
 }
