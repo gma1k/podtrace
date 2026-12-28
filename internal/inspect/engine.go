@@ -1,6 +1,8 @@
 package inspect
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ const DefaultBudget = 512
 type Observer interface {
 	IssueActivated(issue detector.Issue)
 	IssueCleared(issue detector.Issue)
+	IssueEvicted(issue detector.Issue)
 }
 
 // Options configures an Engine.
@@ -56,6 +59,7 @@ type Engine struct {
 	active  map[string]detector.Issue
 	since   map[string]time.Time
 	told    map[string]toldSeverity
+	evicted map[string]evictedIssue
 	causes  map[detector.IssueRef][]detector.Cause
 	edges   []Edge
 
@@ -73,6 +77,14 @@ type Engine struct {
 type toldSeverity struct {
 	severity   alerting.AlertSeverity
 	easedSince time.Time
+}
+
+// evictedIssue is what is kept about an active issue that gave up its place
+// and still fires.
+type evictedIssue struct {
+	issue detector.Issue
+	since time.Time
+	told  toldSeverity
 }
 
 // New builds an Engine and registers its metrics.
@@ -103,6 +115,7 @@ func New(opts Options) (*Engine, error) {
 		active:     map[string]detector.Issue{},
 		since:      map[string]time.Time{},
 		told:       map[string]toldSeverity{},
+		evicted:    map[string]evictedIssue{},
 
 		issueActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "podtrace_issue_active",
@@ -121,7 +134,7 @@ func New(opts Options) (*Engine, error) {
 
 		transitions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "podtrace_inspections_transitions_total",
-			Help: "Issue state changes, by id and transition. activated and escalated are what trigger a session; cleared is the recovery; evicted is a firing issue given up so another namespace's issue fits the budget.",
+			Help: "Issue state changes, by id and transition. activated and escalated are what trigger a session; cleared is the recovery; evicted is a firing issue given up so another namespace's issue fits the budget; readmitted is one that got its place back while still firing.",
 		}, []string{"id", "transition"}),
 
 		trackedActive: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -230,6 +243,7 @@ func (e *Engine) Evaluate() ([]detector.Issue, error) {
 	}
 
 	e.mu.Lock()
+	evicted := e.admit(firing, now)
 	activated := e.applyHoldTime(firing, forDuration, now)
 	cleared := e.clearResolved(firing)
 	e.causes = localCauses(e.active)
@@ -246,6 +260,9 @@ func (e *Engine) Evaluate() ([]detector.Issue, error) {
 
 	var notify []func()
 	if e.observer != nil {
+		for _, issue := range evicted {
+			notify = append(notify, func() { e.observer.IssueEvicted(issue) })
+		}
 		for _, issue := range activated {
 			notify = append(notify, func() { e.observer.IssueActivated(issue) })
 		}
@@ -277,7 +294,6 @@ func (e *Engine) namePod(issue *detector.Issue) {
 func (e *Engine) applyHoldTime(firing map[string]detector.Issue, forDuration map[string]time.Duration, now time.Time) []detector.Issue {
 	var activated []detector.Issue
 
-	e.admit(firing, now)
 	for _, key := range sortedIssueKeys(firing) {
 		issue := firing[key]
 
@@ -296,6 +312,17 @@ func (e *Engine) applyHoldTime(firing map[string]detector.Issue, forDuration map
 				e.setInactive(previous)
 				e.setActive(issue)
 			}
+			if !e.worsened(key, issue.Severity, forDuration[key], now) {
+				continue
+			}
+			e.transitions.WithLabelValues(string(issue.ID), "escalated").Inc()
+		} else if was, ok := e.evicted[key]; ok {
+			delete(e.evicted, key)
+			e.active[key] = issue
+			e.since[key] = was.since
+			e.told[key] = was.told
+			e.setActive(issue)
+			e.transitions.WithLabelValues(string(issue.ID), "readmitted").Inc()
 			if !e.worsened(key, issue.Severity, forDuration[key], now) {
 				continue
 			}
@@ -343,8 +370,10 @@ func (e *Engine) forgetActive(key string) {
 	delete(e.told, key)
 }
 
-// admit tracks the issue instances that start firing, within the budget.
-func (e *Engine) admit(firing map[string]detector.Issue, now time.Time) {
+// admit tracks the issue instances that start firing, within the budget, and
+// returns the active ones that gave up their place.
+func (e *Engine) admit(firing map[string]detector.Issue, now time.Time) []detector.Issue {
+	var evicted []detector.Issue
 	held := map[string]int{}
 	for key := range e.pending {
 		issue, still := firing[key]
@@ -371,14 +400,23 @@ func (e *Engine) admit(firing map[string]detector.Issue, now time.Time) {
 		ns := firing[key].Subject.Namespace
 		_, active := e.active[key]
 		if !active && len(e.pending) >= e.budget {
-			if held[ns] >= share || !e.evictOverShare(firing, held, share) {
+			if held[ns] >= share {
 				e.budgetDropped.Inc()
 				continue
+			}
+			issue, wasActive, made := e.evictOverShare(firing, held, share)
+			if !made {
+				e.budgetDropped.Inc()
+				continue
+			}
+			if wasActive {
+				evicted = append(evicted, issue)
 			}
 		}
 		e.pending[key] = now
 		held[ns]++
 	}
+	return evicted
 }
 
 // interleaveByNamespace orders keys one namespace at a time, so a namespace
@@ -403,8 +441,9 @@ func interleaveByNamespace(byNamespace map[string][]string) []string {
 }
 
 // evictOverShare stops tracking one issue of the namespace furthest over its
-// fair share.
-func (e *Engine) evictOverShare(firing map[string]detector.Issue, held map[string]int, share int) bool {
+// fair share. It returns that issue when it was active, and whether a place
+// was made.
+func (e *Engine) evictOverShare(firing map[string]detector.Issue, held map[string]int, share int) (issue detector.Issue, active, made bool) {
 	victim, most := "", share
 	for ns, n := range held {
 		if n > most || (n == most && n > share && ns < victim) {
@@ -412,7 +451,7 @@ func (e *Engine) evictOverShare(firing map[string]detector.Issue, held map[strin
 		}
 	}
 	if most <= share {
-		return false
+		return detector.Issue{}, false, false
 	}
 
 	chosen := ""
@@ -426,13 +465,16 @@ func (e *Engine) evictOverShare(firing map[string]detector.Issue, held map[strin
 	}
 	delete(e.pending, chosen)
 	held[victim]--
-	if issue, active := e.active[chosen]; active {
+	if issue, active = e.active[chosen]; active {
+		if len(e.evicted) < e.budget {
+			e.evicted[chosen] = evictedIssue{issue: issue, since: e.since[chosen], told: e.told[chosen]}
+		}
 		e.forgetActive(chosen)
 		e.setInactive(issue)
 		e.transitions.WithLabelValues(string(issue.ID), "evicted").Inc()
 	}
 	e.budgetDropped.Inc()
-	return true
+	return issue, active, true
 }
 
 // evictsBefore orders eviction candidates: pending before active, then the
@@ -456,7 +498,7 @@ func (e *Engine) evictsBefore(key string, since time.Time, other string) bool {
 }
 
 // clearResolved drops issues whose condition no longer holds and returns
-// them.
+// those the observer was told of, tracked or evicted.
 func (e *Engine) clearResolved(firing map[string]detector.Issue) []detector.Issue {
 	var cleared []detector.Issue
 	for key := range e.pending {
@@ -471,6 +513,15 @@ func (e *Engine) clearResolved(firing map[string]detector.Issue) []detector.Issu
 		issue := e.active[key]
 		e.forgetActive(key)
 		e.setInactive(issue)
+		e.transitions.WithLabelValues(string(issue.ID), "cleared").Inc()
+		cleared = append(cleared, issue)
+	}
+	for _, key := range slices.Sorted(maps.Keys(e.evicted)) {
+		if _, still := firing[key]; still {
+			continue
+		}
+		issue := e.evicted[key].issue
+		delete(e.evicted, key)
 		e.transitions.WithLabelValues(string(issue.ID), "cleared").Inc()
 		cleared = append(cleared, issue)
 	}

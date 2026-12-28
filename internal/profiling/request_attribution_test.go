@@ -123,14 +123,14 @@ func TestTheRequestBoundsHold(t *testing.T) {
 		t.Error("a workload kept more sampled requests than its cap")
 	}
 
-	many := map[stackKey]int{}
+	many := requestKey{cgroupID: 7, correlationID: 77}
 	dropped := q.dropped
 	for i := 0; i < maxStacksPerRequest+5; i++ {
 		s, _ := newStackKey(1, 0, []uint64{uint64(i + 1)})
-		q.addRequestStackLocked(many, s, 1)
+		q.waitLocked(WorkloadKey{Namespace: "shop", Workload: "checkout"}, many, stackCount{stack: s, count: 1})
 	}
-	if len(many) != maxStacksPerRequest {
-		t.Errorf("one request kept %d stacks", len(many))
+	if got := len(q.pending[many].stacks); got != maxStacksPerRequest {
+		t.Errorf("one request kept %d stacks", got)
 	}
 	if got := q.dropped - dropped; got != 5 {
 		t.Errorf("dropped %d samples past the per-request cap, want 5", got)
@@ -216,7 +216,7 @@ func TestTheQuantileIsNearestRank(t *testing.T) {
 func TestAWindowWithSampledRequestsButNoLatenciesIsSkipped(t *testing.T) {
 	p := onCPUProfiler()
 	p.cur.requests[WorkloadKey{Namespace: "shop", Workload: "checkout"}] = &requestWindow{
-		sampled: map[requestKey]*sampledRequest{{correlationID: 1}: {stacks: map[stackKey]int{}}},
+		sampled: map[requestKey]*sampledRequest{{correlationID: 1}: {}},
 	}
 	if got := p.slowRequestsLocked(); len(got) != 0 {
 		t.Errorf("slow = %+v; no threshold can be found without a latency", got)

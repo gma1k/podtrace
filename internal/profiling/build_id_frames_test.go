@@ -245,8 +245,8 @@ func TestWithoutANamerABuildIDFrameIsShownByIDAndOffset(t *testing.T) {
 func TestPastTheLookupBudgetABuildIDFrameIsDescribedWithoutReadingFiles(t *testing.T) {
 	names := newFakeNamer()
 	f := &frameNames{ctx: context.Background(), buildIDs: names, memo: map[frameMemoKey]string{}, budget: 1}
-	first := stackFrame{buildID: buildID(1), addr: 0x10}
-	second := stackFrame{buildID: buildID(1), addr: 0x20}
+	first := stackFrame{located: true, buildID: buildID(1), addr: 0x10}
+	second := stackFrame{located: true, buildID: buildID(1), addr: 0x20}
 	if got := f.name("shop", stackKey{}, first); got != "fn_1_10" {
 		t.Errorf("within the budget = %q", got)
 	}
@@ -268,7 +268,7 @@ func TestAStackKeyKeepsAtMostTheDeepestStackTheSamplerRecords(t *testing.T) {
 		t.Fatal("no key")
 	}
 	frames := key.stackFrames()
-	if len(frames) != config.MaxStackDepth || frames[0].addr != 0 || !frames[0].located() {
+	if len(frames) != config.MaxStackDepth || frames[0].addr != 0 || !frames[0].located {
 		t.Errorf("kept %d frames starting %+v; a located frame at offset 0 is a real frame", len(frames), frames[0])
 	}
 	if _, ok := newSampledStackKey(oncpu.Sample{PID: 1, Frames: []oncpu.Frame{{Address: 0}}}); ok {

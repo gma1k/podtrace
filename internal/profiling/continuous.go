@@ -36,13 +36,19 @@ const (
 const (
 	maxWorkloadStackBytes = 192 << 20
 
-	maxRequestStackBytes = 64 << 20
+	maxWindowRequestBytes = 24 << 20
+
+	maxPendingRequestBytes = 16 << 20
+
+	maxRequestStackBytes = 2*maxWindowRequestBytes + maxPendingRequestBytes
 
 	stackEntryOverhead = 96
+
+	requestEntryOverhead = 160
 )
 
-// stackEntryCost is what keeping one stack in a count map costs: its frames
-// and the map slot that holds them.
+// stackEntryCost is what keeping one counted stack costs: its frames and the
+// slot that holds them.
 func stackEntryCost(s stackKey) uint64 {
 	return uint64(len(s.frames)) + stackEntryOverhead
 }
@@ -82,13 +88,12 @@ type stackKey struct {
 }
 
 // stackFrame is one frame of a stack: an offset into the file carrying
-// buildID, or with no build ID a raw instruction pointer.
+// buildID when it is located, otherwise a raw instruction pointer.
 type stackFrame struct {
+	located bool
 	buildID stacktrace.BuildID
 	addr    uint64
 }
-
-func (f stackFrame) located() bool { return f.buildID != stacktrace.BuildID{} }
 
 // How a frame is encoded in a stackKey: a tag byte, then the address, after
 // the build ID for a located frame.
@@ -118,7 +123,7 @@ func newSampledStackKey(s oncpu.Sample) (stackKey, bool) {
 	for i, f := range s.Frames {
 		frames[i] = stackFrame{addr: f.Address}
 		if f.HasBuildID {
-			frames[i].buildID = f.BuildID
+			frames[i].located, frames[i].buildID = true, f.BuildID
 		}
 	}
 	return newFramesKey(s.PID, s.CgroupID, frames)
@@ -132,7 +137,7 @@ func newFramesKey(pid uint32, cgroupID uint64, frames []stackFrame) (stackKey, b
 		if n >= config.MaxStackDepth {
 			break
 		}
-		if f.located() {
+		if f.located {
 			buf = append(buf, frameTagLocated)
 			buf = append(buf, f.buildID[:]...)
 		} else {
@@ -160,6 +165,7 @@ func (k stackKey) stackFrames() []stackFrame {
 	for rest := k.frames; len(rest) > 0; {
 		var f stackFrame
 		if rest[0] == frameTagLocated && len(rest) >= locatedFrameBytes {
+			f.located = true
 			copy(f.buildID[:], rest[1:1+stacktrace.BuildIDSize])
 			f.addr = binary.LittleEndian.Uint64([]byte(rest[1+stacktrace.BuildIDSize : locatedFrameBytes]))
 			rest = rest[locatedFrameBytes:]
@@ -189,7 +195,7 @@ type profileWindow struct {
 	namespaces map[string]int
 
 	workloadStackBytes uint64
-	requestStackBytes  uint64
+	requestBytes       uint64
 }
 
 func newProfileWindow() *profileWindow {
@@ -229,7 +235,7 @@ type ContinuousProfiler struct {
 	dropped  uint64
 	unjoined uint64
 
-	pendingStackBytes uint64
+	pendingRequestBytes uint64
 }
 
 // BuildIDNamer names frames the sampler captured as a build ID and an offset
@@ -416,7 +422,7 @@ func (p *ContinuousProfiler) evictWorkloadLocked(key WorkloadKey, ws *workloadSt
 	delete(w.workloads, key)
 	w.namespaces[key.Namespace]--
 	if rw, ok := w.requests[key]; ok {
-		w.requestStackBytes -= rw.stackBytes
+		w.requestBytes -= rw.bytes
 		delete(w.requests, key)
 	}
 }
@@ -465,7 +471,7 @@ func (p *ContinuousProfiler) IngestOnCPU(d oncpu.Drained) {
 		if !p.addStackLocked(key, stack, n, drainedAt) || s.CorrelationID == 0 {
 			continue
 		}
-		p.attributeLocked(key, requestKey{cgroupID: s.CgroupID, correlationID: s.CorrelationID}, stack, n)
+		p.attributeLocked(key, requestKey{cgroupID: s.CgroupID, correlationID: s.CorrelationID}, stackCount{stack: stack, count: n})
 	}
 	for _, c := range d.Completions {
 		key, ok := p.workloadOfCgroup(c.CgroupID)
@@ -621,7 +627,7 @@ func (p *ContinuousProfiler) newFrameNames(ctx context.Context, seen capturedAt)
 // name symbolises one frame of stack s, sampled in namespace.
 func (f *frameNames) name(namespace string, s stackKey, frame stackFrame) string {
 	key := frameMemoKey{frame: frame}
-	if frame.located() {
+	if frame.located {
 		key.namespace = namespace
 	} else {
 		key.pid, key.cgroupID = s.pid, s.cgroupID
@@ -631,12 +637,12 @@ func (f *frameNames) name(namespace string, s stackKey, frame stackFrame) string
 	}
 	var n string
 	switch {
-	case frame.located() && f.buildIDs == nil:
+	case frame.located && f.buildIDs == nil:
 		n = fmt.Sprintf("[build-id %x]+0x%x", frame.buildID[:4], frame.addr)
-	case frame.located() && f.budget > 0:
+	case frame.located && f.budget > 0:
 		f.budget--
 		n = f.buildIDs.Name(namespace, frame.buildID, frame.addr)
-	case frame.located():
+	case frame.located:
 		n = f.buildIDs.Describe(namespace, frame.buildID, frame.addr)
 	case f.resolver != nil && f.budget > 0:
 		f.budget--

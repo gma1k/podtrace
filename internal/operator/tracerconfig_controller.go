@@ -79,7 +79,7 @@ func (r *TracerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := validateTracerConfigName(tc.Name); err != nil {
 		r.setCondition(&tc, ConditionDegraded, metav1.ConditionTrue, "InvalidName", err.Error())
 		r.setCondition(&tc, ConditionReady, metav1.ConditionFalse, "InvalidName", err.Error())
-		if uerr := r.Status().Update(ctx, &tc); uerr != nil && !apierrors.IsConflict(uerr) {
+		if uerr := client.IgnoreNotFound(r.Status().Update(ctx, &tc)); uerr != nil && !apierrors.IsConflict(uerr) {
 			return ctrl.Result{}, fmt.Errorf("update status: %w", uerr)
 		}
 		return ctrl.Result{}, nil
@@ -157,10 +157,7 @@ func (r *TracerConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	r.setCondition(&tc, ConditionDegraded, metav1.ConditionFalse, "Reconciled", "")
 
 	if err := r.Status().Update(ctx, &tc); err != nil {
-		if apierrors.IsConflict(err) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("update status: %w", err)
+		return statusWriteFailed("update", err)
 	}
 	if blobProblem != "" || webhookProblem != "" {
 		return ctrl.Result{RequeueAfter: btfBlobRecheckInterval}, nil
@@ -186,7 +183,7 @@ func (r *TracerConfigReconciler) refuseFleet(ctx context.Context, tc *podtracev1
 	r.setCondition(tc, ConditionDegraded, metav1.ConditionTrue, reason, message)
 	r.setCondition(tc, ConditionReady, metav1.ConditionFalse, reason, message)
 	r.setCondition(tc, ConditionReconciled, metav1.ConditionFalse, reason, "TracerConfig refused; no agent infrastructure is reconciled from it")
-	if uerr := r.Status().Update(ctx, tc); uerr != nil && !apierrors.IsConflict(uerr) {
+	if uerr := client.IgnoreNotFound(r.Status().Update(ctx, tc)); uerr != nil && !apierrors.IsConflict(uerr) {
 		return ctrl.Result{}, fmt.Errorf("update status: %w", uerr)
 	}
 	return ctrl.Result{}, err

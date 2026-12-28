@@ -48,7 +48,7 @@ func TestPprofRenderingSharesOneLabelSetPerWorkload(t *testing.T) {
 	}
 }
 
-func TestRenderSharesGiveSmallWorkloadsAllTheirStacks(t *testing.T) {
+func TestFairSharesGiveSmallWorkloadsAllTheirStacks(t *testing.T) {
 	for _, tc := range []struct {
 		sizes, want []int
 	}{
@@ -57,9 +57,9 @@ func TestRenderSharesGiveSmallWorkloadsAllTheirStacks(t *testing.T) {
 		{[]int{1 << 20, 1 << 20}, []int{maxRenderedStacks / 2, maxRenderedStacks / 2}},
 		{[]int{5, 7}, []int{5, 7}},
 	} {
-		got := renderShares(tc.sizes)
+		got := fairShares(tc.sizes, maxRenderedStacks)
 		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
-			t.Errorf("renderShares(%v) = %v, want %v", tc.sizes, got, tc.want)
+			t.Errorf("fairShares(%v) = %v, want %v", tc.sizes, got, tc.want)
 		}
 	}
 }

@@ -241,6 +241,14 @@ func TestAClearedIssueSendsNoAlert(t *testing.T) {
 	}
 }
 
+func TestAnEvictedIssueSendsNoAlert(t *testing.T) {
+	alerter, sent := newTestAlerter()
+	alerter.IssueEvicted(saturationIssue("checkout-abc"))
+	if len(*sent) != 0 {
+		t.Errorf("giving up a place in the budget raised an alert: %+v", (*sent)[0])
+	}
+}
+
 func TestPodForPicksAStablePodOfTheWorkload(t *testing.T) {
 	enricher := NewPodEnricher()
 	enricher.Snapshot([]PodCgroupEntry{

@@ -67,7 +67,7 @@ func (d Delta) nativeFractionAbove(bound float64) (float64, bool) {
 	edge := nativeBoundaryAtOrAbove(bound, d.Sample.NativeSchema)
 	var atOrBelow uint64
 	for _, b := range d.Buckets {
-		if b.UpperBound > edge*(1+1e-9) {
+		if b.UpperBound > edge*boundTolerance {
 			break
 		}
 		atOrBelow = b.Count
@@ -128,6 +128,10 @@ func (w Window) Deltas(family string) []Delta {
 	return out
 }
 
+// boundTolerance is how far apart two computations of one bucket bound may
+// land, well below the distance between the bounds of any schema.
+const boundTolerance = 1 + 1e-9
+
 // bucketDelta subtracts one gather's cumulative buckets from the next.
 func bucketDelta(before, cur []Bucket) []Bucket {
 	if len(cur) == 0 {
@@ -135,16 +139,17 @@ func bucketDelta(before, cur []Bucket) []Bucket {
 	}
 	out := make([]Bucket, 0, len(cur))
 	j := 0
-	var was uint64
+	var was, last uint64
 	for _, b := range cur {
-		for j < len(before) && before[j].UpperBound <= b.UpperBound {
+		for j < len(before) && before[j].UpperBound <= b.UpperBound*boundTolerance {
 			was = before[j].Count
 			j++
 		}
-		if b.Count < was {
+		if b.Count < was || b.Count-was < last {
 			return nil
 		}
-		out = append(out, Bucket{UpperBound: b.UpperBound, Count: b.Count - was})
+		last = b.Count - was
+		out = append(out, Bucket{UpperBound: b.UpperBound, Count: last})
 	}
 	return out
 }
@@ -193,7 +198,7 @@ func MergeDeltas(deltas []Delta) Delta {
 	var out Delta
 	byBound := map[float64]uint64{}
 	for _, d := range deltas {
-		if d.Reset {
+		if d.Reset || (d.Count > 0 && len(d.Buckets) == 0) {
 			continue
 		}
 		out.Value += d.Value

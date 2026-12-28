@@ -3,7 +3,7 @@ package profiling
 import (
 	"container/heap"
 	"math"
-	"sort"
+	"slices"
 
 	"github.com/gma1k/podtrace/internal/safeconv"
 )
@@ -36,8 +36,9 @@ const (
 )
 
 // RequestProfile is where one workload's slowest requests spent their CPU.
-// DisplacedSamples are CPU samples of requests a window did not keep because
-// it already held maxSampledRequestsPerWorkload slower ones.
+// DisplacedSamples are CPU samples of requests a window did not keep, because
+// slower ones held all of its maxSampledRequestsPerWorkload places or all of
+// its share of maxWindowRequestBytes.
 type RequestProfile struct {
 	Quantile              float64      `json:"quantile"`
 	ThresholdMilliseconds float64      `json:"thresholdMilliseconds"`
@@ -56,9 +57,17 @@ type requestKey struct {
 	correlationID uint64
 }
 
+// stackCount is one stack of a request and its samples. A request has one or
+// two stacks as a rule, for which a map each would cost several times what it
+// holds.
+type stackCount struct {
+	stack stackKey
+	count int
+}
+
 type pendingRequest struct {
 	workload WorkloadKey
-	stacks   map[stackKey]int
+	stacks   []stackCount
 	drains   int
 }
 
@@ -70,7 +79,7 @@ type completion struct {
 type sampledRequest struct {
 	key       requestKey
 	latencyNS uint64
-	stacks    map[stackKey]int
+	stacks    []stackCount
 }
 
 // requestWindow is one workload's finished requests over one window.
@@ -81,7 +90,7 @@ type requestWindow struct {
 	sampled          map[requestKey]*sampledRequest
 	slowest          sampledHeap
 	displacedSamples int
-	stackBytes       uint64
+	bytes            uint64
 }
 
 // requestWindowLocked returns a workload's request window in the current
@@ -97,10 +106,6 @@ func (p *ContinuousProfiler) requestWindowLocked(key WorkloadKey) *requestWindow
 	rw = &requestWindow{sampled: map[requestKey]*sampledRequest{}}
 	p.cur.requests[key] = rw
 	return rw
-}
-
-func (p *ContinuousProfiler) requestStackBytesLocked() uint64 {
-	return p.pendingStackBytes + p.prev.requestStackBytes + p.cur.requestStackBytes
 }
 
 // sampledHeap is a min-heap of sampled requests by latency.
@@ -120,94 +125,153 @@ func (h *sampledHeap) Pop() any {
 	return sr
 }
 
-// addRequestStackLocked charges n samples of stack to one request's stacks
-// and returns what a new entry cost.
-func (p *ContinuousProfiler) addRequestStackLocked(into map[stackKey]int, stack stackKey, n int) uint64 {
-	if _, seen := into[stack]; seen {
-		into[stack] += n
-		return 0
+// countStack charges sc to stacks when they already hold its stack.
+func countStack(stacks []stackCount, sc stackCount) bool {
+	for i := range stacks {
+		if stacks[i].stack == sc.stack {
+			stacks[i].count += sc.count
+			return true
+		}
 	}
-	cost := stackEntryCost(stack)
-	if len(into) >= maxStacksPerRequest || p.requestStackBytesLocked()+cost > maxRequestStackBytes {
-		p.dropped += safeconv.IntToUint64(n)
-		return 0
+	return false
+}
+
+// requestCost is what keeping a request and its stacks costs.
+func requestCost(stacks []stackCount) uint64 {
+	cost := uint64(requestEntryOverhead)
+	for _, sc := range stacks {
+		cost += stackEntryCost(sc.stack)
 	}
-	into[stack] = n
 	return cost
 }
 
-// chargeSampledLocked charges n samples of stack to a request rw keeps.
-func (p *ContinuousProfiler) chargeSampledLocked(rw *requestWindow, sr *sampledRequest, stack stackKey, n int) {
-	added := p.addRequestStackLocked(sr.stacks, stack, n)
-	rw.stackBytes += added
-	p.cur.requestStackBytes += added
+func sampleCount(stacks []stackCount) int {
+	n := 0
+	for _, sc := range stacks {
+		n += sc.count
+	}
+	return n
 }
 
-// releasePendingLocked forgets a request still waiting for its reply and
-// returns how many samples it held.
-func (p *ContinuousProfiler) releasePendingLocked(rk requestKey, pr *pendingRequest) int {
-	samples := 0
-	for s, c := range pr.stacks {
-		p.pendingStackBytes -= stackEntryCost(s)
-		samples += c
+// waitLocked keeps a sample of a request whose reply is still to come.
+func (p *ContinuousProfiler) waitLocked(key WorkloadKey, rk requestKey, sc stackCount) {
+	pr, waiting := p.pending[rk]
+	if waiting && countStack(pr.stacks, sc) {
+		return
 	}
+	if !waiting && len(p.pending) >= maxPendingRequests {
+		p.unjoined += safeconv.IntToUint64(sc.count)
+		return
+	}
+	cost := stackEntryCost(sc.stack)
+	if !waiting {
+		cost += requestEntryOverhead
+	}
+	if (waiting && len(pr.stacks) >= maxStacksPerRequest) || p.pendingRequestBytes+cost > maxPendingRequestBytes {
+		p.dropped += safeconv.IntToUint64(sc.count)
+		return
+	}
+	if !waiting {
+		pr = &pendingRequest{workload: key}
+		p.pending[rk] = pr
+	}
+	pr.stacks = append(pr.stacks, sc)
+	p.pendingRequestBytes += cost
+}
+
+// releasePendingLocked forgets a request still waiting for its reply.
+func (p *ContinuousProfiler) releasePendingLocked(rk requestKey, pr *pendingRequest) {
+	p.pendingRequestBytes -= requestCost(pr.stacks)
 	delete(p.pending, rk)
-	return samples
 }
 
 // attributeLocked charges samples to a request.
-func (p *ContinuousProfiler) attributeLocked(key WorkloadKey, rk requestKey, stack stackKey, n int) {
-	if done, ok := p.finished[rk]; ok {
-		rw, sr := p.sampledLocked(done.workload, rk, done.latencyNS)
-		switch {
-		case sr != nil:
-			p.chargeSampledLocked(rw, sr, stack, n)
-		case rw != nil:
-			rw.displacedSamples += n
-		default:
-			p.dropped += safeconv.IntToUint64(n)
+func (p *ContinuousProfiler) attributeLocked(key WorkloadKey, rk requestKey, sc stackCount) {
+	done, ok := p.finished[rk]
+	if !ok {
+		p.waitLocked(key, rk, sc)
+		return
+	}
+	rw := p.requestWindowLocked(done.workload)
+	if rw == nil {
+		p.dropped += safeconv.IntToUint64(sc.count)
+		return
+	}
+	p.keepRequestLocked(rw, rk, done.latencyNS, []stackCount{sc})
+}
+
+// keepRequestLocked charges stacks to a finished request in rw, the record of
+// which it creates when the request is slow enough to have a place.
+func (p *ContinuousProfiler) keepRequestLocked(rw *requestWindow, rk requestKey, latencyNS uint64, stacks []stackCount) {
+	if sr, ok := rw.sampled[rk]; ok {
+		for _, sc := range stacks {
+			p.chargeSampledLocked(rw, sr, sc)
 		}
 		return
 	}
-	pr, ok := p.pending[rk]
-	if !ok {
-		if len(p.pending) >= maxPendingRequests {
-			p.unjoined += safeconv.IntToUint64(n)
-			return
-		}
-		pr = &pendingRequest{workload: key, stacks: map[stackKey]int{}}
-		p.pending[rk] = pr
-	}
-	p.pendingStackBytes += p.addRequestStackLocked(pr.stacks, stack, n)
-}
-
-// sampledLocked returns the current window's record of a finished request,
-// creating it.
-func (p *ContinuousProfiler) sampledLocked(key WorkloadKey, rk requestKey, latencyNS uint64) (*requestWindow, *sampledRequest) {
-	rw := p.requestWindowLocked(key)
-	if rw == nil {
-		return nil, nil
-	}
-	sr, ok := rw.sampled[rk]
-	if ok {
-		return rw, sr
+	full := len(rw.sampled) >= maxSampledRequestsPerWorkload
+	cost := requestCost(stacks)
+	if (full && !rw.displaces(latencyNS)) || !p.makeRoomLocked(rw, latencyNS, cost) {
+		rw.displacedSamples += sampleCount(stacks)
+		return
 	}
 	if len(rw.sampled) >= maxSampledRequestsPerWorkload {
-		if len(rw.slowest) == 0 || latencyNS <= rw.slowest[0].latencyNS {
-			return rw, nil
-		}
-		fastest := heap.Pop(&rw.slowest).(*sampledRequest)
-		delete(rw.sampled, fastest.key)
-		for s, c := range fastest.stacks {
-			rw.displacedSamples += c
-			rw.stackBytes -= stackEntryCost(s)
-			p.cur.requestStackBytes -= stackEntryCost(s)
-		}
+		p.displaceFastestLocked(rw)
 	}
-	sr = &sampledRequest{key: rk, latencyNS: latencyNS, stacks: map[stackKey]int{}}
+	sr := &sampledRequest{key: rk, latencyNS: latencyNS, stacks: stacks}
 	rw.sampled[rk] = sr
 	heap.Push(&rw.slowest, sr)
-	return rw, sr
+	rw.bytes += cost
+	p.cur.requestBytes += cost
+}
+
+// chargeSampledLocked charges a sample to a request rw keeps.
+func (p *ContinuousProfiler) chargeSampledLocked(rw *requestWindow, sr *sampledRequest, sc stackCount) {
+	if countStack(sr.stacks, sc) {
+		return
+	}
+	cost := stackEntryCost(sc.stack)
+	if len(sr.stacks) >= maxStacksPerRequest || !p.makeRoomLocked(rw, sr.latencyNS, cost) {
+		p.dropped += safeconv.IntToUint64(sc.count)
+		return
+	}
+	sr.stacks = append(sr.stacks, sc)
+	rw.bytes += cost
+	p.cur.requestBytes += cost
+}
+
+// displaces reports whether a request this slow takes the place of the
+// fastest one rw keeps.
+func (rw *requestWindow) displaces(latencyNS uint64) bool {
+	return len(rw.slowest) > 0 && rw.slowest[0].latencyNS < latencyNS
+}
+
+// displaceFastestLocked gives up the fastest request rw keeps.
+func (p *ContinuousProfiler) displaceFastestLocked(rw *requestWindow) {
+	fastest := heap.Pop(&rw.slowest).(*sampledRequest)
+	delete(rw.sampled, fastest.key)
+	rw.displacedSamples += sampleCount(fastest.stacks)
+	cost := requestCost(fastest.stacks)
+	rw.bytes -= cost
+	p.cur.requestBytes -= cost
+}
+
+// makeRoomLocked frees cost bytes of the current window's request budget for
+// a request of rw that took latencyNS.
+func (p *ContinuousProfiler) makeRoomLocked(rw *requestWindow, latencyNS, cost uint64) bool {
+	for p.cur.requestBytes+cost > maxWindowRequestBytes {
+		from := rw
+		for _, other := range p.cur.requests {
+			if other.bytes > from.bytes && other.bytes > rw.bytes+cost && len(other.slowest) > 0 {
+				from = other
+			}
+		}
+		if from == rw && !rw.displaces(latencyNS) {
+			return false
+		}
+		p.displaceFastestLocked(from)
+	}
+	return true
 }
 
 // keepLatency counts a finished request and keeps its latency if it falls on
@@ -239,25 +303,19 @@ func (rw *requestWindow) keepLatency(latencyNS uint64) {
 func (p *ContinuousProfiler) completeLocked(key WorkloadKey, rk requestKey, latencyNS uint64) {
 	rw := p.requestWindowLocked(key)
 	pr, waiting := p.pending[rk]
+	if waiting {
+		p.releasePendingLocked(rk, pr)
+	}
 	if rw == nil {
 		if waiting {
-			p.dropped += safeconv.IntToUint64(p.releasePendingLocked(rk, pr))
+			p.dropped += safeconv.IntToUint64(sampleCount(pr.stacks))
 		}
 		return
 	}
 	rw.keepLatency(latencyNS)
 	p.finishing[rk] = completion{workload: key, latencyNS: latencyNS}
-	if !waiting {
-		return
-	}
-	samples := p.releasePendingLocked(rk, pr)
-	_, sr := p.sampledLocked(key, rk, latencyNS)
-	if sr == nil {
-		rw.displacedSamples += samples
-		return
-	}
-	for s, c := range pr.stacks {
-		p.chargeSampledLocked(rw, sr, s, c)
+	if waiting {
+		p.keepRequestLocked(rw, rk, latencyNS, pr.stacks)
 	}
 }
 
@@ -269,7 +327,8 @@ func (p *ContinuousProfiler) agePendingLocked() {
 		if pr.drains < pendingRequestDrains {
 			continue
 		}
-		p.unjoined += safeconv.IntToUint64(p.releasePendingLocked(rk, pr))
+		p.unjoined += safeconv.IntToUint64(sampleCount(pr.stacks))
+		p.releasePendingLocked(rk, pr)
 	}
 	p.finished = p.finishing
 	p.finishing = map[requestKey]completion{}
@@ -309,71 +368,63 @@ func (s *slowRequests) profile(namespace string, names *frameNames) *RequestProf
 }
 
 // slowRequestsLocked finds each workload's latency threshold over both
-// windows and gathers the stacks of the requests at or above it.
+// windows and gathers the stacks of the requests at or above it, copying no
+// others.
 func (p *ContinuousProfiler) slowRequestsLocked() map[WorkloadKey]*slowRequests {
-	type merged struct {
-		latencies []uint64
-		finished  int
-		displaced int
-		sampled   map[requestKey]*sampledRequest
-	}
-	all := map[WorkloadKey]*merged{}
-	for _, half := range []*profileWindow{p.prev, p.cur} {
-		for key, rw := range half.requests {
-			m, ok := all[key]
-			if !ok {
-				m = &merged{sampled: map[requestKey]*sampledRequest{}}
-				all[key] = m
-			}
-			m.latencies = append(m.latencies, rw.latencies...)
-			m.finished += rw.finished
-			m.displaced += rw.displacedSamples
-			for rk, sr := range rw.sampled {
-				into, ok := m.sampled[rk]
-				if !ok {
-					into = &sampledRequest{latencyNS: sr.latencyNS, stacks: map[stackKey]int{}}
-					m.sampled[rk] = into
-				}
-				for s, c := range sr.stacks {
-					into.stacks[s] += c
-				}
-			}
-		}
-	}
-
 	out := map[WorkloadKey]*slowRequests{}
-	for key, m := range all {
-		if len(m.latencies) == 0 {
-			continue
-		}
-		s := &slowRequests{
-			threshold: quantile(m.latencies, slowRequestQuantile),
-			finished:  m.finished,
-			displaced: m.displaced,
-			stacks:    map[stackKey]int{},
-		}
-		for _, sr := range m.sampled {
-			if sr.latencyNS < s.threshold || len(sr.stacks) == 0 {
+	var latencies []uint64
+	for _, half := range []*profileWindow{p.prev, p.cur} {
+		for key := range half.requests {
+			if _, done := out[key]; done {
 				continue
 			}
-			s.sampled++
-			for st, c := range sr.stacks {
-				s.stacks[st] += c
-				s.samples += c
+			var halves []*requestWindow
+			latencies = latencies[:0]
+			for _, w := range []*profileWindow{p.prev, p.cur} {
+				if rw, ok := w.requests[key]; ok {
+					halves = append(halves, rw)
+					latencies = append(latencies, rw.latencies...)
+				}
+			}
+			if len(latencies) > 0 {
+				out[key] = slowestOf(halves, quantile(latencies, slowRequestQuantile))
 			}
 		}
-		out[key] = s
 	}
 	return out
 }
 
-// quantile is the nearest-rank quantile of a non-empty set of latencies.
-func quantile(latencies []uint64, q float64) uint64 {
-	sorted := append([]uint64(nil), latencies...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	rank := int(math.Ceil(q*float64(len(sorted)))) - 1
-	if rank < 0 {
-		rank = 0
+// slowestOf gathers the requests of one workload's windows that took at least
+// threshold.
+func slowestOf(halves []*requestWindow, threshold uint64) *slowRequests {
+	s := &slowRequests{threshold: threshold, stacks: map[stackKey]int{}}
+	for i, rw := range halves {
+		s.finished += rw.finished
+		s.displaced += rw.displacedSamples
+		for rk, sr := range rw.sampled {
+			if sr.latencyNS < threshold {
+				continue
+			}
+			counted := false
+			if i > 0 {
+				_, counted = halves[0].sampled[rk]
+			}
+			if !counted {
+				s.sampled++
+			}
+			for _, sc := range sr.stacks {
+				s.stacks[sc.stack] += sc.count
+				s.samples += sc.count
+			}
+		}
 	}
-	return sorted[rank]
+	return s
+}
+
+// quantile is the nearest-rank quantile of a non-empty set of latencies,
+// which it sorts.
+func quantile(latencies []uint64, q float64) uint64 {
+	slices.Sort(latencies)
+	rank := int(math.Ceil(q*float64(len(latencies)))) - 1
+	return latencies[max(rank, 0)]
 }

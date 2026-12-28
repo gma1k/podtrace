@@ -49,7 +49,7 @@ func (p *ContinuousProfiler) learnBuildIDs(samples []oncpu.Sample) {
 	located := p.locatedSamples(samples)
 	unknown := func(s scopedSample) bool {
 		for _, f := range s.Frames {
-			if f.HasBuildID && !names.Known(s.namespace, f.BuildID) {
+			if identified(f) && !names.Known(s.namespace, f.BuildID) {
 				return true
 			}
 		}
@@ -93,10 +93,10 @@ func (p *ContinuousProfiler) learnBuildIDs(samples []oncpu.Sample) {
 	primed := map[scopedFrame]struct{}{}
 	for _, s := range located {
 		for _, f := range s.Frames {
-			if !f.HasBuildID {
+			if !identified(f) {
 				continue
 			}
-			frame := scopedFrame{namespace: s.namespace, frame: stackFrame{buildID: f.BuildID, addr: f.Address}}
+			frame := scopedFrame{namespace: s.namespace, frame: stackFrame{located: true, buildID: f.BuildID, addr: f.Address}}
 			if _, done := primed[frame]; done {
 				continue
 			}
@@ -140,9 +140,15 @@ func (p *ContinuousProfiler) locatedSamples(samples []oncpu.Sample) []scopedSamp
 	return out
 }
 
+// identified reports whether a frame's build ID can be learned: one of all
+// zeros names no particular file.
+func identified(f oncpu.Frame) bool {
+	return f.HasBuildID && f.BuildID != [oncpu.BuildIDSize]byte{}
+}
+
 func hasBuildIDFrame(s oncpu.Sample) bool {
 	for _, f := range s.Frames {
-		if f.HasBuildID {
+		if identified(f) {
 			return true
 		}
 	}

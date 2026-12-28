@@ -26,28 +26,24 @@ func recountStackBytes(t *testing.T, p *ContinuousProfiler) stackBytes {
 		for key, rw := range w.requests {
 			var window uint64
 			for _, sr := range rw.sampled {
-				for s := range sr.stacks {
-					window += stackEntryCost(s)
-				}
+				window += requestCost(sr.stacks)
 			}
-			if window != rw.stackBytes {
-				t.Fatalf("%v: request window counts %d bytes, holds %d", key, rw.stackBytes, window)
+			if window != rw.bytes {
+				t.Fatalf("%v: request window counts %d bytes, holds %d", key, rw.bytes, window)
 			}
 			request += window
 		}
-		if workload != w.workloadStackBytes || request != w.requestStackBytes {
-			t.Fatalf("window counts %d/%d bytes, holds %d/%d", w.workloadStackBytes, w.requestStackBytes, workload, request)
+		if workload != w.workloadStackBytes || request != w.requestBytes {
+			t.Fatalf("window counts %d/%d bytes, holds %d/%d", w.workloadStackBytes, w.requestBytes, workload, request)
 		}
 		got.workload += workload
 		got.request += request
 	}
 	for _, pr := range p.pending {
-		for s := range pr.stacks {
-			got.pending += stackEntryCost(s)
-		}
+		got.pending += requestCost(pr.stacks)
 	}
-	if got.pending != p.pendingStackBytes {
-		t.Fatalf("pending counts %d bytes, holds %d", p.pendingStackBytes, got.pending)
+	if got.pending != p.pendingRequestBytes {
+		t.Fatalf("pending counts %d bytes, holds %d", p.pendingRequestBytes, got.pending)
 	}
 	return got
 }
@@ -106,7 +102,7 @@ func TestEvictingAWorkloadReleasesItsStacksAndRequestWindow(t *testing.T) {
 	}
 	p.IngestOnCPU(d)
 	evicted := WorkloadKey{Namespace: "hog", Workload: "w042"}
-	if rw := p.cur.requests[evicted]; rw == nil || rw.stackBytes == 0 {
+	if rw := p.cur.requests[evicted]; rw == nil || rw.bytes == 0 {
 		t.Fatalf("precondition: w042 request window = %+v", rw)
 	}
 
@@ -146,13 +142,13 @@ func TestANewStackPastTheWorkloadByteBudgetIsDropped(t *testing.T) {
 func TestANewRequestStackPastTheRequestByteBudgetIsDropped(t *testing.T) {
 	p := onCPUProfiler()
 	p.IngestOnCPU(oncpu.Drained{})
-	p.prev.requestStackBytes = maxRequestStackBytes
+	p.pendingRequestBytes = maxPendingRequestBytes
 	p.IngestOnCPU(oncpu.Drained{Samples: []oncpu.Sample{sampleFor(1, 0x100, 3)}})
-	if pr := p.pending[requestKey{cgroupID: 7, correlationID: 1}]; pr == nil || len(pr.stacks) != 0 {
-		t.Fatalf("pending = %+v, want the request waiting with no stack kept", pr)
+	if len(p.pending) != 0 {
+		t.Fatalf("pending = %+v, want no empty record of a refused request", p.pending)
 	}
-	if p.Dropped() != 3 || p.pendingStackBytes != 0 {
-		t.Fatalf("dropped = %d, pending bytes = %d; want 3 samples refused", p.Dropped(), p.pendingStackBytes)
+	if p.Dropped() != 3 || p.pendingRequestBytes != maxPendingRequestBytes {
+		t.Fatalf("dropped = %d, pending bytes = %d; want 3 samples refused", p.Dropped(), p.pendingRequestBytes)
 	}
 }
 
@@ -171,15 +167,15 @@ func TestRequestWindowsOfUntrackedWorkloadsAreBounded(t *testing.T) {
 
 	stack, _ := newStackKey(1, 7, []uint64{0x100})
 	rk := requestKey{cgroupID: 7, correlationID: 2}
-	p.pending[rk] = &pendingRequest{workload: untracked, stacks: map[stackKey]int{stack: 4}}
-	p.pendingStackBytes = stackEntryCost(stack)
+	p.pending[rk] = &pendingRequest{workload: untracked, stacks: []stackCount{{stack: stack, count: 4}}}
+	p.pendingRequestBytes = requestCost(p.pending[rk].stacks)
 	p.completeLocked(untracked, rk, 1e6)
-	if len(p.pending) != 0 || p.pendingStackBytes != 0 || p.Dropped() != 4 {
-		t.Fatalf("pending = %d, bytes = %d, dropped = %d; want the waiting samples dropped", len(p.pending), p.pendingStackBytes, p.Dropped())
+	if len(p.pending) != 0 || p.pendingRequestBytes != 0 || p.Dropped() != 4 {
+		t.Fatalf("pending = %d, bytes = %d, dropped = %d; want the waiting samples dropped", len(p.pending), p.pendingRequestBytes, p.Dropped())
 	}
 
 	p.finished[requestKey{cgroupID: 7, correlationID: 3}] = completion{workload: untracked, latencyNS: 1e6}
-	p.attributeLocked(untracked, requestKey{cgroupID: 7, correlationID: 3}, stack, 2)
+	p.attributeLocked(untracked, requestKey{cgroupID: 7, correlationID: 3}, stackCount{stack: stack, count: 2})
 	if p.Dropped() != 6 {
 		t.Fatalf("dropped = %d, want a late sample of a refused window dropped", p.Dropped())
 	}
@@ -193,16 +189,16 @@ func TestRequestWindowsOfUntrackedWorkloadsAreBounded(t *testing.T) {
 func TestARequestStackAlreadyKeptGoesOnCountingAtNoCost(t *testing.T) {
 	p := onCPUProfiler()
 	p.IngestOnCPU(oncpu.Drained{Samples: []oncpu.Sample{sampleFor(1, 0x100, 2)}})
-	bytes := p.pendingStackBytes
-	p.prev.requestStackBytes = maxRequestStackBytes
+	bytes := p.pendingRequestBytes
+	p.pendingRequestBytes = maxPendingRequestBytes
 	p.IngestOnCPU(oncpu.Drained{Samples: []oncpu.Sample{sampleFor(1, 0x100, 3)}})
 	pr := p.pending[requestKey{cgroupID: 7, correlationID: 1}]
-	if len(pr.stacks) != 1 || p.pendingStackBytes != bytes || p.Dropped() != 0 {
-		t.Fatalf("stacks = %v, bytes %d -> %d, dropped %d; want the known stack counted past the budget", pr.stacks, bytes, p.pendingStackBytes, p.Dropped())
+	if len(pr.stacks) != 1 || p.pendingRequestBytes != maxPendingRequestBytes || p.Dropped() != 0 {
+		t.Fatalf("stacks = %v, bytes %d -> %d, dropped %d; want the known stack counted past the budget", pr.stacks, bytes, p.pendingRequestBytes, p.Dropped())
 	}
-	for _, c := range pr.stacks {
-		if c != 5 {
-			t.Fatalf("count = %d, want 5", c)
+	for _, sc := range pr.stacks {
+		if sc.count != 5 {
+			t.Fatalf("count = %d, want 5", sc.count)
 		}
 	}
 }

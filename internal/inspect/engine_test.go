@@ -15,10 +15,12 @@ import (
 type recorder struct {
 	activated []detector.Issue
 	cleared   []detector.Issue
+	evicted   []detector.Issue
 }
 
 func (r *recorder) IssueActivated(i detector.Issue) { r.activated = append(r.activated, i) }
 func (r *recorder) IssueCleared(i detector.Issue)   { r.cleared = append(r.cleared, i) }
+func (r *recorder) IssueEvicted(i detector.Issue)   { r.evicted = append(r.evicted, i) }
 
 type fixedGatherer struct {
 	families []*dto.MetricFamily
