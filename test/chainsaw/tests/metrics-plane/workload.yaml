@@ -104,7 +104,7 @@ spec:
           args:
             - |
               while true; do
-                curl -sS -o /dev/null http://shop-checkout.metrics-plane-app:8080/ || true
+                curl -sS --max-time 5 -o /dev/null http://shop-checkout.metrics-plane-app:8080/ || true
                 sleep 0.2
               done
           securityContext:
@@ -138,7 +138,7 @@ spec:
           args:
             - |
               while true; do
-                curl -sS -o /dev/null http://shop-checkout.metrics-plane-app:8080/ || true
+                curl -sS --max-time 5 -o /dev/null http://shop-checkout.metrics-plane-app:8080/ || true
                 sleep 0.2
               done
           securityContext:

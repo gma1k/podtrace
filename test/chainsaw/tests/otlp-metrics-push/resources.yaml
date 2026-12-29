@@ -130,7 +130,7 @@ spec:
           args:
             - |
               while true; do
-                curl -sS -o /dev/null "http://push-target.${POD_NAMESPACE}:8080/" || true
+                curl -sS --max-time 5 -o /dev/null "http://push-target.${POD_NAMESPACE}:8080/" || true
                 sleep 0.2
               done
           env:

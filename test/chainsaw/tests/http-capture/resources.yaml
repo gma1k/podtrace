@@ -62,7 +62,7 @@ spec:
             - -c
             - |
               while true; do
-                curl -s -o /dev/null http://http-server/ || true
-                curl -s -o /dev/null http://http-server/api/missing || true
+                curl -s --max-time 5 -o /dev/null http://http-server/ || true
+                curl -s --max-time 5 -o /dev/null http://http-server/api/missing || true
                 sleep 1
               done
