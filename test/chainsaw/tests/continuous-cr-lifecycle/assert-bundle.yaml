@@ -16,3 +16,12 @@ metadata:
   name: lifecycle-pt
 status:
   (conditions[?type == 'Reconciled'].status | [0]): "True"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  namespace: podtrace-system
+  labels:
+    podtrace.io/managed-by: podtrace-operator
+    podtrace.io/component: exporter-bundle
+    podtrace.io/exporter-config: lifecycle-otlp

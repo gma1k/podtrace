@@ -25,6 +25,7 @@ func TestClassifyBackendError(t *testing.T) {
 		{"tracefs only", errors.New("tracefs not mounted at /sys/kernel/tracing"), BackendErrTracefsUnmounted},
 		{"btf unavailable", errors.New("kernel BTF not available"), BackendErrBTFUnavailable},
 		{"btf lower", errors.New("btf unsupported on this kernel"), BackendErrBTFUnavailable},
+		{"no host btf", errors.New("failed to create eBPF collection: program uretprobe_sqlite3_finalize: apply CO-RE relocations: load kernel spec: no BTF found for kernel version 7.1.13: not supported"), BackendErrBTFUnavailable},
 		{"verifier rejected", errors.New("program load: verifier rejected program: invalid stack access"), BackendErrVerifierRejected},
 		{"verifier error", errors.New("verifier error: too many instructions"), BackendErrVerifierRejected},
 		{"verifier error type wrapping eacces", &ebpf.VerifierError{Cause: syscall.EACCES}, BackendErrVerifierRejected},

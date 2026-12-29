@@ -156,7 +156,6 @@ func TestBuildPodSpec_HostMountsAndEnv(t *testing.T) {
 	}
 	wantMounts := []string{
 		"/sys/fs/bpf",
-		"/sys/kernel/btf",
 		"/host/proc",
 		"/sys/fs/cgroup",
 		"/host/sys/fs/cgroup",

@@ -7,7 +7,7 @@
 # have one already). It renders the same quickstart.yaml that
 # release.yml produces (helm template + concatenated sample workload),
 # applies it, and asserts that the demo PodTraceSession reaches
-# phase=Completed with status.summary populated and the reportRef
+# state=Completed with events in status.summary and the reportRef
 # ConfigMap created.
 #
 # Catches regressions in:
@@ -131,11 +131,17 @@ assert_no_uninstall_hooks_ran() {
 }
 
 assert_summary_populated() {
-	local summary
+	local summary events
 	summary=$(kubectl -n "${DEMO_NS}" get podtracesession "${SESSION_NAME}" \
 		-o jsonpath='{.status.summary}' 2>/dev/null || true)
 	if [[ -z "${summary}" || "${summary}" == "null" ]]; then
 		log_err "status.summary is empty on ${SESSION_NAME}"
+		return 1
+	fi
+	events=$(kubectl -n "${DEMO_NS}" get podtracesession "${SESSION_NAME}" \
+		-o jsonpath='{.status.summary.totalEvents}' 2>/dev/null || true)
+	if [[ ! "${events}" =~ ^[1-9][0-9]*$ ]]; then
+		log_err "${SESSION_NAME} captured no events from the demo workload: ${summary}"
 		return 1
 	fi
 	log_info "  status.summary: ${summary}"

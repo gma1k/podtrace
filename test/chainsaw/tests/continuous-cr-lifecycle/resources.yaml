@@ -1,3 +1,11 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: lifecycle-otlp-headers
+type: Opaque
+stringData:
+  authorization: Bearer lifecycle
+---
 apiVersion: podtrace.io/v1alpha1
 kind: ExporterConfig
 metadata:
@@ -8,6 +16,8 @@ spec:
     endpoint: otel-collector:4318
     protocol: http
     insecure: true
+    headersFromSecret:
+      name: lifecycle-otlp-headers
 ---
 apiVersion: podtrace.io/v1alpha1
 kind: PodTrace

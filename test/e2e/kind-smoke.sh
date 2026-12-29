@@ -9,9 +9,9 @@
 #
 #   1. Creates the agent DaemonSet + RBAC under TracerConfig control.
 #   2. Resolves the session's selector, fans out into a per-node Job.
-#   3. Syncs an exporter bundle (ConfigMap) for the referenced
-#      ExporterConfig into the system namespace.
-#   4. Reports the session's phase on .status.phase.
+#   3. Syncs an exporter bundle (ConfigMap) into the system namespace for
+#      the session and for each PodTrace.
+#   4. Reports the session's outcome on .status.state.
 #
 # The script asserts control-plane behaviour plus agent readiness. The
 # agent runs the real eBPF backend and reaches Ready; this smoke check
@@ -258,8 +258,8 @@ EOF
 	# --- step 7a: session bundle and per-session RBAC landed ------------
 	wait_for "session exporter bundle ConfigMap in ${SYSTEM_NS}" 60 \
 		"kubectl -n ${SYSTEM_NS} get cm -l podtrace.io/session=smoke -o name | grep -q configmap"
-	wait_for "session ServiceAccount podtrace-session" 60 \
-		"kubectl -n ${SYSTEM_NS} get sa podtrace-session"
+	wait_for "per-session ServiceAccount in ${SYSTEM_NS}" 60 \
+		"kubectl -n ${SYSTEM_NS} get sa -l podtrace.io/session=smoke -o name | grep -q serviceaccount"
 	wait_for "per-session Role in ${SAMPLE_NS}" 60 \
 		"kubectl -n ${SAMPLE_NS} get role -l podtrace.io/session=smoke -o name | grep -q role"
 	wait_for "per-session RoleBinding in ${SAMPLE_NS}" 60 \
@@ -280,8 +280,10 @@ spec:
     name: prod-otlp
 EOF
 
-	wait_for "exporter bundle ConfigMap landed in ${SYSTEM_NS}" 60 \
-		"kubectl -n ${SYSTEM_NS} get cm -l podtrace.io/component=exporter-bundle -o name | grep -q configmap"
+	# The session's bundle has the same component label, so select on the
+	# PodTrace itself.
+	wait_for "PodTrace exporter bundle ConfigMap in ${SYSTEM_NS}" 60 \
+		"kubectl -n ${SYSTEM_NS} get cm -l podtrace.io/component=exporter-bundle,podtrace.io/podtrace=smoke-continuous,podtrace.io/podtrace-namespace=${SAMPLE_NS} -o name | grep -q configmap"
 
 	wait_for "at least one agent pod Ready" 120 \
 		"[[ \$(kubectl -n ${SYSTEM_NS} get pods -l podtrace.io/component=agent --field-selector=status.phase=Running -o json | jq '.items | map(select(.status.containerStatuses[]?.ready == true)) | length') -ge 1 ]]"
@@ -303,6 +305,9 @@ EOF
 
 	wait_for "both PodTrace CRs report per-node status" 120 \
 		"[[ \$(kubectl -n ${SAMPLE_NS} get podtraces -o json | jq '[.items[] | select((.status.nodeStatus // []) | length > 0)] | length') -eq 2 ]]"
+
+	wait_for "session smoke reaches state=Completed" 180 \
+		"[[ \$(kubectl -n ${SAMPLE_NS} get podtracesession smoke -o jsonpath='{.status.state}') == Completed ]]"
 
 	# --- step 11: print a summary for humans ----------------------------
 	log_info "smoke passed — cluster state snapshot follows"

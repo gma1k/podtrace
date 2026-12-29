@@ -574,7 +574,7 @@ func reconciledMessageFor(tc *podtracev1alpha1.TracerConfig, blobProblem string)
 		} else {
 			msg += "; spec.btfMode=file but spec.btfSource names no usable blob, so the " +
 				"agent resolves BTF from the host as it does for \"auto\" -- on a node " +
-				"without host BTF that means stub types and no working CO-RE"
+				"without host BTF it cannot load and stays NotReady (btf_unavailable)"
 		}
 	}
 	return msg

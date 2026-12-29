@@ -208,7 +208,7 @@ and any platform quirks (AppArmor, SELinux, Pod Security Standards, etc).
 | Distro                   | Status   | Notes |
 |--------------------------|----------|-------|
 | [Azure AKS](aks.md)                | ✅ Supported | Ubuntu 22.04 / Azure Linux, BTF on by default since 1.25 |
-| [AWS EKS](eks.md)                  | ✅ Supported (on EC2) | AL2, AL2023, Bottlerocket, Ubuntu node groups |
+| [AWS EKS](eks.md)                  | ✅ Supported (on EC2) | AL2023, Bottlerocket, Ubuntu node groups; AL2 (5.10) ❌ |
 | [AWS EKS Fargate](eks.md#fargate)  | ❌ Not supported | No BPF / kprobe access on Fargate |
 | [Google GKE Standard](gke.md)      | ✅ Supported | COS or Ubuntu node images |
 | [Google GKE Autopilot](gke.md#autopilot) | ❌ Not supported | No BPF kprobe access |

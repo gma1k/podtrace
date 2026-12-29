@@ -98,10 +98,10 @@ spec:
 - **`image`** — One container image serves all three runtime roles
   (operator, agent, CLI in session Jobs). Override at the chart level.
 - **`btfMode`**:
-  - `auto` (default): prefer `/sys/kernel/btf/vmlinux` when present,
-    fall back to embedded stub types.
-  - `host`: require `/sys/kernel/btf/vmlinux` (fails closed on minimal
-    distros without BTF).
+  - `auto` (default) and `host`: read the node's `/sys/kernel/btf/vmlinux`.
+    The two are the same. On a node without it the agent cannot load its
+    programs: it stays `NotReady`, and its log and
+    `podtrace_agent_backend_degraded` name `btf_unavailable`.
   - `file`: load BTF from a blob you supply through `btfSource`. See
     [Supplying BTF for a kernel without it](#supplying-btf-for-a-kernel-without-it).
   - `embedded`: **deprecated, and does nothing.** No BTF is shipped in the

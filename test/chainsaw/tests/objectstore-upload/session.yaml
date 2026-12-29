@@ -31,7 +31,7 @@ spec:
             - -c
             - |
               while true; do
-                curl -sk -o /dev/null https://kubernetes.default.svc.cluster.local/livez || true
+                curl -sk --max-time 5 -o /dev/null https://kubernetes.default.svc.cluster.local/livez || true
                 sleep 1
               done
 ---

@@ -157,20 +157,21 @@ spec:
                 -l app=metrics-scraper \
                 -o jsonpath='{.items[0].metadata.name}')
 
+              # Every agent has to answer: a silent one would make each check
+              # below that something is absent pass without looking.
               scrape() {
-                for ip in $(kubectl -n podtrace-system get pod \
-                              -l podtrace.io/component=agent \
-                              -o jsonpath='{range .items[*]}{.status.podIP} {end}'); do
-                  kubectl -n metrics-plane-app exec "${scraper}" -c curl -- \
-                    curl -sS --max-time 10 "http://${ip}:9090/metrics" 2>/dev/null || true
-                done
+                sh ../../lib/scrape-agent-metrics.sh metrics-plane-app "${scraper}" curl
               }
               echo "scraping $(kubectl -n podtrace-system get pod -l podtrace.io/component=agent \
                 --no-headers 2>/dev/null | wc -l) agents via ${scraper}"
 
               found=""
               for attempt in $(seq 1 30); do
-                out=$(scrape || true)
+                if ! out=$(scrape); then
+                  echo "attempt ${attempt}: not every agent answered"
+                  sleep 5
+                  continue
+                fi
                 if printf '%s' "${out}" | grep -q 'workload="shop-checkout"'; then
                   found="${out}"
                   echo "shop-checkout series present on attempt ${attempt}"

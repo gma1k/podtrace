@@ -9,7 +9,7 @@ spec:
       2. Operator fans out one Job per node hosting a matched pod.
       3. Job runs the embedded eBPF tracer, captures events, writes
          a termination message and patches the reportRef ConfigMap.
-      4. Session reaches phase=Completed, status.summary populated,
+      4. Session reaches state=Completed, status.summary populated,
          status.jobs[].totalEvents > 0.
   timeouts:
     apply: 30s

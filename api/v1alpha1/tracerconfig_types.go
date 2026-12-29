@@ -8,10 +8,11 @@ import (
 
 // BTFMode controls how the agent resolves BTF for CO-RE.
 //
-// "auto" and "host" both read /sys/kernel/btf/vmlinux. "file" loads a BTF blob
-// the operator supplies through btfSource, for a node whose kernel was built
-// without CONFIG_DEBUG_INFO_BTF; see docs/crd-tracerconfig.md for how to
-// produce one.
+// "auto" and "host" are the same: both read /sys/kernel/btf/vmlinux, and on a
+// node without it the agent stays NotReady with reason btf_unavailable. "file"
+// loads a BTF blob the operator supplies through btfSource, for a node whose
+// kernel was built without CONFIG_DEBUG_INFO_BTF; see docs/crd-tracerconfig.md
+// for how to produce one.
 //
 // "embedded" is DEPRECATED and does nothing: no BTF is shipped in the image, so
 // the agent behaves as for "auto" and the admission webhook warns. Use "file".

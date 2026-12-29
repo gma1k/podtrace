@@ -152,8 +152,8 @@ func TestBuildSessionJobSpec_CoreInvariants(t *testing.T) {
 	if !foundArtifactBase {
 		t.Error("main container missing PODTRACE_ARTIFACT_BASE env (artifact base-dir jail)")
 	}
-	if n := len(spec.Template.Spec.Containers[0].VolumeMounts); n != 9 {
-		t.Errorf("main container mounts=%d want 9", n)
+	if n := len(spec.Template.Spec.Containers[0].VolumeMounts); n != 8 {
+		t.Errorf("main container mounts=%d want 8", n)
 	}
 	mountPaths := make(map[string]bool)
 	for _, m := range spec.Template.Spec.Containers[0].VolumeMounts {

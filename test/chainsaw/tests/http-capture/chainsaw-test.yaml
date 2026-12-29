@@ -71,3 +71,15 @@ spec:
       try:
         - assert:
             file: ./assert-report.yaml
+      catch:
+        - script:
+            timeout: 60s
+            content: |
+              echo "== session summary"
+              kubectl -n "${NAMESPACE}" get podtracesession http-session \
+                -o jsonpath='{.status.summary}{"\n"}' || true
+              echo "== report"
+              kubectl -n "${NAMESPACE}" get configmap http-report \
+                -o go-template='{{range $k, $v := .data}}{{$v}}{{end}}' | head -120 || true
+              echo "== workload pods"
+              kubectl -n "${NAMESPACE}" get pods -o wide || true

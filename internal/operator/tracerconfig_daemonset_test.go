@@ -82,7 +82,6 @@ func TestBuildAgentDaemonSetSpec_HostMounts(t *testing.T) {
 	spec := buildAgentDaemonSetSpec(tc(nil), "podtrace-system")
 	expected := map[string]string{
 		"bpf":     "/sys/fs/bpf",
-		"btf":     "/sys/kernel/btf",
 		"proc":    "/proc",
 		"cgroup":  "/sys/fs/cgroup",
 		"debugfs": "/sys/kernel/debug",
@@ -110,7 +109,7 @@ func TestBuildAgentDaemonSetSpec_HostSysMountsReadOnly(t *testing.T) {
 	for _, m := range spec.Template.Spec.Containers[0].VolumeMounts {
 		ro[m.Name] = m.ReadOnly
 	}
-	for _, name := range []string{"cgroup", "btf", "proc", "debugfs", "tracefs"} {
+	for _, name := range []string{"cgroup", "proc", "debugfs", "tracefs"} {
 		if !ro[name] {
 			t.Errorf("host mount %q must be ReadOnly (writable host cgroupfs under root+CAP_SYS_ADMIN is a release_agent escape)", name)
 		}

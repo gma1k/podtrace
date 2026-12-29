@@ -21,8 +21,7 @@ func TestFileBTFModeWithoutASourceIsRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("btfMode=file with no btfSource was accepted.\n\nThe DaemonSet renders " +
 			"without the mount, the agent falls back to host BTF, and on the node this " +
-			"mode exists for that means stub types -- the same silent non-feature the " +
-			"embedded mode was.")
+			"mode exists for there is none, so it never becomes Ready.")
 	}
 	if !strings.Contains(err.Error(), "btfSource") {
 		t.Errorf("error %q does not name the missing field", err)

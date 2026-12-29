@@ -12,13 +12,11 @@ spec:
     Why the negative control is the real assertion. Kind nodes have host
     BTF, so a test that only checks "agent is Ready under btfMode=file"
     passes just as well when the supplied blob is ignored entirely --
-    which is exactly the bug this mode exists to prevent, and exactly what
-    the code did before: a blob that failed to load only logged a warning
-    and fell back to host BTF. On the one node type this mode is for, that
-    fallback means stub types and no working CO-RE. So the load-bearing
-    step is step 3: with host BTF present and readable, a deliberately
-    invalid blob must take the agent down. If it does not, the file is not
-    being used.
+    which is exactly the bug this mode exists to prevent. On the one node
+    type this mode is for there is no host BTF to fall back to. So the
+    load-bearing step is step 3: with host BTF present and readable, a
+    deliberately invalid blob must stop the agent that was given it. If it
+    does not, the file is not being used.
 
     Deliberately NOT done: making /sys/kernel/btf/vmlinux unreadable.
     It is sysfs, it cannot be chmod-ed, and hiding it means mounting over
@@ -27,7 +25,8 @@ spec:
     Steps:
       1. Stage a copy of the node's own BTF at a host path.
       2. Point btfMode=file at it; agents converge and report the blob.
-      3. Swap to an unloadable blob; agents must go NotReady.
+      3. Swap to an unloadable blob; the agent given it must log
+         btf_unavailable and stay NotReady.
       4. Restore; agents must recover with no other intervention.
       5. Name a ConfigMap that does not exist; the CR must say so.
   timeouts:
@@ -108,8 +107,10 @@ spec:
     - name: an-unloadable-blob-must-stop-the-agent
       description: |
         The load-bearing step. Host BTF is present and readable here, so an
-        agent that silently fell back would stay Ready and this step would
-        fail -- which is the point.
+        agent that silently fell back would become Ready and this step would
+        fail -- which is the point. Only pods carrying the new blob count:
+        the DaemonSet being short of ready pods is what any rollout looks
+        like.
       try:
         - script:
             timeout: 300s
@@ -119,32 +120,7 @@ spec:
                 "spec": {"btfSource": {"hostPath": "/var/lib/podtrace-e2e/garbage.btf"}}
               }'
 
-              notready=0
-              for _ in $(seq 1 90); do
-                desired=$(kubectl -n podtrace-system get ds podtrace-agent -o jsonpath='{.status.desiredNumberScheduled}')
-                ready=$(kubectl -n podtrace-system get ds podtrace-agent -o jsonpath='{.status.numberReady}')
-                if [ -n "${desired}" ] && [ "${ready:-0}" -lt "${desired}" ]; then
-                  notready=1
-                  break
-                fi
-                sleep 2
-              done
-              if [ "${notready}" -ne 1 ]; then
-                echo "FAIL: every agent stayed Ready on a blob that cannot be parsed." >&2
-                echo "That means the supplied file is being ignored and host BTF is" >&2
-                echo "silently standing in for it -- on a node without host BTF the" >&2
-                echo "agent would relocate against stub types while reporting healthy." >&2
-                exit 1
-              fi
-              echo "ok: an unloadable blob took the fleet NotReady"
-
-              for pod in $(kubectl -n podtrace-system get pod -l podtrace.io/component=agent -o jsonpath='{range .items[*]}{.metadata.name} {end}'); do
-                if kubectl -n podtrace-system logs "${pod}" 2>/dev/null | grep -q "btf_unavailable"; then
-                  echo "ok: the agent reported btf_unavailable"
-                  exit 0
-                fi
-              done
-              echo "note: no agent had logged btf_unavailable yet; NotReady is the assertion"
+              sh ../../lib/agent-refuses-btf.sh garbage.btf
 
     - name: restoring-the-blob-recovers-the-fleet
       try:

@@ -15,6 +15,8 @@ RED='\033[0;31m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
+failed_tests=()
+
 print_header() {
 	echo -e "${BLUE}=== podtrace Test Runner ===${NC}"
 	echo ""
@@ -65,12 +67,13 @@ run_test() {
 		"${pod_name}" --diagnose "${duration}" 2>&1)
 	test_exit_code=$?
 	set -e
-	test_output=$(printf '%s\n' "${test_output}" | head -30)
-	echo "${test_output}"
 	if [[ ${test_exit_code} -eq 0 ]]; then
+		head -30 <<<"${test_output}"
 		echo -e "${GREEN}✓ ${test_name} passed${NC}"
 	else
-		echo -e "${RED}✗ ${test_name} failed${NC}"
+		echo "${test_output}"
+		echo -e "${RED}✗ ${test_name} failed (exit ${test_exit_code})${NC}"
+		failed_tests+=("${test_name}")
 	fi
 
 	echo ""
@@ -78,19 +81,33 @@ run_test() {
 
 cleanup_test_environment() {
 	echo -e "${YELLOW}[4/4] Cleaning up...${NC}"
-	"${SCRIPT_DIR}/cleanup-test-pods.sh" >/dev/null 2>&1
+	"${SCRIPT_DIR}/cleanup-test-pods.sh" >/dev/null 2>&1 || true
 	echo ""
 }
 
-print_footer() {
-	echo -e "${GREEN}=== Tests completed ===${NC}"
+# Runs on every exit, so an aborted run leaves no test pods behind either.
+finish() {
+	local status=$?
+	cleanup_test_environment
+	remove_e2e_kubeconfig
+	exit "${status}"
+}
+
+report_result() {
+	if [[ ${#failed_tests[@]} -eq 0 ]]; then
+		echo -e "${GREEN}=== All tests passed ===${NC}"
+		return 0
+	fi
+	echo -e "${RED}=== ${#failed_tests[@]} test(s) failed ===${NC}"
+	printf '  %s\n' "${failed_tests[@]}"
+	return 1
 }
 
 main() {
 	print_header
 	check_dependencies
 	require_kind_context
-	trap remove_e2e_kubeconfig EXIT
+	trap finish EXIT
 	setup_test_environment
 	wait_for_pods
 
@@ -100,8 +117,7 @@ main() {
 	run_test "Test 1: Basic tracing (nginx-test)" "nginx-test" "5s"
 	run_test "Test 2: Diagnose mode (busybox-test)" "busybox-test" "10s"
 
-	cleanup_test_environment
-	print_footer
+	report_result
 }
 
 main "$@"

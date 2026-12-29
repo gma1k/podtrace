@@ -22,6 +22,8 @@ type sessionSummaryJSON struct {
 	FSEvents       int64  `json:"fsEvents,omitempty"`
 	CPUEvents      int64  `json:"cpuEvents,omitempty"`
 	ProcEvents     int64  `json:"procEvents,omitempty"`
+	CryptoEvents   int64  `json:"cryptoEvents,omitempty"`
+	USDTEvents     int64  `json:"usdtEvents,omitempty"`
 	ErrorsDetected int32  `json:"errorsDetected,omitempty"`
 	DurationMS     int64  `json:"durationMs,omitempty"`
 	Node           string `json:"node,omitempty"`
@@ -141,6 +143,8 @@ func aggregateSessionSummary(byNode map[string]sessionSummaryJSON) *podtracev1al
 		byFilter[string(podtracev1alpha1.FilterFS)] += s.FSEvents
 		byFilter[string(podtracev1alpha1.FilterCPU)] += s.CPUEvents
 		byFilter[string(podtracev1alpha1.FilterProc)] += s.ProcEvents
+		byFilter[string(podtracev1alpha1.FilterCrypto)] += s.CryptoEvents
+		byFilter[string(podtracev1alpha1.FilterUSDT)] += s.USDTEvents
 	}
 	for name, count := range byFilter {
 		if count == 0 {

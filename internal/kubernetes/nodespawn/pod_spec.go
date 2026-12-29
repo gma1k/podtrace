@@ -143,7 +143,6 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 	hpRequiredDir := corev1.HostPathDirectory
 	volumes := []corev1.Volume{
 		{Name: "bpf", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/bpf"}}},
-		{Name: "btf", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/btf"}}},
 		{Name: "proc", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/proc"}}},
 		{Name: "cgroup", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/cgroup"}}},
 		{Name: "debug", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/debug", Type: &hpDir}}},
@@ -153,7 +152,6 @@ func BuildPodSpec(opts PodSpecOptions) (*corev1.Pod, error) {
 
 	mounts := []corev1.VolumeMount{
 		{Name: "bpf", MountPath: "/sys/fs/bpf"},
-		{Name: "btf", MountPath: "/sys/kernel/btf", ReadOnly: true},
 		{Name: "proc", MountPath: "/host/proc", ReadOnly: true},
 		{Name: "cgroup", MountPath: "/sys/fs/cgroup", ReadOnly: true},
 		{Name: "cgroup", MountPath: "/host/sys/fs/cgroup", ReadOnly: true},

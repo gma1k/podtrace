@@ -113,10 +113,13 @@ kubectl delete crd -l app.kubernetes.io/name=podtrace
 For production deployments, custom values, validating webhook, multi-tenant agent config, custom RBAC — install via the published OCI Helm chart in GHCR instead:
 
 ```bash
-helm install podtrace oci://ghcr.io/gma1k/charts/podtrace --version 0.1.0 \
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --create-namespace \
   --set operator.enabled=true
 ```
+
+Without `--version` Helm installs the newest release. Add
+`--version <chart-version>` to pin one.
 
 The chart installs CRDs, namespace, operator, agent DaemonSet, and a
 default `TracerConfig`. See [operator.md](operator.md) for what each
@@ -137,14 +140,14 @@ installed with, where these were off. Either reset to the new defaults while
 keeping your own overrides:
 
 ```bash
-helm upgrade podtrace ghcr.io/gma1k/charts/podtrace \
+helm upgrade podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --reset-then-reuse-values
 ```
 
 or set the flags explicitly:
 
 ```bash
-helm upgrade podtrace ghcr.io/gma1k/charts/podtrace \
+helm upgrade podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --reuse-values \
   --set agent.metrics.enabled=true \
   --set agent.metrics.inspections.enabled=true \
@@ -210,8 +213,8 @@ That checks in one step that the image was built by the release workflow in
 this repository, from a release tag. To check the cosign signature specifically:
 
 ```bash
-# x-release-please-version
-cosign verify ghcr.io/gma1k/podtrace:0.11.0 \
+VERSION=0.15.9 # x-release-please-version
+cosign verify "ghcr.io/gma1k/podtrace:${VERSION}" \
   --certificate-identity-regexp '^https://github\.com/gma1k/podtrace/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -219,8 +222,8 @@ cosign verify ghcr.io/gma1k/podtrace:0.11.0 \
 The image also ships an SBOM:
 
 ```bash
-# x-release-please-version
-cosign download attestation ghcr.io/gma1k/podtrace:0.11.0 \
+VERSION=0.15.9 # x-release-please-version
+cosign download attestation "ghcr.io/gma1k/podtrace:${VERSION}" \
   --predicate-type https://spdx.dev/Document | jq .
 ```
 
@@ -596,127 +599,123 @@ You should see usage information.
 
 ## Running in Kubernetes
 
-### As a DaemonSet (recommended)
+### Always on: the agent DaemonSet
 
-When Podtrace runs **inside a container** (DaemonSet or Job), it must see the **host’s** cgroup tree, process tree, and (for CRI-based resolution) the container runtime socket. Otherwise you get “no events collected” because:
+Install the [Helm chart](#operator-install-via-helm). The operator renders the
+agent DaemonSet with the host mounts, capabilities and RBAC it needs, and a
+`PodTrace` tells it what to trace. There is no DaemonSet to write by hand.
 
-1. **Cgroup resolution** uses `PODTRACE_CGROUP_BASE` (default `/sys/fs/cgroup`). In a container that is the **container’s** cgroup, not the target pod’s, so the target pod’s cgroup path does not exist and resolution can fail or be wrong.
-2. **Event filtering** either uses a kernel cgroup ID (derived from the cgroup path) or a userspace check that reads `/proc/<pid>/cgroup` via `PODTRACE_PROC_BASE`. In a container, default `/proc` is the **container’s** `/proc`; PIDs from the target pod are not visible there, so every event is filtered out and no events are collected.
-3. **CRI resolution** (containerd/crio) looks for sockets under `/run/containerd/containerd.sock` etc.; those exist on the host, not in the container, unless you mount and set `PODTRACE_CRI_ENDPOINT`.
+### Once, from your workstation
 
-Use the following pattern so the DaemonSet pod sees the host’s cgroups, proc, and (optionally) CRI socket, and point Podtrace at them with environment variables:
+`kubectl podtrace -n shop checkout-7d9f --diagnose 30s` starts a short-lived
+pod on the right node, streams its output and removes it. See
+[cli-architecture.md](cli-architecture.md).
+
+### As a pod of your own
+
+To run the CLI inside the cluster yourself, for example from a pipeline, the
+pod must run on the node of the pod it traces and see that node's processes
+and cgroups:
 
 ```yaml
-apiVersion: apps/v1
-kind: DaemonSet
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podtrace-run
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: ServiceAccount
 metadata:
   name: podtrace
-spec:
-  selector:
-    matchLabels:
-      app: podtrace
-  template:
-    metadata:
-      labels:
-        app: podtrace
-    spec:
-      hostPID: true          # optional but recommended so PIDs match host
-      hostNetwork: false     # set true only if you need it
-      containers:
-      - name: podtrace
-        image: your-registry/podtrace:latest
-        command: ["/bin/sh", "-c"]
-        args:
-        - |
-          # Example: trace a specific pod for 30s then exit
-          ./podtrace -n default my-app-pod --diagnose 30s
-          # Or keep running and trace interactively (depends on your entrypoint)
-          exec ./podtrace -n default my-app-pod
-        env:
-        # Point at host mount paths so resolution and filtering see the target pod
-        - name: PODTRACE_CGROUP_BASE
-          value: /host/sys/fs/cgroup
-        - name: PODTRACE_PROC_BASE
-          value: /host/proc
-        # If you use CRI for pod→cgroup resolution, mount runtime socket and set:
-        # - name: PODTRACE_CRI_ENDPOINT
-        #   value: unix:///host/run/containerd/containerd.sock
-        securityContext:
-          capabilities:
-            add:
-            - SYS_ADMIN
-            - BPF
-          privileged: false
-        volumeMounts:
-        - name: host-cgroup
-          mountPath: /host/sys/fs/cgroup
-          readOnly: true
-        - name: host-proc
-          mountPath: /host/proc
-          readOnly: true
-        # Optional: for CRI resolution (containerd example)
-        # - name: host-run
-        #   mountPath: /host/run
-        #   readOnly: true
-      volumes:
-      - name: host-cgroup
-        hostPath:
-          path: /sys/fs/cgroup
-          type: Directory
-      - name: host-proc
-        hostPath:
-          path: /proc
-          type: Directory
-      # - name: host-run
-      #   hostPath:
-      #     path: /run
-      #     type: Directory
-```
-
-- **PODTRACE_CGROUP_BASE**: Must be the **host** cgroup root (e.g. `/host/sys/fs/cgroup`). Required so that pod→cgroup resolution finds the target pod’s cgroup and (on cgroup v2) so the tracer can set the in-kernel cgroup filter.
-- **PODTRACE_PROC_BASE**: Must be the **host** `/proc` (e.g. `/host/proc`). Required for userspace cgroup filtering (cgroup v1 or when kernel cgroup ID is not used) so that `/proc/<pid>/cgroup` exists for the target pod’s PIDs.
-- **PODTRACE_CRI_ENDPOINT**: Set to the path where you mount the host’s runtime socket (e.g. `unix:///host/run/containerd/containerd.sock`) if you want CRI-based resolution. Otherwise resolution falls back to scanning the host cgroup and proc (which only works if `PODTRACE_CGROUP_BASE` and `PODTRACE_PROC_BASE` point at the host).
-
-### As a Pod (simple example)
-
-You can also run Podtrace as a single Pod with the same host mounts and env vars as above:
-
-```yaml
+  namespace: podtrace-run
+---
+# Lets podtrace look up pods in the namespace it traces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: podtrace
+  namespace: default
+rules:
+- apiGroups: [""]
+  resources: ["pods", "events"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["discovery.k8s.io"]
+  resources: ["endpointslices"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: podtrace
+  namespace: default
+subjects:
+- kind: ServiceAccount
+  name: podtrace
+  namespace: podtrace-run
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podtrace
+---
 apiVersion: v1
 kind: Pod
 metadata:
   name: podtrace
+  namespace: podtrace-run
 spec:
+  serviceAccountName: podtrace
+  nodeName: my-node          # the node my-app-pod runs on
+  hostPID: true
+  restartPolicy: Never
   containers:
   - name: podtrace
-    image: your-registry/podtrace:latest
+    image: ghcr.io/gma1k/podtrace:0.15.9 # x-release-please-version
+    args: ["-n", "default", "my-app-pod", "--diagnose", "30s"]
     env:
-    - name: PODTRACE_CGROUP_BASE
-      value: /host/sys/fs/cgroup
     - name: PODTRACE_PROC_BASE
       value: /host/proc
+    - name: PODTRACE_CGROUP_BASE
+      value: /sys/fs/cgroup
     securityContext:
+      runAsUser: 0
+      allowPrivilegeEscalation: false
+      seccompProfile:
+        type: RuntimeDefault
       capabilities:
-        add:
-        - SYS_ADMIN
-        - BPF
+        add: [BPF, SYS_ADMIN, PERFMON, SYS_RESOURCE, NET_ADMIN, SYS_PTRACE]
     volumeMounts:
-    - name: host-cgroup
-      mountPath: /host/sys/fs/cgroup
-      readOnly: true
-    - name: host-proc
-      mountPath: /host/proc
-      readOnly: true
+    - {name: bpf, mountPath: /sys/fs/bpf, mountPropagation: HostToContainer}
+    - {name: proc, mountPath: /host/proc, readOnly: true}
+    - {name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true}
+    - {name: debugfs, mountPath: /sys/kernel/debug, readOnly: true}
+    - {name: tracefs, mountPath: /sys/kernel/tracing, readOnly: true}
   volumes:
-  - name: host-cgroup
-    hostPath:
-      path: /sys/fs/cgroup
-      type: Directory
-  - name: host-proc
-    hostPath:
-      path: /proc
-      type: Directory
+  - {name: bpf, hostPath: {path: /sys/fs/bpf}}
+  - {name: proc, hostPath: {path: /proc}}
+  - {name: cgroup, hostPath: {path: /sys/fs/cgroup}}
+  - {name: debugfs, hostPath: {path: /sys/kernel/debug}}
+  - {name: tracefs, hostPath: {path: /sys/kernel/tracing}}
 ```
+
+Read the report with `kubectl -n podtrace-run logs podtrace`.
+
+These settings are what make events arrive:
+
+- **`runAsUser: 0`**: the image runs as a non-root user by default, and added
+  capabilities take effect only for root.
+- **`hostPID` and `PODTRACE_PROC_BASE`**: podtrace reads
+  `/proc/<pid>/cgroup` of the traced pod's processes, which the container's own
+  `/proc` does not show. Mount the node's at `/host/proc`; a container runtime
+  refuses a mount over `/proc`.
+- **`PODTRACE_CGROUP_BASE`**: the node's cgroup root, where the traced pod's
+  cgroup is found and the in-kernel filter is set.
+- **`PODTRACE_CRI_ENDPOINT`** (optional): podtrace finds the pod's cgroup by
+  scanning. To ask the container runtime instead, mount the directory of its
+  socket and set this to, for example,
+  `unix:///run/containerd/containerd.sock`. Access to that socket is control
+  over every container on the node.
 
 ### Cgroup driver (systemd vs cgroupfs)
 
@@ -729,9 +728,10 @@ Podtrace tries both the default cgroup root and `/sys/fs/cgroup/systemd` when re
 
 ### Required Permissions
 
-- **Host cgroup and proc** mounted and `PODTRACE_CGROUP_BASE` / `PODTRACE_PROC_BASE` set (see above); otherwise you get no events when running in a container.
-- Kubernetes API access (for pod resolution).
-- eBPF capabilities: `SYS_ADMIN`, `BPF`.
+- The host mounts and settings above.
+- Kubernetes API access to read the traced pods.
+- Capabilities `BPF`, `SYS_ADMIN`, `PERFMON`, `SYS_RESOURCE`, `NET_ADMIN` and
+  `SYS_PTRACE`, as root.
 
 ## Operator install via Helm
 
@@ -744,7 +744,7 @@ chart ships under `deploy/charts/podtrace/`.
 For a public release, prefer the OCI chart (no clone needed):
 
 ```bash
-helm install podtrace oci://ghcr.io/gma1k/charts/podtrace --version 0.1.0 \
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --create-namespace \
   --set operator.enabled=true
 ```

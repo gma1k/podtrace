@@ -5,3 +5,5 @@ metadata:
 status:
   state: Completed
   (summary.totalEvents > `0`): true
+  (length(jobs || `[]`) >= `1`): true
+  (length((jobs || `[]`)[?totalEvents > `0`]) >= `1`): true

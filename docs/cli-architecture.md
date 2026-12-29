@@ -179,7 +179,7 @@ names a socket on the node and is mounted the same way.
 
 The spawn pod is privileged: `hostPID=true`, capabilities `BPF`,
 `SYS_ADMIN`, `PERFMON`, `SYS_RESOURCE`, `NET_ADMIN`, plus hostPath
-mounts for `/sys/fs/bpf`, `/sys/kernel/btf`, `/proc`, `/sys/fs/cgroup`
+mounts for `/sys/fs/bpf`, `/proc`, `/sys/fs/cgroup`
 and the directory of the node's container runtime socket.
 
 The CLI picks that directory from the Node object: `/run/crio` for CRI-O,

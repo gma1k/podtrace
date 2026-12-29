@@ -11,8 +11,8 @@ spec:
       2. Apply a PodTraceSession with filters=[usdt] targeting it. The session
          Job scans the binary's .note.stapsdt notes and attaches a uprobe at
          each probe site (bpf/usdt.c).
-      3. Session reaches Completed with summary.totalEvents > 0. With only the
-         usdt category selected, nothing but USDT events can make that count.
+      3. Session reaches Completed with summary.eventsByFilter.usdt > 0. The
+         total is not enough: events that close a request pass every filter.
 
     The workload image is built and loaded by the chainsaw workflow as
     podtrace-usdtdemo:ci, like the other locally built fixtures; without it

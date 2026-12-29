@@ -23,6 +23,28 @@ spec:
         - assert:
             file: ./assert-both-reconciled.yaml
 
+    - name: both-report-the-same-nodes
+      try:
+        - script:
+            timeout: 60s
+            content: |
+              set -eu
+              nodes_of() {
+                kubectl -n "${NAMESPACE}" get podtrace "$1" \
+                  -o jsonpath='{range .status.nodeStatus[*]}{.node}{"\n"}{end}' | sort
+              }
+              for _ in $(seq 1 15); do
+                a=$(nodes_of shared-pt-a)
+                b=$(nodes_of shared-pt-b)
+                if [ -n "${a}" ] && [ "${a}" = "${b}" ]; then
+                  echo "ok: both report" ${a}
+                  exit 0
+                fi
+                sleep 2
+              done
+              echo "FAIL: shared-pt-a reports [${a}], shared-pt-b reports [${b}]" >&2
+              exit 1
+
     - name: one-agent-pod-per-node
       try:
         - script:

@@ -18,7 +18,7 @@ since AKS 1.25+. All standard node pools support BPF kprobes.
 For most AKS deployments, install the published Helm chart:
 
 ```bash
-helm install podtrace oci://ghcr.io/gma1k/charts/podtrace --version 0.1.0 \
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --create-namespace \
   --set operator.enabled=true
 ```
@@ -51,53 +51,19 @@ default and slice paths look like:
 podtrace detects the kubelet `--cgroup-root` flag automatically via
 `/proc/<kubelet-pid>/cmdline`.
 
-## DaemonSet deployment
+## How the agent runs
 
-```yaml
-apiVersion: apps/v1
-kind: DaemonSet
-metadata:
-  name: podtrace
-spec:
-  template:
-    spec:
-      hostPID: true
-      hostNetwork: true
-      containers:
-      - name: podtrace
-        image: your-registry/podtrace:latest
-        securityContext:
-          capabilities:
-            add: [BPF, SYS_ADMIN, SYS_RESOURCE, NET_ADMIN]
-        volumeMounts:
-        - name: sys-fs-cgroup
-          mountPath: /sys/fs/cgroup
-          readOnly: true
-        - name: proc
-          mountPath: /proc
-          readOnly: true
-        env:
-        - name: PODTRACE_CGROUP_BASE
-          value: /sys/fs/cgroup
-        - name: PODTRACE_PROC_BASE
-          value: /proc
-      volumes:
-      - name: sys-fs-cgroup
-        hostPath:
-          path: /sys/fs/cgroup
-      - name: proc
-        hostPath:
-          path: /proc
-```
+The chart deploys the agent DaemonSet, so there is no manifest to write by
+hand. The operator renders it with `hostPID`, `runAsUser: 0` and the six
+capabilities it needs (`BPF`, `SYS_ADMIN`, `PERFMON`, `SYS_RESOURCE`,
+`NET_ADMIN`, `SYS_PTRACE`), without `privileged: true`, `hostNetwork` or the
+container runtime socket. Its ServiceAccount token gives it the Kubernetes API
+access it needs; no cloud identity is involved. Node placement is
+`agent.nodeSelector`, `agent.tolerations` and `agent.affinity` in the chart
+values.
 
-## Managed Identity / AAD Workload Identity
-
-For Kubernetes API access from within a DaemonSet pod, use AAD Workload Identity:
-
-```bash
-az aks update --resource-group RG --name CLUSTER --enable-oidc-issuer
-az identity federated-credential create ...
-```
+To run the CLI from a pod of your own, see
+[Running in Kubernetes](installation.md#running-in-kubernetes).
 
 ## Known issues
 

@@ -132,7 +132,7 @@ the CLI binary directly. Running both in parallel is fine.
 For a public release:
 
 ```bash
-helm install podtrace oci://ghcr.io/gma1k/charts/podtrace --version 0.1.0 \
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --create-namespace \
   --set operator.enabled=true
 ```
@@ -238,7 +238,8 @@ inspect it there rather than inferring from `spec` alone.
 realtime tracing via the CR is wired through the real eBPF backend by
 default — events from matched pods become OpenTelemetry spans on the
 configured exporter, with sampling, filters, and per-event threshold
-tagging applied per `spec.policy`. A `--backend=noop` flag exists for
+tagging applied from `spec.filters`, `spec.samplePercent` and
+`spec.thresholds`; `status.policy` shows the values in effect. A `--backend=noop` flag exists for
 debugging on clusters where eBPF cannot be loaded.
 
 ## Related

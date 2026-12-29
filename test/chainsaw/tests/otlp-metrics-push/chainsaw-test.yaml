@@ -15,7 +15,9 @@ spec:
     env-independent config, and that a real agent with a real BPF backend
     actually pushes what its own /metrics endpoint serves.
 
-    Three things are asserted on the receiver's own logs:
+    Three things are asserted on the metric bodies the receiver got. The
+    PodTrace on the same exporter also sends spans, which carry many of the
+    same attribute names, so the receiver keeps the two signals apart:
       - the push lands on /v1/metrics, not the trace path
       - podtrace's own family names cross verbatim, scoped to the CR's
         namespace, with the node-wide self-observability series left out
@@ -183,7 +185,7 @@ spec:
 
     - name: metrics-arrive-at-the-sink
       description: |
-        Read from the sink's /stats endpoint rather than its log. The
+        Read from the sink's /stats/metrics endpoint rather than its log. The
         PodTrace's span stream produces tens of thousands of log lines,
         which rotates the far rarer metric lines out of the window
         `kubectl logs` can read — a log-grep assertion then fails for a
@@ -201,14 +203,15 @@ spec:
 
               stats() {
                 kubectl -n "${NAMESPACE}" exec "${probe}" -c curl -- \
-                  curl -sS --max-time 10 "http://${sink}:4318/stats" 2>/dev/null || true
+                  curl -sS --max-time 10 "http://${sink}:4318/stats/metrics" 2>/dev/null || true
               }
 
+              pushed='"requests":[1-9]'
               seen=""
               out=""
               for attempt in $(seq 1 36); do
                 out=$(stats)
-                if printf '%s' "${out}" | grep -q '"metrics"' &&
+                if printf '%s' "${out}" | grep -q "${pushed}" &&
                    printf '%s' "${out}" | grep -q 'podtrace_workload_l7_requests_total' &&
                    printf '%s' "${out}" | grep -q 'http\.server\.request\.duration'; then
                   seen="${out}"
@@ -217,14 +220,14 @@ spec:
                 fi
                 sleep 10
               done
-              if [ -z "${seen}" ] && printf '%s' "${out}" | grep -q '"metrics"'; then
+              if [ -z "${seen}" ] && printf '%s' "${out}" | grep -q "${pushed}"; then
                 seen="${out}"
                 echo "metric pushes arrived, but none carried request metrics within 360s"
               fi
 
               if [ -z "${seen}" ]; then
                 echo "FAIL: no OTLP metric push reached the sink after 360s"
-                echo "--- sink /stats ---"
+                echo "--- sink /stats/metrics ---"
                 stats || true
                 echo "--- sink log tail ---"
                 kubectl -n "${NAMESPACE}" logs -l app=otlp-sink --tail=20 || true
@@ -248,6 +251,12 @@ spec:
               if ! grep -q '"errors":0' /tmp/stats.json; then
                 echo "FAIL: the sink could not decode a body it received. The OTLP exporters"
                 echo "      gzip by default, so a decode failure means the push is malformed"
+                fail=1
+              fi
+
+              if ! grep -q '"dropped":0,' /tmp/stats.json; then
+                echo "FAIL: the sink ran out of room for metric strings, so the checks below that"
+                echo "      a name is absent prove nothing; raise maxRuns in otlp-sink"
                 fail=1
               fi
 
@@ -312,9 +321,15 @@ spec:
                 -o jsonpath='{.items[0].status.podIP}')
 
               count() {
-                kubectl -n "${NAMESPACE}" exec "${probe}" -c curl -- \
-                  curl -sS --max-time 10 "http://${sink}:4318/stats" 2>/dev/null \
-                  | tr ',{}' '\n' | grep "\"$1\"" | tr -dc '0-9' || echo 0
+                n=$(kubectl -n "${NAMESPACE}" exec "${probe}" -c curl -- \
+                  curl -sS --max-time 10 --retry 3 --retry-all-errors \
+                  "http://${sink}:4318/stats/$1" 2>/dev/null \
+                  | sed -n 's/.*"requests":\([0-9][0-9]*\).*/\1/p')
+                if [ -z "${n}" ]; then
+                  echo "FAIL: the sink did not answer for $1" >&2
+                  return 1
+                fi
+                echo "${n}"
               }
 
               kubectl -n "${NAMESPACE}" patch exporterconfig sink-ec --type=merge \

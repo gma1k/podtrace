@@ -67,6 +67,8 @@ type SessionSummary struct {
 	FSEvents       int64  `json:"fsEvents,omitempty"`
 	CPUEvents      int64  `json:"cpuEvents,omitempty"`
 	ProcEvents     int64  `json:"procEvents,omitempty"`
+	CryptoEvents   int64  `json:"cryptoEvents,omitempty"`
+	USDTEvents     int64  `json:"usdtEvents,omitempty"`
 	ErrorsDetected int32  `json:"errorsDetected,omitempty"`
 	DurationMS     int64  `json:"durationMs,omitempty"`
 	Node           string `json:"node,omitempty"`
@@ -149,6 +151,10 @@ func computeSessionSummary(d *diagnose.Diagnostician, node string) SessionSummar
 			summary.CPUEvents += count
 		case events.FilterCategoryProc:
 			summary.ProcEvents += count
+		case events.FilterCategoryCrypto:
+			summary.CryptoEvents += count
+		case events.FilterCategoryUSDT:
+			summary.USDTEvents += count
 		}
 	}
 	return summary
