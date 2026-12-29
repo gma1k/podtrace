@@ -170,8 +170,10 @@ agent:
   metrics:
     enabled: true
 
-    excludeNamespaces:
-      - podtrace-system
+    # Namespaces the plane skips. Unset means the system namespace
+    # (namespace.name), so podtrace does not measure itself. A list here
+    # replaces that default, and [] skips nothing.
+    excludeNamespaces: null
 
     seriesBudget: 0
 
@@ -275,6 +277,10 @@ metrics:
     labels: {}
     interval: 30s
     path: /metrics
+    # Agents in the system namespace are always selected. List here the
+    # namespaces where a TracerConfig's spec.systemNamespace places other
+    # fleets, so they are scraped too.
+    extraNamespaces: []
 
 networkPolicy:
   # Off by default. The agent's /issues and /profile (port 9092) name pods,

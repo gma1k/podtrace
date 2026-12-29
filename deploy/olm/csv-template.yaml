@@ -32,7 +32,6 @@ metadata:
           "spec": {
             "image": "ghcr.io/gma1k/podtrace:__VERSION__",
             "imagePullPolicy": "IfNotPresent",
-            "systemNamespace": "podtrace-system",
             "agent": { "eventBufferSize": 10000 }
           }
         },
@@ -151,8 +150,9 @@ spec:
 
     ## Architecture
 
-    On install the operator runs unprivileged in the
-    `podtrace-system` namespace and watches the six CRD kinds
+    On install the operator runs unprivileged in the namespace the
+    Subscription is in, places the agents and session Jobs in that
+    same namespace, and watches the six CRD kinds
     cluster-wide. When a `TracerConfig` is created, the operator rolls
     out a `podtrace-agent` DaemonSet across the cluster. The agent
     container is not privileged, but runs as root with `hostPID` and the
@@ -438,9 +438,9 @@ spec:
                     imagePullPolicy: IfNotPresent
                     args:
                       - operator
-                      - --system-namespace=podtrace-system
+                      - --system-namespace=$(POD_NAMESPACE)
                       - --leader-elect=true
-                      - --leader-elect-namespace=podtrace-system
+                      - --leader-elect-namespace=$(POD_NAMESPACE)
                       - --metrics-addr=:8080
                       - --health-addr=:8081
                     env:

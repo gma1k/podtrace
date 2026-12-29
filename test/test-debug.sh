@@ -4,6 +4,9 @@ set -e
 NAMESPACE="${1:-podtrace-test}"
 POD_NAME="${2:-nginx-cpu-test}"
 DURATION="${3:-20s}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=e2e/kube-context-guard.sh
+source "${SCRIPT_DIR}/e2e/kube-context-guard.sh"
 
 log() {
 	echo "$@"
@@ -58,6 +61,8 @@ run_podtrace() {
 }
 
 main() {
+	require_kind_context
+	trap remove_e2e_kubeconfig EXIT
 	log "=== Debug Test: ${POD_NAME} for ${DURATION} ==="
 	log ""
 

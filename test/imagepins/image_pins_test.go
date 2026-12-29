@@ -17,6 +17,8 @@ var (
 	imageField   = regexp.MustCompile(`(?:^|\s|-\s*)image:\s*["']?([^"'\s#]+)`)
 	imageFlag    = regexp.MustCompile(`--image[= ]["']?([^"'\s]+)`)
 	fromLine     = regexp.MustCompile(`^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)`)
+	syntaxLine   = regexp.MustCompile(`^#\s*syntax\s*=\s*(\S+)`)
+	buildOption  = regexp.MustCompile(`(?:^|[\s,"'])(?:image|generator)=([^\s,"']+)`)
 	listedImage  = regexp.MustCompile(`^\s+([a-z0-9][a-z0-9./-]*:[A-Za-z0-9._-]+(?:@sha256:[a-f0-9]{64})?)\s*$`)
 	digestPinned = regexp.MustCompile(`^[^@\s]+:[A-Za-z0-9._-]+@sha256:[a-f0-9]{64}$`)
 )
@@ -92,6 +94,9 @@ func imageReferences(t *testing.T) []finding {
 			line := sc.Text()
 			var refs []string
 			if dockerfile(path) {
+				if m := syntaxLine.FindStringSubmatch(line); m != nil {
+					refs = append(refs, m[1])
+				}
 				if m := fromLine.FindStringSubmatch(line); m != nil {
 					if fields := strings.Fields(line); len(fields) >= 2 && strings.EqualFold(fields[len(fields)-2], "AS") {
 						stages[fields[len(fields)-1]] = true
@@ -106,6 +111,11 @@ func imageReferences(t *testing.T) []finding {
 				}
 				for _, m := range imageFlag.FindAllStringSubmatch(line, -1) {
 					refs = append(refs, m[1])
+				}
+				if strings.HasPrefix(path, ".github/") {
+					for _, m := range buildOption.FindAllStringSubmatch(line, -1) {
+						refs = append(refs, m[1])
+					}
 				}
 				if strings.HasSuffix(strings.TrimSpace(line), "_IMAGES: >-") {
 					inList = true
@@ -150,6 +160,12 @@ func TestTheScanSeesEachKindOfReference(t *testing.T) {
 	seen := map[string]bool{}
 	for _, f := range imageReferences(t) {
 		switch {
+		case strings.HasPrefix(f.ref, "docker/dockerfile:"):
+			seen["dockerfile frontend"] = true
+		case strings.HasPrefix(f.ref, "moby/buildkit:"):
+			seen["buildkit daemon"] = true
+		case strings.HasPrefix(f.ref, "docker/buildkit-syft-scanner:"):
+			seen["sbom scanner"] = true
 		case dockerfile(f.path):
 			seen["dockerfile"] = true
 		case strings.HasSuffix(f.path, ".md"):
@@ -160,7 +176,7 @@ func TestTheScanSeesEachKindOfReference(t *testing.T) {
 			seen["chainsaw"] = true
 		}
 	}
-	for _, kind := range []string{"dockerfile", "markdown", "workflow", "chainsaw"} {
+	for _, kind := range []string{"dockerfile frontend", "buildkit daemon", "sbom scanner", "dockerfile", "markdown", "workflow", "chainsaw"} {
 		if !seen[kind] {
 			t.Errorf("found no %s image references; the scan would pass without checking them", kind)
 		}

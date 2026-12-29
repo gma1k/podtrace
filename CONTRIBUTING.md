@@ -382,6 +382,15 @@ workflow, gets neither token. To set it up, in **Settings → Environments**:
    then add the branch rule `main` and the tag rule `v*`.
 2. Add both PATs as environment secrets, then delete the repository secrets of
    the same name.
+3. In **Settings → Rules → Rulesets**, add a tag ruleset for `v*` that
+   restricts creations, updates and deletions, with the repository admin role
+   on the bypass list. Without it, anyone with write access can push a `v*` tag
+   on a commit of their own, and its workflow run gets the secrets and signs an
+   image as a release. release-please tags with `RELEASE_PLEASE_PAT`, whose
+   owner must be an admin.
+
+Leave **Required reviewers** off for `release`: release-please uses the
+environment on every push to `main`, so each merge would wait for an approval.
 
 The checkouts do not keep the PAT in `.git/config`; a step that pushes runs
 `gh auth setup-git`, so git asks `gh` for the token only when it needs it.

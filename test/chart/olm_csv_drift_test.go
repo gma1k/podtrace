@@ -2,6 +2,7 @@ package chart_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,7 +98,7 @@ func TestOLMOperatorPodMatchesTheChartOperatorPod(t *testing.T) {
 		chart, csv any
 	}{
 		{"image", chartC.Image, csvC.Image},
-		{"args", chartC.Args, csvC.Args},
+		{"args", argsInOperatorNamespace(chartC.Args), csvC.Args},
 		{"env", chartC.Env, csvC.Env},
 		{"ports", chartC.Ports, csvC.Ports},
 		{"livenessProbe", chartC.LivenessProbe, csvC.LivenessProbe},
@@ -110,6 +111,33 @@ func TestOLMOperatorPodMatchesTheChartOperatorPod(t *testing.T) {
 		}
 	}
 	assertEnvNames(t, csvC.Env)
+}
+
+func argsInOperatorNamespace(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		out = append(out, strings.ReplaceAll(arg, "podtrace-system", "$(POD_NAMESPACE)"))
+	}
+	return out
+}
+
+func TestOLMOperatorWorksInTheNamespaceItIsInstalledInto(t *testing.T) {
+	container := loadCSVTemplate(t).Spec.Install.Spec.Deployments[0].Spec.Template.Spec.Containers[0]
+	for _, want := range []string{"--system-namespace=$(POD_NAMESPACE)", "--leader-elect-namespace=$(POD_NAMESPACE)"} {
+		if !slices.Contains(container.Args, want) {
+			t.Errorf("csv operator args %v lack %s; the lease and the agents would go to a namespace OLM never creates", container.Args, want)
+		}
+	}
+	defined := slices.ContainsFunc(container.Env, func(e corev1.EnvVar) bool {
+		return e.Name == "POD_NAMESPACE" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil &&
+			e.ValueFrom.FieldRef.FieldPath == "metadata.namespace"
+	})
+	if !defined {
+		t.Error("csv operator args expand $(POD_NAMESPACE), but the container does not define it from metadata.namespace")
+	}
+	if strings.Contains(string(readRepoFile(t, "deploy", "olm", "csv-template.yaml")), `"systemNamespace"`) {
+		t.Error("an alm-example names a system namespace, which an install elsewhere does not have")
+	}
 }
 
 func assertEnvNames(t *testing.T, env []corev1.EnvVar) {

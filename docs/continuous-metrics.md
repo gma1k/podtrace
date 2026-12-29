@@ -27,6 +27,11 @@ agent pods carry `prometheus.io/scrape`, `prometheus.io/port` and
 OpenTelemetry Collector and Datadog discover on their own. Nothing has to be
 installed for either.
 
+The `PodMonitor` selects the agents in the system namespace. For fleets that a
+TracerConfig's `spec.systemNamespace` places elsewhere, list their namespaces
+in `metrics.podMonitor.extraNamespaces`; Prometheus needs read access to pods
+there.
+
 To run podtrace as an on-demand tracer only, turn the plane off with
 `--set agent.metrics.enabled=false`; the cost table below is what that saves.
 
@@ -42,7 +47,7 @@ agent:
   metrics:
     enabled: true
     kernelAggregation: true    # on by default; see "Kernel-side aggregation"
-    excludeNamespaces: []      # skipped by the plane; diagnostics unaffected
+    excludeNamespaces: null    # null skips the system namespace, [] skips nothing
     seriesBudget: 0            # 0 uses the built-in default of 40000
     containerRowBudget: 4096   # per-container kernel rows per drain; 0 = off
     nativeHistograms: true
@@ -115,7 +120,9 @@ Practical guidance:
   `agent.resources.limits.cpu`, raise the limit or narrow coverage — a
   throttled agent drops events and the metrics under-report.
 - Use `excludeNamespaces`. System namespaces usually produce a large share
-  of the events and the least interesting metrics.
+  of the events and the least interesting metrics. A list replaces the
+  default, so name podtrace's own namespace in it too. Diagnostics still
+  cover the namespaces listed here.
 - Moving aggregation into the kernel, so a metrics-only node produces no
   per-event userspace traffic at all, is the planned structural fix.
 

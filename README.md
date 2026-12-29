@@ -290,9 +290,19 @@ via the [OperatorHub.io community catalog](https://operatorhub.io/operator/podtr
 # OpenShift Console: Operators → OperatorHub → search "podtrace" → Install
 # Or apply the Subscription manifest directly:
 kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podtrace-system
+  labels: { pod-security.kubernetes.io/enforce: privileged }
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata: { name: podtrace, namespace: podtrace-system }
+---
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
-metadata: { name: podtrace, namespace: operators }
+metadata: { name: podtrace, namespace: podtrace-system }
 spec:
   channel: stable
   name: podtrace

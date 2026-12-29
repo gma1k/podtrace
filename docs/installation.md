@@ -65,11 +65,24 @@ upgrade, RBAC).
 
 ```bash
 kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podtrace-system
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: podtrace
+  namespace: podtrace-system
+---
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
   name: podtrace
-  namespace: operators
+  namespace: podtrace-system
 spec:
   channel: stable
   name: podtrace
@@ -79,15 +92,19 @@ EOF
 
 # Wait for the InstallPlan to apply
 kubectl wait --for=jsonpath='{.status.phase}'=Succeeded \
-  csv -n operators -l operators.coreos.com/podtrace.operators \
+  csv -n podtrace-system -l operators.coreos.com/podtrace.podtrace-system \
   --timeout=5m
 ```
+
+The agents and session Jobs run in the namespace the Subscription is in, so
+give podtrace a namespace of its own that admits privileged pods. In another
+namespace, pass it to `kubectl podtrace status --system-namespace <namespace>`.
 
 To uninstall:
 
 ```bash
-kubectl delete subscription podtrace -n operators
-kubectl delete csv -n operators -l operators.coreos.com/podtrace.operators
+kubectl delete subscription podtrace -n podtrace-system
+kubectl delete csv -n podtrace-system -l operators.coreos.com/podtrace.podtrace-system
 kubectl delete crd -l app.kubernetes.io/name=podtrace
 ```
 

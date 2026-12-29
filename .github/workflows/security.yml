@@ -140,12 +140,16 @@ jobs:
           cache: false
 
       - name: Install zizmor
-        run: pipx install zizmor==1.33.1
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/zizmor"
+          "${RUNNER_TEMP}/zizmor/bin/pip" install --require-hashes --only-binary :all: \
+            -r .github/python-tools/zizmor.txt
 
       - name: Run zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --format sarif --no-exit-codes . > zizmor.sarif
+        run: |
+          "${RUNNER_TEMP}/zizmor/bin/zizmor" --format sarif --no-exit-codes . > zizmor.sarif
 
       - name: Upload zizmor SARIF
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -157,7 +161,8 @@ jobs:
       - name: Run zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --format github .
+        run: |
+          "${RUNNER_TEMP}/zizmor/bin/zizmor" --format github .
 
       - name: Run actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
@@ -178,11 +183,14 @@ jobs:
           persist-credentials: false
 
       - name: Install semgrep
-        run: pipx install semgrep==1.190.0
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/semgrep"
+          "${RUNNER_TEMP}/semgrep/bin/pip" install --require-hashes --only-binary :all: \
+            -r .github/python-tools/semgrep.txt
 
       - name: Run semgrep (SARIF, advisory)
         run: |
-          semgrep scan \
+          "${RUNNER_TEMP}/semgrep/bin/semgrep" scan \
             --config p/golang --config p/dockerfile \
             --config p/github-actions --config p/secrets \
             --config .semgrep/ \

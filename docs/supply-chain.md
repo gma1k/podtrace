@@ -175,6 +175,13 @@ compromised toolchain would produce a bad object that is then faithfully
 attested. It does mean the bytecode in a release can be traced back to a
 specific workflow run and commit, which is what you want during an incident.
 
+## The image build itself
+
+The tools that decide what the release image contains are pinned by digest: the
+Dockerfile frontend, the BuildKit daemon, the SBOM scanner and both base
+images. The build uses no layer cache and no emulation, so no image or cache
+entry from outside the tagged commit runs in the job that signs.
+
 ## Not covered
 
 The OLM bundle submitted to [k8s-operatorhub/community-operators][ohub] has no
@@ -182,7 +189,9 @@ podtrace-generated provenance. The pipeline opens a pull request containing
 `manifests/` and `metadata/`; OperatorHub builds and serves the resulting
 bundle image, so there is no artifact for podtrace to attest. The operator
 image the bundle references is attested normally, and that is the code that
-actually runs.
+actually runs. The bundle names it by digest, and the pipeline submits only
+after `cosign verify` confirms that the release workflow signed that digest from
+the same version's tag.
 
 [ohub]: https://github.com/k8s-operatorhub/community-operators
 

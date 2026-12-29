@@ -23,7 +23,7 @@ spec:
       podtrace.io/component: agent
   namespaceSelector:
     matchNames:
-      - {{ include "podtrace.systemNamespace" . }}
+      {{- prepend (.Values.metrics.podMonitor.extraNamespaces | default list) (include "podtrace.systemNamespace" .) | uniq | toYaml | nindent 6 }}
   podMetricsEndpoints:
     - port: metrics
       path: {{ .Values.metrics.podMonitor.path | default "/metrics" }}

@@ -162,7 +162,11 @@ data:
         metrics:
           enabled: {{ .Values.agent.metrics.enabled }}
           {{- if .Values.agent.metrics.enabled }}
-          {{- with .Values.agent.metrics.excludeNamespaces }}
+          {{- $excluded := .Values.agent.metrics.excludeNamespaces }}
+          {{- if kindIs "invalid" $excluded }}
+          {{- $excluded = list (include "podtrace.systemNamespace" .) }}
+          {{- end }}
+          {{- with $excluded }}
           excludeNamespaces:
             {{- toYaml . | nindent 12 }}
           {{- end }}

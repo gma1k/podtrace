@@ -231,6 +231,10 @@ Both templates are gated on `monitoring.coreos.com/v1` being installed —
 flipping the toggle on a cluster without prometheus-operator is a silent
 no-op rather than a hard install failure.
 
+When TracerConfigs place agent fleets in other namespaces, add those to the
+`PodMonitor` with
+`--set 'metrics.podMonitor.extraNamespaces={team-a-tracing,team-b-tracing}'`.
+
 ### Restricting the agent's ports
 
 The agent listens on three ports, none of them authenticated:
