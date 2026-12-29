@@ -83,6 +83,8 @@ func writeBPFObject(path string, obj []byte) error {
 	return nil
 }
 
+var hostBTFPath = "/sys/kernel/btf/vmlinux"
+
 func collectEnvReport() envReport {
 	rep := envReport{
 		Time:           time.Now().Format(time.RFC3339),
@@ -106,7 +108,7 @@ func collectEnvReport() envReport {
 	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err == nil {
 		rep.CgroupV2 = true
 	}
-	if _, err := os.Stat("/sys/kernel/btf/vmlinux"); err == nil {
+	if _, err := os.Stat(hostBTFPath); err == nil {
 		rep.BTFVmlinux = true
 	}
 
@@ -130,7 +132,7 @@ func collectEnvReport() envReport {
 	}
 
 	if !rep.BTFVmlinux && rep.BTFFile == "" {
-		rep.Warnings = append(rep.Warnings, "kernel BTF (/sys/kernel/btf/vmlinux) not found and PODTRACE_BTF_FILE not set; CO-RE relocations may fail")
+		rep.Warnings = append(rep.Warnings, "kernel BTF (/sys/kernel/btf/vmlinux) not found and PODTRACE_BTF_FILE not set; the eBPF programs cannot load without BTF for this kernel")
 	}
 	if rep.CgroupV2 && !rep.HasCgroupIDMap {
 		rep.Warnings = append(rep.Warnings, "cgroup v2 detected but BPF map target_cgroup_ids missing; kernel-side cgroup filtering will be unavailable")

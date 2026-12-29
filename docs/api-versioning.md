@@ -177,9 +177,8 @@ be discovered.
 
 **Two of these breaks shipped in patch releases**, which the pre-1.0 rules in
 [STABILITY.md](../STABILITY.md) say will not break existing CRDs. The
-`v0.11.10` rename was not recorded as breaking at all.
-renames were recorded and announced, but the version was still a patch. The
-rule was right both times and the releases did not follow it.
+`v0.11.10` rename was not recorded as breaking at all. The `v0.14.7`
+renames were recorded and announced, but the version was still a patch.
 
 Those two failures have different causes and different fixes. Forgetting to
 record a break is now caught by the CI check under

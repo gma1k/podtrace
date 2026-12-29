@@ -35,7 +35,7 @@ on the workload's pod. A session starts only when a `PodTraceSchedule` with an
 To turn them off:
 
 ```bash
-helm upgrade --install podtrace ghcr.io/gma1k/charts/podtrace \
+helm upgrade --install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --set agent.metrics.inspections.enabled=false
 ```
 

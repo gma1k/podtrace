@@ -46,7 +46,7 @@ Three reconcilers, each owning one CRD:
 | Component | Where | Privilege | Notes |
 |---|---|---|---|
 | Operator Deployment | `podtrace-system` | Unprivileged, runAsNonRoot=65532, readOnly rootfs, `drop: ["ALL"]` | Single replica with leader election. |
-| Agent DaemonSet | `podtrace-system`, every node | Privileged: CAP_BPF + CAP_SYS_ADMIN + CAP_PERFMON, hostPID, hostPath mounts | One pod per node hosts long-lived eBPF probes + status writers. |
+| Agent DaemonSet | `podtrace-system`, every node | Root with `BPF`, `SYS_ADMIN`, `PERFMON`, `SYS_RESOURCE`, `NET_ADMIN`, `SYS_PTRACE`; hostPID, hostPath mounts; not `privileged: true` | One pod per node hosts long-lived eBPF probes + status writers. |
 | Session Job | `podtrace-system`, pinned to one node | Same caps as agent | Created on demand by the session reconciler. TTL'd 300s after Completed. |
 | Validating webhook | Inside operator pod (port 9443) | Inherits operator's unprivileged context | TLS via cert-manager (default) or external. |
 
@@ -64,7 +64,7 @@ Three reconcilers, each owning one CRD:
 For a public release:
 
 ```bash
-helm install podtrace oci://ghcr.io/gma1k/charts/podtrace --version 0.1.0 \
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --create-namespace \
   --set operator.enabled=true
 ```

@@ -34,6 +34,9 @@ kubectl apply -f examples/podtracesession.yaml
 
 Once the chart is installed and a `default` TracerConfig exists pointing at your loaded image:
 
+The report ConfigMap has one `report-<node>.txt` key per node the session ran
+on.
+
 ```sh
 kubectl apply -f examples/diagnose-demo.yaml
 kubectl -n podtrace-demo rollout status deploy/chatty --timeout=60s
@@ -41,5 +44,5 @@ kubectl -n podtrace-demo get podtracesession diag-demo -w      # wait for Comple
 kubectl -n podtrace-demo get podtracesession diag-demo \
   -o jsonpath='{.status.summary}{"\n"}'                        # event counts
 kubectl -n podtrace-demo get cm diag-demo-report \
-  -o jsonpath='{.data.report\.txt}'                            # full report
+  -o jsonpath='{range .data.*}{@}{"\n"}{end}'                  # full report
 ```

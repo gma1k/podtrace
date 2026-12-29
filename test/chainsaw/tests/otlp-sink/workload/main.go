@@ -1,9 +1,10 @@
 // Minimal OTLP/HTTP sink for e2e inspection. It accepts POST /v1/traces and
 // POST /v1/metrics, logs the printable strings found in each protobuf body
 // (span names, metric names and string attribute values are UTF-8 in the wire
-// format), and serves a running tally at /stats.
+// format), and serves a running tally per signal at /stats/traces and
+// /stats/metrics.
 //
-// Assertions should read /stats, not the log. A PodTrace with a broad filter
+// Assertions should read the tally, not the log. A PodTrace with a broad filter
 // produces tens of thousands of span lines, which rotates the far rarer metric
 // lines out of the window `kubectl logs` can read — a test that greps the log
 // then fails for a reason that has nothing to do with the code under test.
@@ -73,57 +74,94 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 
 const maxBodyBytes = 32 << 20
 
-const maxRuns = 4000
+// maxRuns caps the distinct strings kept per signal. A string over the cap is
+// counted in Dropped, so an assertion that something is absent can tell "never
+// sent" from "not kept".
+const maxRuns = 20000
 
-type tally struct {
-	mu       sync.Mutex
-	Requests map[string]int
-	Runs     map[string]bool
+type signalTally struct {
+	Requests int
 	Errors   int
+	Dropped  int
+	Runs     map[string]bool
+}
+
+// tally keeps the signals apart: spans and metrics carry many of the same
+// attribute names, so a shared set would let one signal satisfy an assertion
+// about the other.
+type tally struct {
+	mu      sync.Mutex
+	signals map[string]*signalTally
 }
 
 func newTally() *tally {
-	return &tally{Requests: map[string]int{}, Runs: map[string]bool{}}
+	return &tally{signals: map[string]*signalTally{
+		"traces":  {Runs: map[string]bool{}},
+		"metrics": {Runs: map[string]bool{}},
+	}}
 }
 
 func (t *tally) record(signal string, runs []string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.Requests[signal]++
+	s := t.signals[signal]
+	s.Requests++
 	for _, run := range runs {
-		if len(t.Runs) >= maxRuns {
-			break
+		if s.Runs[run] {
+			continue
 		}
-		t.Runs[run] = true
+		if len(s.Runs) >= maxRuns {
+			s.Dropped++
+			continue
+		}
+		s.Runs[run] = true
 	}
 }
 
-func (t *tally) failed() {
+func (t *tally) failed(signal string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.Errors++
+	t.signals[signal].Errors++
 }
 
-func (t *tally) snapshot() map[string]any {
+func (t *tally) snapshot(signal string) map[string]any {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	requests := map[string]int{}
-	for k, v := range t.Requests {
-		requests[k] = v
-	}
-	runs := make([]string, 0, len(t.Runs))
-	for r := range t.Runs {
+	s := t.signals[signal]
+	runs := make([]string, 0, len(s.Runs))
+	for r := range s.Runs {
 		runs = append(runs, r)
 	}
 	sort.Strings(runs)
-	return map[string]any{"requests": requests, "runs": runs, "errors": t.Errors}
+	return map[string]any{"requests": s.Requests, "errors": s.Errors, "dropped": s.Dropped, "runs": runs}
+}
+
+func serveStats(t *tally, signal string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(t.snapshot(signal)); err != nil {
+			fmt.Fprintln(os.Stderr, "stats encode error:", err)
+		}
+	}
+}
+
+func newMux(t *tally) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/traces", logSignal(t, "traces", "OTLP:"))
+	mux.HandleFunc("/v1/metrics", logSignal(t, "metrics", "OTLPMETRIC:"))
+	mux.HandleFunc("/stats/traces", serveStats(t, "traces"))
+	mux.HandleFunc("/stats/metrics", serveStats(t, "metrics"))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
 }
 
 func logSignal(t *tally, signal, prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := readBody(w, r)
 		if err != nil {
-			t.failed()
+			t.failed(signal)
 			fmt.Fprintln(os.Stderr, prefix, "read error:", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -138,22 +176,11 @@ func logSignal(t *tally, signal, prefix string) http.HandlerFunc {
 }
 
 func main() {
-	t := newTally()
-	http.HandleFunc("/v1/traces", logSignal(t, "traces", "OTLP:"))
-	http.HandleFunc("/v1/metrics", logSignal(t, "metrics", "OTLPMETRIC:"))
-	http.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(t.snapshot()); err != nil {
-			fmt.Fprintln(os.Stderr, "stats encode error:", err)
-		}
-	})
-	http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
 	addr := ":4318"
 	fmt.Fprintln(os.Stderr, "otlp-sink listening on", addr)
 	server := &http.Server{
 		Addr:              addr,
+		Handler:           newMux(newTally()),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

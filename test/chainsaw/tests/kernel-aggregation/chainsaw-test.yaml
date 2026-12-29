@@ -14,7 +14,8 @@ spec:
     the map on a live kernel, that draining it produces the same series a
     scrape saw before, or that the service map survives the ring-buffer
     bypass — the whole point of which is that there are no events left to
-    derive edges from.
+    derive edges from. The text format a scrape gets here carries no native
+    histogram, so their schema is left to the workloadmetrics unit tests.
 
     Steps:
       1. Enable the plane with kernelAggregation on the TracerConfig.
@@ -22,8 +23,9 @@ spec:
       3. Run a workload that generates traffic.
       4. Scrape an agent and assert:
          - workload series exist and carry the expected identity
-         - latency histograms arrive as native histograms at schema 3
+         - a latency histogram carries a non-zero sum
          - the service map still has edges, resolved to a Service name
+         - nothing carries the excluded namespace
          - rows are being attributed, not counted as unattributed
       5. Author a PodTrace and confirm the event path switches back on.
   timeouts:
@@ -133,25 +135,29 @@ spec:
               scraper=$(kubectl -n kernel-agg-app get pod \
                 -l app=metrics-scraper -o jsonpath='{.items[0].metadata.name}')
 
+              # Every agent has to answer: a silent one would make each check
+              # below that something is absent pass without looking.
               scrape() {
-                for ip in $(kubectl -n podtrace-system get pod \
-                              -l podtrace.io/component=agent \
-                              -o jsonpath='{range .items[*]}{.status.podIP} {end}'); do
-                  kubectl -n kernel-agg-app exec "${scraper}" -c curl -- \
-                    curl -sS --max-time 10 "http://${ip}:9090/metrics" 2>/dev/null || true
-                done
+                sh ../../lib/scrape-agent-metrics.sh kernel-agg-app "${scraper}" curl
               }
 
+              edge='^podtrace_workload_edge_.*target_namespace="kernel-agg-app".*target_service="shop-checkout"'
+
+              has_workload=0 has_dns=0 has_bytes=0 has_edges=0
               found=""
               for attempt in $(seq 1 40); do
-                out=$(scrape || true)
+                if ! out=$(scrape); then
+                  echo "attempt ${attempt}: not every agent answered"
+                  sleep 5
+                  continue
+                fi
                 has_workload=$(printf '%s' "${out}" | grep -c 'workload="shop-checkout"' || true)
                 has_dns=$(printf '%s' "${out}" \
                   | grep '^podtrace_workload_dns_latency_seconds_sum' \
                   | grep 'namespace="kernel-agg-app"' \
                   | awk '{ if ($2 + 0 > 0) print }' | wc -l)
                 has_bytes=$(printf '%s' "${out}" | grep -c 'podtrace_workload_network_bytes_total.*workload="shop-checkout"' || true)
-                has_edges=$(printf '%s' "${out}" | grep -c 'podtrace_workload_edge_' || true)
+                has_edges=$(printf '%s' "${out}" | grep -c "${edge}" || true)
                 if [ "${has_workload}" -gt 0 ] && [ "${has_dns}" -gt 0 ] \
                    && [ "${has_bytes}" -gt 0 ] && [ "${has_edges}" -gt 0 ]; then
                   found="${out}"
@@ -189,8 +195,9 @@ spec:
                 fail=1
               fi
 
-              if ! printf '%s' "${found}" | grep -q 'podtrace_workload_edge_'; then
-                echo "FAIL: the service map went dark under the ring-buffer bypass"
+              if ! printf '%s' "${found}" | grep -q "${edge}"; then
+                echo "FAIL: no edge to the shop-checkout Service; the service map went dark under the ring-buffer bypass"
+                printf '%s' "${found}" | grep '^podtrace_workload_edge_' | head -4 || true
                 fail=1
               fi
 

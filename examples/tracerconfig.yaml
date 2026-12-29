@@ -10,8 +10,9 @@ spec:
   systemNamespace: podtrace-system
   # Cap privileged Job pods per node to protect scheduling capacity.
   maxConcurrentSessionsPerNode: 2
-  # BTFMode=auto prefers host /sys/kernel/btf/vmlinux, falls back to the
-  # stub types embedded in the image. Use "host" to hard-require BTF.
+  # auto reads the node's /sys/kernel/btf/vmlinux; without it the agent stays
+  # NotReady (btf_unavailable). For a kernel built without BTF, use "file"
+  # with btfSource.
   btfMode: auto
 
   agent:

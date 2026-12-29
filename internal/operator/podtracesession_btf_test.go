@@ -39,8 +39,8 @@ func TestASessionJobReceivesTheSuppliedBTF(t *testing.T) {
 	if !ok || got != "/etc/podtrace/btf/vmlinux.btf" {
 		t.Errorf("PODTRACE_BTF_FILE = %q (set=%v).\n\nThe session Job loads its own BPF "+
 			"collection, so btfMode=file has to reach it too. Without this the agent works "+
-			"on a BTF-less node while every session against that node falls back to stub "+
-			"types -- a half-configured cluster is worse than an unconfigured one.", got, ok)
+			"on a BTF-less node while every session against that node fails to load "+
+			"-- a half-configured cluster is worse than an unconfigured one.", got, ok)
 	}
 	if _, ok := mountNamed(main, "btf-file"); !ok {
 		t.Error("no btf-file mount; the env var points at a path that does not exist")

@@ -6,3 +6,12 @@ metadata:
     podtrace.io/managed-by: podtrace-operator
     podtrace.io/component: exporter-bundle
     podtrace.io/exporter-config: lifecycle-otlp
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  namespace: podtrace-system
+  labels:
+    podtrace.io/managed-by: podtrace-operator
+    podtrace.io/component: exporter-bundle
+    podtrace.io/exporter-config: lifecycle-otlp

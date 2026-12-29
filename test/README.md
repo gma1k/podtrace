@@ -43,7 +43,8 @@ Run all tests automatically:
 - `test-pods.yaml` - Kubernetes manifests for test pods
 - `setup-test-pods.sh` - Script to create test environment
 - `cleanup-test-pods.sh` - Script to clean up test environment
-- `run-tests.sh` - Automated test runner
+- `run-tests.sh` - Automated test runner; exits non-zero when a test fails
 - `quick-test.sh` - Quick test script
 - `test-debug.sh` - Debug test script
 - `test-cpu-usage.sh` - CPU usage test script
+- `pool-test-pod.yaml` - Connection-pool workload; its header shows how to build the image from `pool-test/`

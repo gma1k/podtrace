@@ -4,7 +4,7 @@
 
 | AMI / Node type | Kernel | cgroup | Runtime | BPF kprobes | BTF |
 |-----------------|--------|--------|---------|:-----------:|:---:|
-| Amazon Linux 2 (AL2) | 5.10 | v1 or v2 | containerd | ✅ | ✅ |
+| Amazon Linux 2 (AL2) | 5.10 ([5.15 needed](compatibility.md#hard-requirement-515)) | v1 or v2 | containerd | ❌ | ✅ |
 | Amazon Linux 2023 (AL2023) | 6.1 | v2 | containerd | ✅ | ✅ |
 | Bottlerocket | 5.15+ | v2 | containerd | ✅ | ✅ |
 | Ubuntu 20.04 (community) | 5.15 | v2 | containerd | ✅ | ✅ |
@@ -18,7 +18,7 @@
 For most EKS deployments, install the published Helm chart:
 
 ```bash
-helm install podtrace oci://ghcr.io/gma1k/charts/podtrace --version 0.1.0 \
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
   --namespace podtrace-system --create-namespace \
   --set operator.enabled=true
 ```
@@ -41,13 +41,7 @@ EKS nodes use containerd. All standard paths are tried automatically:
 - `/var/run/containerd/containerd.sock` (AL2 legacy)
 - `/run/dockershim.sock` (Bottlerocket host container proxy, older versions)
 
-For Bottlerocket, podtrace is typically run in the **admin container** or via
-the **control container** where the host filesystem is mounted. Set:
-
-```bash
-export PODTRACE_CRI_ENDPOINT=unix:///run/containerd/containerd.sock
-export PODTRACE_CGROUP_BASE=/sys/fs/cgroup
-```
+If a node uses another socket, name it with `PODTRACE_CRI_ENDPOINT`.
 
 ## Cgroup layout
 
@@ -67,63 +61,26 @@ export PODTRACE_CGROUP_BASE=/sys/fs/cgroup
 podtrace auto-detects the kubelet `--cgroup-driver` from the process cmdline
 and adjusts search candidates accordingly.
 
-## DaemonSet deployment (EKS)
+## How the agent runs
 
-```yaml
-apiVersion: apps/v1
-kind: DaemonSet
-metadata:
-  name: podtrace
-spec:
-  template:
-    spec:
-      hostPID: true
-      hostNetwork: true
-      containers:
-      - name: podtrace
-        image: your-registry/podtrace:latest
-        securityContext:
-          capabilities:
-            add: [BPF, SYS_ADMIN, SYS_RESOURCE, NET_ADMIN]
-        volumeMounts:
-        - name: sys-fs-cgroup
-          mountPath: /sys/fs/cgroup
-          readOnly: true
-        - name: proc
-          mountPath: /proc
-          readOnly: true
-        - name: cri-sock
-          mountPath: /run/containerd/containerd.sock
-        env:
-        - name: PODTRACE_CGROUP_BASE
-          value: /sys/fs/cgroup
-        - name: PODTRACE_PROC_BASE
-          value: /proc
-      volumes:
-      - name: sys-fs-cgroup
-        hostPath:
-          path: /sys/fs/cgroup
-      - name: proc
-        hostPath:
-          path: /proc
-      - name: cri-sock
-        hostPath:
-          path: /run/containerd/containerd.sock
-          type: Socket
-```
+The chart deploys the agent DaemonSet, so there is no manifest to write by
+hand. The operator renders it with `hostPID`, `runAsUser: 0` and the six
+capabilities it needs (`BPF`, `SYS_ADMIN`, `PERFMON`, `SYS_RESOURCE`,
+`NET_ADMIN`, `SYS_PTRACE`), without `privileged: true`, `hostNetwork` or the
+container runtime socket. Its ServiceAccount token gives it the Kubernetes API
+access it needs; no cloud identity is involved. Node placement is
+`agent.nodeSelector`, `agent.tolerations` and `agent.affinity` in the chart
+values.
+
+To run the CLI from a pod of your own, see
+[Running in Kubernetes](installation.md#running-in-kubernetes).
 
 ## Bottlerocket specifics
 
-Bottlerocket uses an immutable OS. To run podtrace:
-
-1. Enable the **admin container** in Bottlerocket user data:
-   ```toml
-   [settings.host-containers.admin]
-   enabled = true
-   ```
-2. Enter the admin container: `apiclient exec admin`
-3. Run podtrace with host mounts (`hostPID: true`, `hostNetwork: true`).
-4. Set `PODTRACE_CRI_ENDPOINT=unix:///run/containerd/containerd.sock`.
+Bottlerocket's root filesystem is immutable, which does not affect podtrace:
+the agent and the pod `kubectl podtrace` starts bring their own binary and
+only read the node's `/proc`, cgroup and tracing filesystems. The admin
+container is not needed.
 
 ## Known issues
 

@@ -280,8 +280,9 @@ victim namespace.
 ## Multi-node behaviour
 
 If matched pods land on N nodes, the session controller produces one
-Job per node. The Job's `--pod-namespace` and `--pod-name` filters are
-seeded from the per-node subset of the match. So a session with
+Job per node. The Job gets the session's selector (`--pod-selector` with
+`--all-in-namespace` and the resolved `--namespaces`) and any `podRefs` as
+`--pods`, and traces the matches on its own node. So a session with
 `namespaceSelector: tier=prod` that matches 5 pods spread across 3
 nodes produces 3 Jobs, each tracing its local 1-2 pods. See
 [crd-podtracesession.md](crd-podtracesession.md#multi-node-behavior)

@@ -66,179 +66,109 @@ mode by default on all RHEL-based OpenShift nodes.
 | Kernel | RHEL 9 (5.14) ⚠️ unverified: it loads only if the kernel backports the 5.15 BPF attach cookie ([hard requirement](compatibility.md#hard-requirement-515)); RHEL 8 (4.18) ❌. Mainline `bpf_loop` = 5.17+; older kernels auto-run core L4 only |
 | BTF | ✅ (RHEL 9 kernel), partial (RHEL 8) |
 
-## Prerequisites
+## Install with Helm
 
-### RBAC — ClusterRole for pod resolution
-
-podtrace needs to GET pods across namespaces. Create a `ClusterRole` and bind
-it to the DaemonSet service account:
-
-```yaml
-apiVersion rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: podtrace
-rules:
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["get", "list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: podtrace
-subjects:
-- kind: ServiceAccount
-  name: podtrace
-  namespace: podtrace
-roleRef:
-  kind: ClusterRole
-  name: podtrace
-  apiGroup: rbac.authorization.k8s.io
+```bash
+oc create namespace podtrace-system
+oc label namespace podtrace-system pod-security.kubernetes.io/enforce=privileged
 ```
 
-Without this, attempting to trace a pod in a namespace the service account
-cannot GET will return `pods "..." not found` (OpenShift returns 404 instead
-of 403 to avoid leaking resource existence).
+Create the [Security Context Constraints](#security-context-constraints) below,
+then install the chart:
+
+```bash
+helm install podtrace oci://ghcr.io/gma1k/charts/podtrace \
+  --namespace podtrace-system \
+  --set operator.enabled=true
+```
+
+The chart and the operator create the ServiceAccounts and RBAC, including read
+access to pods. The CLI uses your own account: OpenShift answers
+`pods "..." not found` for a pod in a namespace you cannot read, rather than
+`forbidden`, to avoid leaking that it exists.
 
 ## CRI socket
 
-CRI-O sockets tried automatically (in order):
+The agent and session Jobs find a container's cgroup by scanning the node's
+cgroup filesystem, so they need no runtime socket. The pod that
+`kubectl podtrace` starts also mounts the directory of the CRI-O socket, and
+tries in order:
 
 - `/run/crio/crio.sock`
 - `/var/run/crio/crio.sock`
-
-The DaemonSet **must** mount the host CRI-O socket (see DaemonSet YAML below).
-Without the mount, all three cgroup resolution methods fail silently and the
-error `cgroup path not found for container <id>` is returned.
 
 Override with: `PODTRACE_CRI_ENDPOINT=unix:///run/crio/crio.sock`
 
 ## SELinux
 
-podtrace detects SELinux enforcing mode at startup and logs a warning. To allow
-BPF operations, either:
+podtrace detects SELinux enforcing mode at startup and logs a warning. The
+default container type may not use BPF. The Security Context Constraints below
+run podtrace's pods as `spc_t`, which SELinux does not confine.
 
-**Option A — Create a BPF audit policy module (preferred):**
+To keep them confined, set `seLinuxContext` to `type: RunAsAny` instead and
+load a policy module built from the denials:
 
 ```bash
-# Run podtrace once to generate AVC denials, then:
-ausearch -c podtrace --raw | audit2allow -M podtrace-bpf
+# Run podtrace once to generate AVC denials, then on the node:
+ausearch -m avc -c podtrace --raw | audit2allow -M podtrace-bpf
 semodule -i podtrace-bpf.pp
-```
-
-**Option B — Use privileged SCC:**
-
-```yaml
-# Allow the podtrace service account to use the privileged SCC:
-oc adm policy add-scc-to-user privileged -z podtrace -n podtrace
 ```
 
 ## Security Context Constraints
 
-Create a dedicated SCC for podtrace to avoid granting full `privileged`:
+These grant exactly what the agent and session pods ask for, rather than the
+`privileged` SCC. They follow the pod specs the operator renders and have not
+been tried on an OpenShift cluster yet:
 
 ```yaml
 apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata:
-  name: podtrace-scc
+  name: podtrace
 allowPrivilegedContainer: false
+allowPrivilegeEscalation: false
 allowHostPID: true
-allowHostNetwork: true
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPorts: false
+allowHostDirVolumePlugin: true
+readOnlyRootFilesystem: false
 allowedCapabilities:
 - BPF
 - SYS_ADMIN
+- PERFMON
 - SYS_RESOURCE
 - NET_ADMIN
+- SYS_PTRACE
 runAsUser:
   type: RunAsAny
 seLinuxContext:
+  type: MustRunAs
+  seLinuxOptions:
+    type: spc_t
+fsGroup:
   type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+seccompProfiles:
+- runtime/default
 volumes:
 - hostPath
 - configMap
 - secret
+- emptyDir
+- projected
 ```
 
-Apply:
+Every session gets a ServiceAccount of its own, so grant the constraints to
+all ServiceAccounts in the namespace and keep other workloads out of it. The
+operator itself is unprivileged and runs under `nonroot-v2`:
 
 ```bash
 oc apply -f podtrace-scc.yaml
-oc adm policy add-scc-to-user podtrace-scc -z podtrace -n podtrace
+oc adm policy add-scc-to-group podtrace system:serviceaccounts:podtrace-system
+oc adm policy add-scc-to-user nonroot-v2 -z podtrace-operator -n podtrace-system
 ```
-
-## DaemonSet deployment
-
-```yaml
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: podtrace
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: podtrace
-  namespace: podtrace
----
-apiVersion: apps/v1
-kind: DaemonSet
-metadata:
-  name: podtrace
-  namespace: podtrace
-spec:
-  selector:
-    matchLabels:
-      app: podtrace
-  template:
-    metadata:
-      labels:
-        app: podtrace
-    spec:
-      serviceAccountName: podtrace
-      hostPID: true        # required: /proc fallback needs host process namespace
-      hostNetwork: true
-      containers:
-      - name: podtrace
-        image: your-registry/podtrace:latest
-        securityContext:
-          capabilities:
-            add: [BPF, SYS_ADMIN, SYS_RESOURCE, NET_ADMIN]
-          seLinuxOptions:
-            type: spc_t   # super-privileged container type — bypasses SELinux checks
-        volumeMounts:
-        - name: crio-sock
-          mountPath: /run/crio/crio.sock   # required: CRI-O socket for cgroup resolution
-        - name: sys-fs-cgroup
-          mountPath: /sys/fs/cgroup
-          readOnly: true
-        - name: proc
-          mountPath: /proc
-          readOnly: true
-        env:
-        - name: PODTRACE_CGROUP_BASE
-          value: /sys/fs/cgroup
-        - name: PODTRACE_PROC_BASE
-          value: /proc
-        - name: PODTRACE_CRI_ENDPOINT
-          value: unix:///run/crio/crio.sock
-      volumes:
-      - name: crio-sock
-        hostPath:
-          path: /run/crio/crio.sock
-          type: Socket
-      - name: sys-fs-cgroup
-        hostPath:
-          path: /sys/fs/cgroup
-      - name: proc
-        hostPath:
-          path: /proc
-```
-
-> **Note:** `hostPID: true` is required for the `/proc`-based cgroup fallback
-> to see container processes. Without it, only the CRI-O socket and cgroup
-> filesystem scan methods work.
 
 ## Cgroup resolution on OpenShift
 
@@ -278,15 +208,15 @@ PODTRACE_CRI_CGROUP_FIELDS=linux.cgroupsPath,cgroupDirectory
 - **BTF on RHEL 8**: not available by default; install `kernel-devel` and use
   `PODTRACE_BTF_FILE` to point to a matching BTF file.
 - **Cross-node tracing**: podtrace traces processes on the node where it runs.
-  To trace a pod, the podtrace DaemonSet pod must be on the same node. Use
-  node selectors or target the correct DaemonSet pod directly.
+  The agent runs on every node, and the CLI starts its pod on the traced pod's
+  node.
 
 ## Troubleshooting
 
 | Error | Cause | Fix |
 |---|---|---|
-| `pods "..." not found` | RBAC: service account cannot GET pods in that namespace | Apply the ClusterRole above |
-| `cgroup path not found for container <id>` | CRI-O socket not mounted, or cgroup fs not mounted | Add `crio-sock` and `sys-fs-cgroup` volume mounts |
-| `CRI endpoint not found` | Socket path wrong or not mounted | Set `PODTRACE_CRI_ENDPOINT` and mount the socket |
-| `operation not permitted` (BPF) | Missing capabilities or wrong SCC | Apply `podtrace-scc` and add capabilities |
-| SELinux AVC denial | SELinux blocking BPF syscalls | Create audit2allow policy or use `spc_t` |
+| `pods "..." not found` | RBAC: your account cannot GET pods in that namespace | Ask for `view` on that namespace |
+| `cgroup path not found for container <id>` | The container is gone, or its runtime reports the path in another field | Check the pod is running, then see [Cgroup resolution](#cgroup-resolution-on-openshift) |
+| `CRI endpoint not found` | The node's runtime uses another socket path | Set `PODTRACE_CRI_ENDPOINT` to it |
+| `operation not permitted` (BPF) | Missing capabilities or wrong SCC | Apply the `podtrace` SCC above |
+| SELinux AVC denial | SELinux blocking BPF syscalls | Use the `spc_t` SCC above, or an audit2allow policy |

@@ -12,6 +12,7 @@ import (
 	"github.com/cilium/ebpf/features"
 	"go.uber.org/zap"
 
+	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/logger"
 )
 
@@ -71,15 +72,18 @@ func CheckRequirements() error {
 
 	logger.Debug("Kernel version check passed", zap.String("kernel", kv.String()))
 
-	if !btfAvailable() {
+	switch {
+	case config.BTFFilePath != "":
+		logger.Debug("BTF supplied from a file", zap.String("path", config.BTFFilePath))
+	case !btfAvailable():
 		logger.Warn(
-			"Kernel BTF not found at /sys/kernel/btf/vmlinux; podtrace will attempt " +
-				"to load eBPF programs without CO-RE type information.\n" +
+			"Kernel BTF not found at /sys/kernel/btf/vmlinux; the eBPF programs cannot " +
+				"load without BTF for this kernel.\n" +
 				"  On Debian/Ubuntu: sudo apt-get install linux-image-$(uname -r)-dbgsym  (or use kernel >=5.15 from a standard repo)\n" +
 				"  On RHEL/CentOS: sudo dnf install kernel-devel\n" +
 				"  On Talos: BTF is built-in for all official Talos kernels; check your Talos version.\n" +
 				"  Alternatively, supply a BTF file via PODTRACE_BTF_FILE=/path/to/vmlinux")
-	} else {
+	default:
 		logger.Debug("BTF available", zap.String("path", "/sys/kernel/btf/vmlinux"))
 	}
 

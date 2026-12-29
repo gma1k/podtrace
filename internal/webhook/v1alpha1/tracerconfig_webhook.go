@@ -96,8 +96,8 @@ func warnOnUnimplementedBTFMode(tc *podtracev1alpha1.TracerConfig) admission.War
 	return admission.Warnings{
 		"spec.btfMode=embedded is deprecated and does nothing: the agent resolves BTF from " +
 			"the host exactly as it does for \"auto\", and no BTF is shipped in the image. On " +
-			"a node without /sys/kernel/btf/vmlinux the agent falls back to its stub types " +
-			"rather than to an embedded blob. Use btfMode=file with spec.btfSource to supply " +
+			"a node without /sys/kernel/btf/vmlinux the agent cannot load its programs and stays " +
+			"NotReady (btf_unavailable). Use btfMode=file with spec.btfSource to supply " +
 			"a BTF blob for that kernel; see docs/crd-tracerconfig.md.",
 	}
 }

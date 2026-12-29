@@ -173,7 +173,6 @@ func buildAgentDaemonSetSpec(tc *podtracev1alpha1.TracerConfig, systemNS string)
 					ReadinessProbe: agentReadinessProbe(),
 					VolumeMounts: append([]corev1.VolumeMount{
 						{Name: "bpf", MountPath: "/sys/fs/bpf", MountPropagation: mountPropagationHostToContainer()},
-						{Name: "btf", MountPath: "/sys/kernel/btf", ReadOnly: true},
 						{Name: "proc", MountPath: "/host/proc", ReadOnly: true},
 						{Name: "cgroup", MountPath: "/sys/fs/cgroup", ReadOnly: true},
 						{Name: "debugfs", MountPath: "/sys/kernel/debug", ReadOnly: true},
@@ -182,7 +181,6 @@ func buildAgentDaemonSetSpec(tc *podtracev1alpha1.TracerConfig, systemNS string)
 				}},
 				Volumes: append([]corev1.Volume{
 					{Name: "bpf", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/bpf", Type: &hostPathType}}},
-					{Name: "btf", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/btf", Type: &hostPathType}}},
 					{Name: "proc", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/proc", Type: &hostPathType}}},
 					{Name: "cgroup", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/fs/cgroup", Type: &hostPathType}}},
 					{Name: "debugfs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/sys/kernel/debug", Type: &hostPathType}}},
@@ -274,6 +272,11 @@ const btfFileMountDir = "/etc/podtrace/btf"
 
 // btfFileWiring translates btfMode "file" into the mount and the environment
 // variable the tracer already consumes.
+//
+// The kernel's own BTF needs no mount: every container's /sys already has
+// /sys/kernel/btf. A hostPath for it would keep the pod from starting on a
+// kernel built without BTF, where the directory does not exist, which is the
+// one kernel btfMode "file" is for.
 func btfFileWiring(tc *podtracev1alpha1.TracerConfig) ([]corev1.EnvVar, []corev1.Volume, []corev1.VolumeMount) {
 	if tc == nil || tc.Spec.BTFMode != podtracev1alpha1.BTFModeFile || tc.Spec.BTFSource == nil {
 		return nil, nil, nil

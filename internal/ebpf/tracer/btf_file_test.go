@@ -24,8 +24,8 @@ func TestANamedBTFFileThatIsMissingIsAnError(t *testing.T) {
 	spec, err := kernelTypesFromFile(path)
 	if err == nil {
 		t.Fatal("a missing blob resolved without error.\n\nbtfMode=file is only set on a " +
-			"node whose kernel carries no BTF, so falling back leaves the agent relocating " +
-			"against stub types while reporting healthy -- exactly what btfMode=embedded did.")
+			"node whose kernel carries no BTF, so falling back to host BTF hides the real " +
+			"problem behind a second failure.")
 	}
 	if spec != nil {
 		t.Error("a spec was returned alongside the error")

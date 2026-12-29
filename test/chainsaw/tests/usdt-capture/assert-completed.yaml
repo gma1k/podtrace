@@ -4,4 +4,4 @@ metadata:
   name: usdt-session
 status:
   state: Completed
-  (summary.totalEvents > `0`): true
+  (summary.eventsByFilter.usdt > `0`): true
