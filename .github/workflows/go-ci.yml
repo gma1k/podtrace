@@ -325,10 +325,11 @@ jobs:
           status=$?
           set -e
           echo "${output}"
+          delimiter="CRDCOMPAT_$(openssl rand -hex 16)"
           {
-            echo "report<<CRDCOMPAT"
+            echo "report<<${delimiter}"
             echo "${output}"
-            echo "CRDCOMPAT"
+            echo "${delimiter}"
           } >> "$GITHUB_OUTPUT"
           echo "status=${status}" >> "$GITHUB_OUTPUT"
           if [ "${status}" -gt 1 ]; then

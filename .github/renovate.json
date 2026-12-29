@@ -32,6 +32,11 @@
       "before 5am on monday"
     ]
   },
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^\\.github/python-tools/[^/]+\\.txt$/"
+    ]
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -61,12 +66,13 @@
     },
     {
       "customType": "regex",
-      "description": "Track name:tag@sha256 image pins that no built-in manager reads: chainsaw manifests and the chainsaw preload list, the verifier kernel images in ebpf-build, the quickstart sample, examples, docs snippets, scripts and the kind node image in the composite actions. Dockerfiles, compose files and chart templates are left to their own managers so nothing is tracked twice.",
+      "description": "Track name:tag@sha256 image pins that no built-in manager reads: chainsaw manifests and the chainsaw preload list, the verifier kernel images in ebpf-build, the BuildKit images in the release workflow, the quickstart sample, examples, docs snippets, scripts and the kind node image in the composite actions. Dockerfiles, compose files and chart templates are left to their own managers so nothing is tracked twice.",
       "managerFilePatterns": [
         "/^test/chainsaw/.+\\.ya?ml$/",
         "/^test/[^/]*pod[^/]*\\.ya?ml$/",
         "/^\\.github/workflows/chainsaw\\.yml$/",
         "/^\\.github/workflows/ebpf-build\\.yml$/",
+        "/^\\.github/workflows/release\\.yml$/",
         "/^deploy/quickstart-sample\\.yaml$/",
         "/^examples/.+\\.ya?ml$/",
         "/^docs/.+\\.md$/",
@@ -177,17 +183,6 @@
       "depNameTemplate": "helm",
       "packageNameTemplate": "helm/helm",
       "datasourceTemplate": "github-releases"
-    },
-    {
-      "customType": "regex",
-      "description": "Track CI tools installed with pipx at a pinned version (semgrep, zizmor); the github-actions manager does not read run steps",
-      "managerFilePatterns": [
-        "/^\\.github/workflows/.+\\.ya?ml$/"
-      ],
-      "matchStrings": [
-        "pipx install (?<depName>[A-Za-z0-9._-]+)==(?<currentValue>[0-9][^\\s]*)"
-      ],
-      "datasourceTemplate": "pypi"
     },
     {
       "customType": "regex",
@@ -373,11 +368,35 @@
         ".github/workflows/**"
       ],
       "matchDatasources": [
-        "pypi",
         "go"
       ],
       "groupName": "ci tools",
       "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "The Python CI tools (semgrep, zizmor) are locked with hashes in .github/python-tools; Renovate bumps the .in file and regenerates the .txt lock with the uv command in its header",
+      "matchManagers": [
+        "pip-compile"
+      ],
+      "groupName": "ci tools",
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "The Dockerfile frontend, BuildKit and the SBOM scanner decide what the signed release image contains, so they move in one reviewed PR, with the same 7-day cooldown as the actions",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "docker/dockerfile",
+        "moby/buildkit",
+        "docker/buildkit-syft-scanner"
+      ],
+      "groupName": "release build images",
+      "minimumReleaseAge": "7 days",
+      "labels": [
+        "dependencies",
+        "container-image"
+      ]
     }
   ]
 }

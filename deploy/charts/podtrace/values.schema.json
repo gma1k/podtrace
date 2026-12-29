@@ -144,7 +144,8 @@
               "type": "boolean"
             },
             "excludeNamespaces": {
-              "type": "array",
+              "description": "Namespaces the metrics plane skips. Null means the system namespace; [] skips nothing.",
+              "type": ["array", "null"],
               "maxItems": 64,
               "items": {
                 "type": "string",
@@ -397,6 +398,15 @@
         "podMonitor": {
           "type": "object",
           "properties": {
+            "extraNamespaces": {
+              "type": "array",
+              "description": "Namespaces of agent fleets outside the system namespace that the PodMonitor also selects.",
+              "items": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              }
+            },
             "enabled": {
               "type": "boolean"
             },

@@ -13,11 +13,24 @@ CLI equivalent (works on any OLM cluster):
 
 ```bash
 oc apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podtrace-system
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: podtrace
+  namespace: podtrace-system
+---
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
   name: podtrace
-  namespace: operators
+  namespace: podtrace-system
 spec:
   channel: stable
   name: podtrace
@@ -28,6 +41,10 @@ EOF
 
 > On non-OpenShift OLM clusters, change `source` to
 > `operatorhubio-catalog` and `sourceNamespace` to `olm`.
+
+The agents and session Jobs run in the namespace the Subscription is in, so
+give podtrace a namespace of its own that admits privileged pods. In another
+namespace, pass it to `kubectl podtrace status --system-namespace <namespace>`.
 
 The rest of this document covers the **manual install path** (Helm
 chart or raw manifests) and OpenShift-specific operational notes
