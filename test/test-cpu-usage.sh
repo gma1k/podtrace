@@ -15,6 +15,8 @@ RED='\033[0;31m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
+failures=0
+
 print_header() {
 	echo -e "${BLUE}=== CPU Usage Functionality Test ===${NC}"
 	echo ""
@@ -66,11 +68,9 @@ wait_for_pods() {
 	return 1
 }
 
-diagnose() {
-	local pod_name="$1" duration="$2"
-	sudo env "KUBECONFIG=${KUBECONFIG}" \
-		"${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" \
-		"${pod_name}" --diagnose "${duration}" 2>&1
+record_failure() {
+	echo -e "${RED}✗ $1${NC}"
+	failures=$((failures + 1))
 }
 
 # The report's process rows: PID 42 (nginx):  1.3% CPU (0.13s / 10.00s)
@@ -80,9 +80,9 @@ test_cpu_section() {
 	local pod_name="$1" output="$2"
 
 	if ! grep -q "^CPU Usage by Process:" <<<"${output}"; then
-		echo -e "${RED}✗ ${pod_name}: no CPU Usage by Process section${NC}"
+		record_failure "${pod_name}: no CPU Usage by Process section"
 		echo "${output}"
-		return 1
+		return
 	fi
 	echo -e "${GREEN}✓ ${pod_name}: CPU Usage by Process section found${NC}"
 	grep -A 15 "^CPU Usage by Process:" <<<"${output}"
@@ -93,8 +93,8 @@ test_processes_listed() {
 
 	count=$(grep -cE "${PROCESS_ROW}" <<<"${output}" || true)
 	if [[ "${count}" -eq 0 ]]; then
-		echo -e "${RED}✗ ${pod_name}: no process has a CPU share${NC}"
-		return 1
+		record_failure "${pod_name}: no process has a CPU share"
+		return
 	fi
 	echo -e "${GREEN}✓ ${pod_name}: ${count} process(es) listed${NC}"
 }
@@ -110,8 +110,8 @@ test_percentages_valid() {
 		grep -oE '[0-9]+(\.[0-9]+)?% CPU$' |
 		awk -v limit="${limit}" '$1 + 0 > limit { print $1 }' || true)
 	if [[ -n "${invalid}" ]]; then
-		echo -e "${RED}✗ ${pod_name}: above ${limit}%: ${invalid}${NC}"
-		return 1
+		record_failure "${pod_name}: above ${limit}%: ${invalid}"
+		return
 	fi
 	echo -e "${GREEN}✓ ${pod_name}: every percentage is at most ${limit}%${NC}"
 }
@@ -126,7 +126,7 @@ finish() {
 }
 
 main() {
-	local pod_name output failures=0
+	local pod_name output
 
 	print_header
 	check_dependencies
@@ -139,21 +139,19 @@ main() {
 	for pod_name in nginx-test busybox-test; do
 		echo ""
 		echo -e "${BLUE}Tracing ${pod_name}...${NC}"
-		if ! output=$(diagnose "${pod_name}" 15s); then
-			echo -e "${RED}✗ ${pod_name}: podtrace failed${NC}"
+		if ! output=$(sudo env "KUBECONFIG=${KUBECONFIG}" \
+			"${PROJECT_ROOT}/bin/podtrace" -n "${NAMESPACE}" \
+			"${pod_name}" --diagnose 15s 2>&1); then
+			record_failure "${pod_name}: podtrace failed"
 			echo "${output}"
-			failures=$((failures + 1))
 			continue
 		fi
-		test_cpu_section "${pod_name}" "${output}" ||
-			failures=$((failures + 1))
-		test_percentages_valid "${pod_name}" "${output}" ||
-			failures=$((failures + 1))
+		test_cpu_section "${pod_name}" "${output}"
+		test_percentages_valid "${pod_name}" "${output}"
 		# nginx may well be idle; the busybox pod runs a command every
 		# few seconds.
 		if [[ "${pod_name}" == busybox-test ]]; then
-			test_processes_listed "${pod_name}" "${output}" ||
-				failures=$((failures + 1))
+			test_processes_listed "${pod_name}" "${output}"
 		fi
 	done
 

@@ -81,14 +81,14 @@ run_test() {
 
 cleanup_test_environment() {
 	echo -e "${YELLOW}[4/4] Cleaning up...${NC}"
-	"${SCRIPT_DIR}/cleanup-test-pods.sh" >/dev/null 2>&1
+	"${SCRIPT_DIR}/cleanup-test-pods.sh" >/dev/null 2>&1 || true
 	echo ""
 }
 
 # Runs on every exit, so an aborted run leaves no test pods behind either.
 finish() {
 	local status=$?
-	cleanup_test_environment || true
+	cleanup_test_environment
 	remove_e2e_kubeconfig
 	exit "${status}"
 }
