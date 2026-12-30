@@ -22,6 +22,9 @@ func TestLoadPodtrace_ExplicitPathIsStrict(t *testing.T) {
 }
 
 func TestLoadPodtrace_DefaultPathFallsBackToEmbedded(t *testing.T) {
+	if len(embeddedObject) == 0 {
+		t.Skip("this build has no embedded object to fall back to (run with -tags embed_bpf)")
+	}
 	originalPath := config.BPFObjectPath
 	defer func() { config.BPFObjectPath = originalPath }()
 
@@ -39,7 +42,7 @@ func TestLoadPodtrace_DefaultPathFallsBackToEmbedded(t *testing.T) {
 	config.BPFObjectPath = config.DefaultBPFObjectPath()
 	spec, err := LoadPodtrace()
 	if err != nil {
-		t.Skipf("BPF object not available in test environment: %v", err)
+		t.Fatalf("LoadPodtrace fell back to no object: %v", err)
 	}
 	if spec == nil {
 		t.Fatalf("expected non-nil spec from embedded fallback")

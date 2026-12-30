@@ -112,6 +112,24 @@ func TestCRDCompatExitCodesReachTheWorkflow(t *testing.T) {
 	}
 }
 
+func TestUnitTestsRunWithoutShortMode(t *testing.T) {
+	run := findStep(t, readWorkflow(t, "go-ci.yml").Jobs["build-and-test"], "Run unit tests").Run
+	if strings.Contains(run, "-short") {
+		t.Error("the unit tests run with -short, which skips the CLI mode tests")
+	}
+}
+
+func TestKernelTestsRunInCIAndCannotSkip(t *testing.T) {
+	run := findStep(t, readWorkflow(t, "ebpf-build.yml").Jobs["build-ebpf"], "Run BPF object and kernel tests").Run
+	if !strings.Contains(run, "make test-bpf-kernel") {
+		t.Errorf("the kernel tests are not run: %q", run)
+	}
+	recipe := regexp.MustCompile(`(?m)^test-bpf-kernel:.*\n(?:\t.*\n)+`).FindString(string(readRepoFile(t, "Makefile")))
+	if strings.Count(recipe, "PODTRACE_REQUIRE_BPF_TESTS=1") != 2 {
+		t.Errorf("test-bpf-kernel lets tests skip when BPF is unavailable:\n%s", recipe)
+	}
+}
+
 func TestMakefileToolsArePinnedToVersions(t *testing.T) {
 	raw := string(readRepoFile(t, "Makefile"))
 	for _, m := range regexp.MustCompile(`go install (\S+)@(\S+)`).FindAllStringSubmatch(raw, -1) {

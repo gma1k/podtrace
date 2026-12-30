@@ -17,6 +17,7 @@ import (
 
 	"github.com/cilium/ebpf/link"
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/ebpf/cache"
 	"github.com/gma1k/podtrace/internal/ebpf/filter"
 	"github.com/gma1k/podtrace/internal/ebpf/probes"
@@ -367,9 +368,13 @@ func TestTracer_Start_WithRealEBPF(t *testing.T) {
 		t.Skip("Skipping eBPF integration test in short mode")
 	}
 
+	original := config.BPFObjectPath
+	t.Cleanup(func() { config.BPFObjectPath = original })
+	config.BPFObjectPath = compiledObjectPath(t)
+
 	tracer, err := NewTracer()
 	if err != nil {
-		t.Skipf("Skipping test - eBPF not available: %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot load the podtrace object here (needs root): %v", err)
 		return
 	}
 	defer func() { _ = tracer.Stop() }()

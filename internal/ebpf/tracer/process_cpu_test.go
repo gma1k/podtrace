@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
+
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 func TestProcessCPUWithoutACollection(t *testing.T) {
@@ -23,7 +25,7 @@ func TestProcessCPUWithoutACollection(t *testing.T) {
 func TestDrainProcessCPUReadsAndClears(t *testing.T) {
 	m, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 8})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	defer func() { _ = m.Close() }()
 	for pid, ns := range map[uint32]uint64{100: 4_000_000, 200: 0, 300: 7} {

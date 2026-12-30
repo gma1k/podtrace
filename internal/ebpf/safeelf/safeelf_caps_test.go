@@ -5,6 +5,8 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -67,9 +69,18 @@ func TestSectionData_ReadsRealSection(t *testing.T) {
 }
 
 func TestSymbolTablesOfARealELFAreWithinCap(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Skipf("cannot find test executable: %v", err)
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not available")
+	}
+	dir := t.TempDir()
+	source, exe := filepath.Join(dir, "main.go"), filepath.Join(dir, "main")
+	if err := os.WriteFile(source, []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", exe, source)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOOS=linux")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
 	}
 	f, err := Open(exe)
 	if err != nil {
@@ -78,10 +89,10 @@ func TestSymbolTablesOfARealELFAreWithinCap(t *testing.T) {
 	defer func() { _ = f.Close() }()
 
 	if f.SectionByType(elf.SHT_SYMTAB) == nil {
-		t.Skip("test binary has no symbol table to assert on")
+		t.Fatal("the built binary has no symbol table")
 	}
 	if !SymbolTableWithinCap(f.File, elf.SHT_SYMTAB) || !SymbolTablesWithinCap(f.File) {
-		t.Error("the test binary's symbol tables were judged too large")
+		t.Error("the binary's symbol tables were judged too large")
 	}
 }
 

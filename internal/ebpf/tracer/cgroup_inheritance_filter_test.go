@@ -7,6 +7,7 @@ import (
 
 	"github.com/cilium/ebpf"
 
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -14,7 +15,7 @@ func inheritedMapTracer(t *testing.T, children map[uint64]uint64) *Tracer {
 	t.Helper()
 	inherited, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 8})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	for child, parent := range children {
 		if err := inherited.Put(child, parent); err != nil {

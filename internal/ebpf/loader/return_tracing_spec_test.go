@@ -6,6 +6,7 @@ import (
 	"github.com/cilium/ebpf"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/ebpf/probes"
 )
 
@@ -15,7 +16,7 @@ func TestEveryFexitBuildReturnsFromTheSameFunctionAsItsKretprobe(t *testing.T) {
 	config.BPFObjectPath = findBPFObjectPath()
 	spec, err := LoadPodtrace()
 	if err != nil {
-		t.Skipf("BPF object not built in this environment: %v", err)
+		bpftest.SkipUnlessRequired(t, "BPF object not built in this environment: %v", err)
 	}
 	for kret, fexit := range probes.ReturnTracingPairs() {
 		k, f := spec.Programs[kret], spec.Programs[fexit]

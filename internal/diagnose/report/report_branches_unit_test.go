@@ -197,7 +197,7 @@ func TestFormatFastCGIActivity_NilGuardsAndWorkerCap(t *testing.T) {
 
 func TestFormatBursts_ExceedsDisplayCap(t *testing.T) {
 	start := time.Now()
-	duration := 10 * time.Second
+	duration := 20 * time.Second
 	var evts []*events.Event
 	for bucket := 0; bucket < config.MaxBurstsDisplay+5; bucket++ {
 		base := start.Add(time.Duration(bucket) * time.Second)
@@ -210,11 +210,11 @@ func TestFormatBursts_ExceedsDisplayCap(t *testing.T) {
 	}
 	out := formatBursts(evts, start, duration)
 	if out == "" {
-		t.Skip("burst detector returned no bursts for synthetic stream")
+		t.Fatal("no bursts reported for a stream with quiet and busy seconds")
 	}
 	listed := strings.Count(out, "    - ")
-	if listed > config.MaxBurstsDisplay {
-		t.Errorf("expected at most %d listed bursts (cap), got %d", config.MaxBurstsDisplay, listed)
+	if listed != config.MaxBurstsDisplay {
+		t.Errorf("expected %d listed bursts (cap), got %d", config.MaxBurstsDisplay, listed)
 	}
 }
 

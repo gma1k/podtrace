@@ -6,12 +6,14 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
+
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 func TestDNSQueryStateMatchesTheCompiledObject(t *testing.T) {
 	spec, err := ebpf.LoadCollectionSpec(compiledObjectPath(t))
 	if err != nil {
-		t.Skipf("BPF object not built: %v", err)
+		bpftest.SkipUnlessRequired(t, "BPF object not built: %v", err)
 	}
 	var st *btf.Struct
 	if err := spec.Types.TypeByName("dns_query_state", &st); err != nil {

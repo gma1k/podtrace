@@ -7,6 +7,7 @@ import (
 
 	"github.com/cilium/ebpf"
 
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -59,7 +60,7 @@ func TestUserspaceFilterKeepsEventsFromAContainerCreatedUnderATargetedPod(t *tes
 func TestSyncParentCgroupsKeepsWantedAndDropsOrphans(t *testing.T) {
 	parents, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 1, MaxEntries: 8})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	defer func() { _ = parents.Close() }()
 	inherited, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 8})
@@ -95,7 +96,7 @@ func TestSyncParentCgroupsKeepsWantedAndDropsOrphans(t *testing.T) {
 func TestSyncCgroupInheritanceKeepsCachedChildrenOfStillTargetedPods(t *testing.T) {
 	parents, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 1, MaxEntries: 8})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	inherited, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 8})
 	if err != nil {

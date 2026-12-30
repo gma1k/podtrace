@@ -81,6 +81,9 @@ make test-unit
 # Run integration tests
 make test-integration
 
+# Run the tests that need a compiled BPF object and root (asks for sudo)
+make test-bpf-kernel
+
 # Run benchmarks
 make test-bench
 
