@@ -213,7 +213,7 @@ That checks in one step that the image was built by the release workflow in
 this repository, from a release tag. To check the cosign signature specifically:
 
 ```bash
-VERSION=0.15.9 # x-release-please-version
+VERSION=0.15.10 # x-release-please-version
 cosign verify "ghcr.io/gma1k/podtrace:${VERSION}" \
   --certificate-identity-regexp '^https://github\.com/gma1k/podtrace/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -222,7 +222,7 @@ cosign verify "ghcr.io/gma1k/podtrace:${VERSION}" \
 The image also ships an SBOM:
 
 ```bash
-VERSION=0.15.9 # x-release-please-version
+VERSION=0.15.10 # x-release-please-version
 cosign download attestation "ghcr.io/gma1k/podtrace:${VERSION}" \
   --predicate-type https://spdx.dev/Document | jq .
 ```
@@ -671,7 +671,7 @@ spec:
   restartPolicy: Never
   containers:
   - name: podtrace
-    image: ghcr.io/gma1k/podtrace:0.15.9 # x-release-please-version
+    image: ghcr.io/gma1k/podtrace:0.15.10 # x-release-please-version
     args: ["-n", "default", "my-app-pod", "--diagnose", "30s"]
     env:
     - name: PODTRACE_PROC_BASE
