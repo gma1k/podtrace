@@ -9,9 +9,11 @@ on:
       - "go.sum"
       - "cmd/**"
       - "internal/**"
+      - "bpf/**"
       - "deploy/charts/podtrace/templates/crds/**"
       - "Makefile"
       - ".github/workflows/go-ci.yml"
+      - ".github/actions/setup-bpf-toolchain/**"
   pull_request:
     branches: ["**"]
     paths:
@@ -20,9 +22,11 @@ on:
       - "go.sum"
       - "cmd/**"
       - "internal/**"
+      - "bpf/**"
       - "deploy/charts/podtrace/templates/crds/**"
       - "Makefile"
       - ".github/workflows/go-ci.yml"
+      - ".github/actions/setup-bpf-toolchain/**"
   workflow_dispatch:
 
 env:
@@ -80,15 +84,39 @@ jobs:
         timeout-minutes: 5
         run: GOTOOLCHAIN=auto go build ./...
 
+      - name: Install BPF toolchain
+        uses: ./.github/actions/setup-bpf-toolchain
+
+      - name: Compile eBPF program
+        run: make internal/ebpf/embedded/podtrace.amd64.bpf.o GO=go BPF_GOARCH=amd64
+
       - name: Run unit tests
         timeout-minutes: 15
+        env:
+          PODTRACE_REQUIRE_BPF_TESTS: "1"
         run: |
           set -o pipefail
           rm -f coverage.out coverage-*.out test-report.txt
+          mapfile -t packages < <(go list ./cmd/... ./internal/... | grep -v '/internal/ebpf/tracer$')
           GOTOOLCHAIN=auto go test -v \
             -race -parallel=4 -timeout=10m \
-            -coverprofile=coverage.out -covermode=atomic \
-            ./cmd/... ./internal/... | tee test-report.txt
+            -coverprofile=coverage-unit.out -covermode=atomic \
+            "${packages[@]}" | tee test-report.txt
+
+      - name: Run tracer tests as root
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          GOTOOLCHAIN=auto go test -v \
+            -exec "sudo env PODTRACE_REQUIRE_BPF_TESTS=1" \
+            -race -parallel=4 -timeout=5m \
+            -coverprofile=coverage-tracer.out -covermode=atomic \
+            ./internal/ebpf/tracer | tee -a test-report.txt
+
+      - name: Merge coverage profiles
+        run: |
+          cat coverage-unit.out > coverage.out
+          tail -n +2 coverage-tracer.out >> coverage.out
 
       - name: Exclude e2e-covered BPF code and generated client from unit coverage
         if: always()

@@ -119,6 +119,32 @@ func TestUnitTestsRunWithoutShortMode(t *testing.T) {
 	}
 }
 
+func TestGoCIRunsTheTestsThatNeedABPFObjectOrRoot(t *testing.T) {
+	j := readWorkflow(t, "go-ci.yml").Jobs["build-and-test"]
+	if run := findStep(t, j, "Compile eBPF program").Run; !strings.Contains(run, "podtrace.amd64.bpf.o") {
+		t.Errorf("no BPF object is built before the tests: %q", run)
+	}
+	unit := findStep(t, j, "Run unit tests")
+	if unit.Env["PODTRACE_REQUIRE_BPF_TESTS"] != "1" {
+		t.Error("the unit tests may skip when the BPF object is missing")
+	}
+	if !strings.Contains(unit.Run, `grep -v '/internal/ebpf/tracer$'`) {
+		t.Error("the tracer tests also run without root, where they cannot pass")
+	}
+	tracer := findStep(t, j, "Run tracer tests as root").Run
+	for _, want := range []string{`-exec "sudo env PODTRACE_REQUIRE_BPF_TESTS=1"`, "./internal/ebpf/tracer ", "tee -a test-report.txt"} {
+		if !strings.Contains(tracer, want) {
+			t.Errorf("the tracer step lacks %q", want)
+		}
+	}
+	merge := findStep(t, j, "Merge coverage profiles").Run
+	for _, profile := range []string{"coverage-unit.out", "coverage-tracer.out"} {
+		if !strings.Contains(merge, profile) {
+			t.Errorf("%s is left out of the coverage report", profile)
+		}
+	}
+}
+
 func TestKernelTestsRunInCIAndCannotSkip(t *testing.T) {
 	run := findStep(t, readWorkflow(t, "ebpf-build.yml").Jobs["build-ebpf"], "Run BPF object and kernel tests").Run
 	if !strings.Contains(run, "make test-bpf-kernel") {
