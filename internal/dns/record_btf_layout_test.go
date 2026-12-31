@@ -8,6 +8,8 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
+
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 func builtObjectPath(t *testing.T) string {
@@ -31,7 +33,7 @@ func builtObjectPath(t *testing.T) string {
 func TestParseRecordReadsTheCompiledRecordLayout(t *testing.T) {
 	spec, err := ebpf.LoadCollectionSpec(builtObjectPath(t))
 	if err != nil {
-		t.Skipf("BPF object not built: %v", err)
+		bpftest.SkipUnlessRequired(t, "BPF object not built: %v", err)
 	}
 	var st *btf.Struct
 	if err := spec.Types.TypeByName("dns_payload_record", &st); err != nil {

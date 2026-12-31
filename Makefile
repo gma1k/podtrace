@@ -1,7 +1,7 @@
 .PHONY: all build clean test check-go check-clang test-unit test-integration test-bench coverage \
         generate manifests clientset envtest docker-build helm-lint helm-template operator-tools \
         lint lint-version fmt fmt-check \
-        test-bpf-load \
+        test-bpf-load test-bpf-kernel \
         chainsaw chainsaw-tools \
         e2e-kind e2e-kind-cleanup \
         bundle bundle-validate bundle-build bundle-push bundle-clean
@@ -13,6 +13,8 @@ GO ?= $(shell if [ -f /usr/local/go/bin/go ]; then echo /usr/local/go/bin/go; el
 BPF_SRC = bpf/podtrace.bpf.c bpf/network.c bpf/filesystem.c bpf/cpu.c bpf/memory.c
 BPF_OBJ = internal/ebpf/embedded/podtrace.$(BPF_GOARCH).bpf.o
 BPF_LOADTEST_BIN = bin/bpf-loadtest.test
+BPF_TRACER_TEST_BIN = bin/bpf-tracer.test
+BPF_TRACER_TEST_LOG = bin/bpf-tracer-test.log
 BPF_GEN_DIR = bpf/.generated
 VMLINUX_GEN = $(BPF_GEN_DIR)/vmlinux.h
 BINARY = bin/podtrace
@@ -272,6 +274,23 @@ test-bpf-load: $(BPF_OBJ)
 		echo ">>> sudo not available: skipping kernel verifier load-test"; \
 		echo ">>> to run it: sudo ./$(BPF_LOADTEST_BIN) -test.run TestLoadPodtrace_KernelVerifierAccepts"; \
 	fi
+
+test-bpf-kernel: $(BPF_OBJ)
+	@echo "Running tests that read the compiled object as $$(id -un)..."
+	PODTRACE_REQUIRE_BPF_TESTS=1 $(GO) test -count=1 ./internal/dns/... ./internal/ebpf/loader/...
+	$(GO) test -count=1 -tags embed_bpf -run '^TestLoadPodtrace_DefaultPathFallsBackToEmbedded$$' ./internal/ebpf/loader/
+	@echo "Compiling the tracer tests as $$(id -un)..."
+	@mkdir -p $(dir $(BPF_TRACER_TEST_BIN))
+	$(GO) test -c -o $(BPF_TRACER_TEST_BIN) ./internal/ebpf/tracer/
+	@echo ">>> running the tracer tests as root (binary only; the build stays owned by $$(id -un))"
+	@log=$(CURDIR)/$(BPF_TRACER_TEST_LOG); status=0; \
+	(cd internal/ebpf/tracer && $$([ "$$(id -u)" = "0" ] || echo sudo) env PODTRACE_REQUIRE_BPF_TESTS=1 \
+		$(CURDIR)/$(BPF_TRACER_TEST_BIN) -test.v -test.count=1 -test.timeout=5m) > "$$log" 2>&1 || status=$$?; \
+	if [ "$$status" -ne 0 ]; then cat "$$log"; echo ""; echo "=== Failed ==="; fi; \
+	grep -E '^ *--- (FAIL|SKIP)' "$$log"; \
+	echo "tracer tests: $$(grep -c '^--- PASS' "$$log") passed, $$(grep -c '^--- FAIL' "$$log") failed," \
+		"$$(grep -c '^--- SKIP' "$$log") skipped (full output: $(BPF_TRACER_TEST_LOG))"; \
+	exit $$status
 
 test-bench:
 	@echo "Running benchmarks..."

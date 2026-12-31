@@ -6,13 +6,15 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
+
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 func prefilterMaps(t *testing.T) *ebpf.Collection {
 	t.Helper()
 	flag, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	targets, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 1, MaxEntries: 16})
 	if err != nil {
@@ -83,7 +85,7 @@ func TestKernelPrefilterFollowsTheTargetLifecycle(t *testing.T) {
 func TestKernelInheritedChildOfAWithdrawnPodIsNotAdmitted(t *testing.T) {
 	inherited, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 8})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	tr := &Tracer{collection: &ebpf.Collection{Maps: map[string]*ebpf.Map{inheritedCgroupMapName: inherited}}}
 	t.Cleanup(tr.collection.Close)

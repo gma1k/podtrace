@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
+
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 func compiledObjectPath(t *testing.T) string {
@@ -32,7 +34,7 @@ func loadOnly(t *testing.T, program string, maps ...string) *ebpf.Collection {
 	t.Helper()
 	spec, err := ebpf.LoadCollectionSpec(compiledObjectPath(t))
 	if err != nil {
-		t.Skipf("BPF object not built: %v", err)
+		bpftest.SkipUnlessRequired(t, "BPF object not built: %v", err)
 	}
 	keep := map[string]bool{}
 	for _, m := range maps {
@@ -50,14 +52,14 @@ func loadOnly(t *testing.T, program string, maps ...string) *ebpf.Collection {
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
-		t.Skipf("cannot load BPF here (needs root): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot load BPF here (needs root): %v", err)
 	}
 	return coll
 }
 
 func TestCgroupMkdirHookInheritsContainersCreatedUnderATargetedPod(t *testing.T) {
 	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
-		t.Skip("cgroup v2 not mounted at /sys/fs/cgroup")
+		bpftest.SkipUnlessRequired(t, "cgroup v2 not mounted at /sys/fs/cgroup")
 	}
 	coll := loadOnly(t, cgroupMkdirProgramName, targetParentCgroupMapName, inheritedCgroupMapName)
 	defer coll.Close()
@@ -66,7 +68,7 @@ func TestCgroupMkdirHookInheritsContainersCreatedUnderATargetedPod(t *testing.T)
 	other := filepath.Join("/sys/fs/cgroup", "podtrace-test-unrelated")
 	existing := filepath.Join(pod, "ctr-existing")
 	if err := os.MkdirAll(existing, 0o755); err != nil {
-		t.Skipf("cannot create cgroups here (needs root): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create cgroups here (needs root): %v", err)
 	}
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
@@ -121,7 +123,7 @@ func TestCgroupMkdirHookInheritsContainersCreatedUnderATargetedPod(t *testing.T)
 func TestCountProcessCPUTurnsTheKernelCounterOn(t *testing.T) {
 	enabled, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	times, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 8})
 	if err != nil {
@@ -168,7 +170,7 @@ func TestInheritanceIsANoOpWithoutItsMaps(t *testing.T) {
 func TestInheritanceFailuresLeaveTheHookDetached(t *testing.T) {
 	badParents, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 4})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	inherited, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 4})
 	if err != nil {
@@ -204,7 +206,7 @@ func TestInheritanceFailuresLeaveTheHookDetached(t *testing.T) {
 func TestCountProcessCPUReportsAMapItCannotWrite(t *testing.T) {
 	wrongSize, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Array, KeySize: 4, ValueSize: 8, MaxEntries: 1})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	tr := &Tracer{collection: &ebpf.Collection{Maps: map[string]*ebpf.Map{procCPUEnabledMapName: wrongSize}}}
 	defer tr.collection.Close()

@@ -6,6 +6,7 @@ import (
 	"github.com/cilium/ebpf"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/ebpf/kernelagg"
 )
 
@@ -22,7 +23,7 @@ func kernelAggMaps(t *testing.T, names ...string) *ebpf.Collection {
 	for _, name := range names {
 		m, err := ebpf.NewMap(specs[name])
 		if err != nil {
-			t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+			bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 		}
 		coll.Maps[name] = m
 	}

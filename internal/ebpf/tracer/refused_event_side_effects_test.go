@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -101,7 +102,7 @@ func TestARefusedEventStillReleasesItsStack(t *testing.T) {
 		Type: ebpf.Hash, KeySize: 8, ValueSize: uint32(8*config.MaxStackDepth + 8), MaxEntries: 4,
 	})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	defer func() { _ = stacks.Close() }()
 	for _, key := range []uint64{1, 2} {
@@ -140,7 +141,7 @@ func TestAFastEventsStackIsReleasedUnread(t *testing.T) {
 		Type: ebpf.Hash, KeySize: 8, ValueSize: uint32(8*config.MaxStackDepth + 8), MaxEntries: 4,
 	})
 	if err != nil {
-		t.Skipf("cannot create a BPF map here (needs CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create a BPF map here (needs CAP_BPF): %v", err)
 	}
 	defer func() { _ = stacks.Close() }()
 	key, value := uint64(1), stackTraceValue{Nr: 1}

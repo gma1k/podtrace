@@ -8,6 +8,7 @@ import (
 
 	"github.com/cilium/ebpf"
 
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 	"github.com/gma1k/podtrace/internal/events"
 )
 
@@ -47,7 +48,7 @@ func TestResolveAndConsumeStack_DeletesEntry(t *testing.T) {
 		MaxEntries: 8,
 	})
 	if err != nil {
-		t.Skipf("cannot create BPF map (requires CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create BPF map (requires CAP_BPF): %v", err)
 	}
 	defer func() { _ = m.Close() }()
 
@@ -81,7 +82,7 @@ func TestResolveAndConsumeStack_NilMapAndZeroKey(t *testing.T) {
 		MaxEntries: 8,
 	})
 	if err != nil {
-		t.Skipf("cannot create BPF map (requires CAP_BPF): %v", err)
+		bpftest.SkipUnlessRequired(t, "cannot create BPF map (requires CAP_BPF): %v", err)
 	}
 	defer func() { _ = m.Close() }()
 

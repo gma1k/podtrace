@@ -86,7 +86,7 @@ jobs:
           set -o pipefail
           rm -f coverage.out coverage-*.out test-report.txt
           GOTOOLCHAIN=auto go test -v \
-            -short -race -parallel=4 -timeout=10m \
+            -race -parallel=4 -timeout=10m \
             -coverprofile=coverage.out -covermode=atomic \
             ./cmd/... ./internal/... | tee test-report.txt
 

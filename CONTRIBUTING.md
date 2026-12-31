@@ -110,6 +110,7 @@ unit tests.
 | **Integration tests** | `make test-integration` | ~2 min | Cross-package interactions tagged `integration` |
 | **envtest (CRD round-trip)** | `make envtest` | ~3 min | CRD schema validation, webhook behavior, controller wiring against a real apiserver+etcd |
 | **eBPF embed smoke** | `go test -tags embed_bpf ./internal/ebpf/embedded/...` | ~5s | Per-arch embed file missing or pointing at non-existent BPF object (only meaningful after `make build`) |
+| **BPF kernel tests** | `make test-bpf-kernel` (asks for `sudo`) | ~1 min | Cgroup filtering, aggregation and stack maps against the real kernel; a missing prerequisite fails instead of skipping |
 | **Chainsaw e2e** | `make chainsaw` | ~10 min | Full end-to-end: kind cluster, real BPF load in kernel, CRD reconciliation, Job lifecycle |
 | **kind smoke** | `make e2e-kind` (cleanup: `make e2e-kind-cleanup`) | ~3 min | Lighter-weight kind smoke without chainsaw |
 | **Helm chart lint** | `make helm-lint` | ~5s | Chart YAML / template validity |

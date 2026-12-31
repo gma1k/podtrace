@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 var (
@@ -23,7 +25,7 @@ func objdump(t *testing.T) string {
 			return path
 		}
 	}
-	t.Skip("llvm-objdump not installed")
+	bpftest.SkipUnlessRequired(t, "llvm-objdump not installed")
 	return ""
 }
 
@@ -107,7 +109,7 @@ func TestCompiledObjectHasNoLoadsThroughAModifiedCtx(t *testing.T) {
 	tool := objdump(t)
 	obj := findBPFObjectPath()
 	if !fileExists(obj) {
-		t.Skipf("BPF object not built at %s", obj)
+		bpftest.SkipUnlessRequired(t, "BPF object not built at %s", obj)
 	}
 	out, err := exec.Command(tool, "-d", "--no-show-raw-insn", obj).Output()
 	if err != nil {

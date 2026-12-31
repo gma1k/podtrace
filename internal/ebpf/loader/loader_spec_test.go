@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gma1k/podtrace/internal/config"
+	"github.com/gma1k/podtrace/internal/ebpf/bpftest"
 )
 
 func loadSpecOrSkip(t *testing.T) (programs, maps map[string]struct{}) {
@@ -16,7 +17,7 @@ func loadSpecOrSkip(t *testing.T) (programs, maps map[string]struct{}) {
 
 	spec, err := LoadPodtrace()
 	if err != nil {
-		t.Skipf("BPF object not built in this environment (run: make internal/ebpf/embedded/podtrace.$GOARCH.bpf.o): %v", err)
+		bpftest.SkipUnlessRequired(t, "BPF object not built in this environment (run: make internal/ebpf/embedded/podtrace.$GOARCH.bpf.o): %v", err)
 	}
 	if spec == nil {
 		t.Fatal("LoadPodtrace returned nil spec without error")
