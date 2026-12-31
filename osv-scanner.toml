@@ -23,3 +23,22 @@ Expires so that the reachability claim gets re-verified rather than assumed
 permanently. Before extending, re-run `go mod why golang.org/x/crypto/openpgp`
 and confirm it still reports that the package is not needed.
 """
+
+[[IgnoredVulns]]
+id = "GHSA-fjhj-hvgg-j937"
+ignoreUntil = 2027-06-30
+reason = """
+OTLP retry budget overflow (CVE-2026-162186), fixed upstream in v1.48.0. go.mod
+already requires v1.48.0 of all four affected exporters podtrace uses:
+otlptracegrpc, otlptracehttp, otlpmetricgrpc and otlpmetrichttp.
+
+The remaining match is the base go.opentelemetry.io/otel/exporters/otlp/otlptrace
+module. The advisory text says it is affected only from v1.0.0-RC1 through
+v1.2.0, after which the retry code moved into the exporters above. The OSV
+record has no fix event for that module, only the note
+last_known_affected_version_range "< 1.3.0", so scanners flag every later
+release, including v1.48.0, and no upgrade can resolve it.
+
+This exception covers the whole advisory, so do not downgrade the exporters
+below v1.48.0 while it is present. Remove it once the OSV record is corrected.
+"""
