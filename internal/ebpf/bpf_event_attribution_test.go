@@ -82,7 +82,7 @@ func TestTasksInvisibleToTheAgentGetNoHostPID(t *testing.T) {
 			"a task it cannot see (exited, or outside its namespace) must come back as 0")
 	}
 	cpu := bpfSource(t, "cpu.c")
-	if !strings.Contains(functionBody(t, cpu, "tracepoint_sched_switch"), "tgid ? get_event_buf() : NULL") {
+	if !strings.Contains(functionBody(t, cpu, "tracepoint_sched_switch"), "tgid ? filtered_event_slot(EVENT_BUF_SCHED) : NULL") {
 		t.Error("sched_switch must not emit an event for a task whose PID the agent cannot see")
 	}
 	if !strings.Contains(functionBody(t, cpu, "proc_cpu_accumulate"), "if (!tgid)") {

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gma1k/podtrace/internal/safeconv"
 )
 
 const (
@@ -271,7 +273,7 @@ const (
 	DefaultSpikeRateThreshold      = 5.0
 	DefaultMaxEventsForStacks      = 10000
 	DefaultMinLatencyForStackNS    = 1000000
-	DefaultMaxBytesForBandwidth    = 10 * 1024 * 1024
+	DefaultMaxBytesForBandwidth    = 1 << 31
 	EAGAIN                         = 11
 	MaxEvents                      = 1000000
 	DefaultEventSamplingRate       = 100
@@ -592,6 +594,12 @@ func getInt64EnvOrDefault(key string, defaultValue int64) int64 {
 		warnIgnoredEnv(key, value, "must be a positive integer")
 	}
 	return defaultValue
+}
+
+// CountsTowardBandwidth reports whether an operation that moved bytes belongs
+// in the report's byte totals.
+func CountsTowardBandwidth(bytes uint64) bool {
+	return bytes > 0 && bytes < safeconv.Int64ToUint64(MaxBytesForBandwidth)
 }
 
 func getDurationEnvOrDefault(key string, defaultValue time.Duration) time.Duration {

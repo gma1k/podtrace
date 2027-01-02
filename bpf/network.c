@@ -61,31 +61,6 @@ static __always_inline void stash_sk_owner(struct pt_regs *ctx)
 	bpf_map_update_elem(&sk_owner, &sk, &o, BPF_ANY);
 }
 
-struct sock_cgroup_data___old {
-	u64 val;
-} __attribute__((preserve_access_index));
-
-static __always_inline u64 sk_cgroup_id(u64 skaddr)
-{
-	if (!skaddr)
-		return 0;
-	struct sock *sk = (struct sock *)skaddr;
-	struct cgroup *cg = NULL;
-	if (bpf_core_field_exists(struct sock_cgroup_data, cgroup)) {
-		cg = BPF_CORE_READ(sk, sk_cgrp_data.cgroup);
-	} else {
-		struct sock_cgroup_data___old *d =
-			(struct sock_cgroup_data___old *)&sk->sk_cgrp_data;
-		u64 val = BPF_CORE_READ(d, val);
-		if (val & 1)
-			return 0;
-		cg = (struct cgroup *)val;
-	}
-	if (!cg)
-		return 0;
-	return BPF_CORE_READ(cg, kn, id);
-}
-
 static __always_inline void apply_sk_owner(struct event *e, u64 skaddr)
 {
 	struct sk_owner *o = skaddr ? bpf_map_lookup_elem(&sk_owner, &skaddr) : NULL;
@@ -425,10 +400,7 @@ static __always_inline int tcp_sendmsg_return(void *ctx, long rc)
 	}
 
 	s64 ret = (int)rc;
-	u64 bytes = 0;
-	if (ret > 0 && (u64)ret < MAX_BYTES_THRESHOLD) {
-		bytes = (u64)ret;
-	}
+	u64 bytes = transfer_bytes(ret);
 
 	u64 latency_ns = calc_latency(*start_ts);
 
@@ -467,7 +439,7 @@ static __always_inline int tcp_sendmsg_return(void *ctx, long rc)
 
 	char *grpc_method_ptr = bpf_map_lookup_elem(&grpc_methods, &conn_key);
 	if (grpc_method_ptr) {
-		struct event *eg = get_event_buf();
+		struct event *eg = ret == -EAGAIN ? NULL : get_event_buf();
 		if (eg) {
 			eg->timestamp  = bpf_ktime_get_ns();
 			eg->pid        = pid;
@@ -502,12 +474,29 @@ int fexit_tcp_sendmsg(u64 *ctx)
 	return tcp_sendmsg_return(ctx, (long)rc);
 }
 
+#define RECV_LEAVES_DATA 1ULL
+
+static __always_inline u64 recv_start_stamp(struct pt_regs *ctx)
+{
+	u64 flags = PT_REGS_PARM4(ctx);
+	u64 fifth = PT_REGS_PARM5(ctx);
+	if (LINUX_KERNEL_VERSION < KERNEL_VERSION(5, 19, 0) && !(fifth >> 32))
+		flags |= fifth;
+	u64 ts = bpf_ktime_get_ns() & ~RECV_LEAVES_DATA;
+	return flags & (MSG_PEEK | MSG_ERRQUEUE) ? ts | RECV_LEAVES_DATA : ts;
+}
+
+static __always_inline u64 recv_bytes(s64 ret, u64 start)
+{
+	return start & RECV_LEAVES_DATA ? 0 : transfer_bytes(ret);
+}
+
 SEC("kprobe/tcp_recvmsg")
 int kprobe_tcp_recvmsg(struct pt_regs *ctx) {
 	if (!cgroup_allows(bpf_get_current_cgroup_id()))
 		return 0;
 	struct pair_key key = make_pair_key(PAIR_TCP_RECVMSG);
-	u64 ts = bpf_ktime_get_ns();
+	u64 ts = recv_start_stamp(ctx);
 
 	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
 	stash_tcp_peer(ctx, PAIR_TCP_RECVMSG);
@@ -528,10 +517,7 @@ static __always_inline int tcp_recvmsg_return(void *ctx, long rc)
 	}
 	
 	s64 ret = (int)rc;
-	u64 bytes = 0;
-	if (ret > 0 && (u64)ret < MAX_BYTES_THRESHOLD) {
-		bytes = (u64)ret;
-	}
+	u64 bytes = recv_bytes(ret, *start_ts);
 	
 	struct event *e = get_event_buf();
 	if (!e) {
@@ -836,6 +822,15 @@ _Static_assert(__builtin_offsetof(struct inet_sock_set_state_args, daddr_v6) == 
 #define PT_TCP_SYN_SENT    2
 #define PT_TCP_CLOSE       7
 
+static __always_inline int connect_call_in_progress(void)
+{
+	struct pair_key v4 = make_pair_key(PAIR_TCP_CONNECT_V4);
+	if (bpf_map_lookup_elem(&start_times, &v4))
+		return 1;
+	struct pair_key v6 = make_pair_key(PAIR_TCP_CONNECT_V6);
+	return bpf_map_lookup_elem(&start_times, &v6) != NULL;
+}
+
 static __always_inline void emit_connect_result(const void *skaddr, int oldstate, int newstate, struct event *e)
 {
 	if (oldstate != PT_TCP_SYN_SENT)
@@ -846,16 +841,20 @@ static __always_inline void emit_connect_result(const void *skaddr, int oldstate
 		return;
 
 	s32 err = 0;
+	u32 unanswered = 0;
 	if (newstate == PT_TCP_CLOSE) {
-		err = BPF_CORE_READ((struct sock *)skaddr, sk_err);
-		if (err <= 0)
-			return;
-		err = -err;
+		err = -BPF_CORE_READ((struct sock *)skaddr, sk_err);
+		if (err >= 0) {
+			if (connect_call_in_progress())
+				return;
+			err = 0;
+			unanswered = CONNECT_RESULT_UNANSWERED;
+		}
 	}
 
 	e->type = EVENT_CONNECT_RESULT;
 	e->error = err;
-	e->tcp_state = 0;
+	e->tcp_state = unanswered;
 	e->stack_key = 0;
 	if (!agg_absorbed(e, 0))
 		emit_event(e);
@@ -1070,10 +1069,7 @@ static __always_inline int udp_sendmsg_return(void *ctx, long rc, u32 pair)
 	}
 	
 	s64 ret = (int)rc;
-	u64 bytes = 0;
-	if (ret > 0 && (u64)ret < MAX_BYTES_THRESHOLD) {
-		bytes = (u64)ret;
-	}
+	u64 bytes = transfer_bytes(ret);
 	
 	struct event *e = get_event_buf();
 	if (!e) {
@@ -1131,7 +1127,7 @@ int fexit_udpv6_sendmsg(u64 *ctx)
 static __always_inline int udp_recv_enter(struct pt_regs *ctx)
 {
 	struct pair_key key = make_pair_key(PAIR_UDP_RECVMSG);
-	u64 ts = bpf_ktime_get_ns();
+	u64 ts = recv_start_stamp(ctx);
 	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
 
 	struct tcp_peer peer = {};
@@ -1178,10 +1174,7 @@ static __always_inline int udp_recvmsg_return(void *ctx, long rc)
 	}
 	
 	s64 ret = (int)rc;
-	u64 bytes = 0;
-	if (ret > 0 && (u64)ret < MAX_BYTES_THRESHOLD) {
-		bytes = (u64)ret;
-	}
+	u64 bytes = recv_bytes(ret, *start_ts);
 	
 	struct event *e = get_event_buf();
 	if (!e) {
@@ -1324,10 +1317,7 @@ int uretprobe_http_response(struct pt_regs *ctx) {
 	}
 	
 	s64 ret = PT_REGS_RC(ctx);
-	u64 bytes = 0;
-	if (ret > 0 && (u64)ret < MAX_BYTES_THRESHOLD) {
-		bytes = (u64)ret;
-	}
+	u64 bytes = transfer_bytes(ret);
 	
 	struct event *e = get_event_buf();
 	if (!e) {
@@ -1754,121 +1744,112 @@ static __always_inline void tls_forget_l7(u64 tls)
 	tls_forget_conn(process_scoped_id(tls));
 }
 
-SEC("uprobe/SSL_free")
-int uprobe_SSL_free(struct pt_regs *ctx) {
-	tls_forget_l7((u64)PT_REGS_PARM1(ctx));
-	struct ssl_hs_key key = ssl_hs_key_of((u64)PT_REGS_PARM1(ctx));
+static __always_inline void tls_hs_forget(struct pt_regs *ctx, u64 ssl)
+{
+	struct ssl_hs_key key = ssl_hs_key_of(ssl);
 	struct ssl_hs_state *st = bpf_map_lookup_elem(&ssl_hs_states, &key);
 	if (!st)
-		return 0;
+		return;
 	u64 start = st->start_ns;
 	u32 decided = st->decided;
 	bpf_map_delete_elem(&ssl_hs_states, &key);
-	if (decided)
+	if (!decided)
+		ssl_emit_handshake(ctx, calc_latency(start), -1);
+}
+
+SEC("uprobe/SSL_free")
+int uprobe_SSL_free(struct pt_regs *ctx) {
+	tls_forget_l7((u64)PT_REGS_PARM1(ctx));
+	tls_hs_forget(ctx, (u64)PT_REGS_PARM1(ctx));
+	return 0;
+}
+
+SEC("uprobe/SSL_clear")
+int uprobe_SSL_clear(struct pt_regs *ctx) {
+	u64 ssl = (u64)PT_REGS_PARM1(ctx);
+	u64 id = bpf_get_current_pid_tgid();
+	struct ssl_hs_call *c = bpf_map_lookup_elem(&ssl_hs_ssl, &id);
+	if (c && c->ssl == ssl && c->depth > 0)
 		return 0;
-	u64 now = bpf_ktime_get_ns();
-	ssl_emit_handshake(ctx, now > start ? now - start : 0, -1);
+	tls_forget_l7(ssl);
+	tls_hs_forget(ctx, ssl);
+	return 0;
+}
+
+static __always_inline int tls_session_handshake_entry(struct pt_regs *ctx, u32 pair)
+{
+	if (!cgroup_allows(bpf_get_current_cgroup_id()))
+		return 0;
+	struct pair_key key = make_pair_key(pair);
+	u64 ts = bpf_ktime_get_ns();
+	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
+	u64 id = bpf_get_current_pid_tgid();
+	u64 session = (u64)PT_REGS_PARM1(ctx);
+	bpf_map_update_elem(&tls_hs_session, &id, &session, BPF_ANY);
+	ssl_hs_begin(session);
+	return 0;
+}
+
+static __always_inline u64 tls_hs_finish(u64 session, u64 latency)
+{
+	struct ssl_hs_key key = ssl_hs_key_of(session);
+	struct ssl_hs_state *st = bpf_map_lookup_elem(&ssl_hs_states, &key);
+	if (!st)
+		return latency;
+	latency = calc_latency(st->start_ns);
+	bpf_map_delete_elem(&ssl_hs_states, &key);
+	return latency;
+}
+
+static __always_inline int tls_session_handshake_return(struct pt_regs *ctx, u32 pair, long ret,
+							int step, int binds_socket)
+{
+	struct pair_key key = make_pair_key(pair);
+	u64 *start_ts = bpf_map_lookup_elem(&start_times, &key);
+	u64 began = start_ts ? *start_ts : 0;
+	u64 id = bpf_get_current_pid_tgid();
+	u64 *stashed = bpf_map_lookup_elem(&tls_hs_session, &id);
+	u64 session = stashed ? *stashed : 0;
+	bpf_map_delete_elem(&tls_hs_session, &id);
+	drop_pair_sidemaps(&key);
+	if (!began || step)
+		return 0;
+	if (ret == 0 && binds_socket)
+		tls_bind_handshake_sk(process_scoped_id(session), began);
+	ssl_emit_handshake(ctx, tls_hs_finish(session, calc_latency(began)), ret < 0 ? (s32)ret : 0);
 	return 0;
 }
 
 SEC("uprobe/gnutls_handshake")
 int uprobe_gnutls_handshake(struct pt_regs *ctx) {
-	if (!cgroup_allows(bpf_get_current_cgroup_id()))
-		return 0;
-	struct pair_key key = make_pair_key(PAIR_GNUTLS_HANDSHAKE);
-	u64 ts = bpf_ktime_get_ns();
-	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
-	u64 id = bpf_get_current_pid_tgid();
-	u64 session = (u64)PT_REGS_PARM1(ctx);
-	bpf_map_update_elem(&gnutls_hs_session, &id, &session, BPF_ANY);
-	return 0;
+	return tls_session_handshake_entry(ctx, PAIR_GNUTLS_HANDSHAKE);
 }
 
 SEC("uretprobe/gnutls_handshake")
 int uretprobe_gnutls_handshake(struct pt_regs *ctx) {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	struct pair_key key = make_pair_key(PAIR_GNUTLS_HANDSHAKE);
-	u64 *start_ts = bpf_map_lookup_elem(&start_times, &key);
-	if (!start_ts) {
-		drop_pair_sidemaps(&key);
-		return 0;
-	}
 	long ret = PT_REGS_RC_INT(ctx);
-	u64 id = bpf_get_current_pid_tgid();
-	u64 *session = bpf_map_lookup_elem(&gnutls_hs_session, &id);
-	u64 began = *start_ts;
-	u64 conn = session ? process_scoped_id(*session) : 0;
-	bpf_map_delete_elem(&gnutls_hs_session, &id);
-	if (gnutls_handshake_step(ret)) {
-		drop_pair_sidemaps(&key);
-		return 0;
-	}
-	if (ret == 0)
-		tls_bind_handshake_sk(conn, began);
-	struct event *e = get_event_buf();
-	if (!e) {
-		drop_pair_sidemaps(&key);
-		return 0;
-	}
-	e->timestamp = bpf_ktime_get_ns();
-	e->pid = pid;
-	e->type = EVENT_TLS_HANDSHAKE;
-	e->latency_ns = calc_latency(*start_ts);
-	e->error = ret < 0 ? (s32)ret : 0;
-	e->bytes = 0;
-	e->tcp_state = 0;
-	e->target[0] = '\0';
-	if (!agg_absorbed(e, 0)) {
-		capture_user_stack(ctx, pid, tid, e);
-		emit_event(e);
-	}
-	bpf_map_delete_elem(&start_times, &key);
-	return 0;
+	return tls_session_handshake_return(ctx, PAIR_GNUTLS_HANDSHAKE, ret, gnutls_handshake_step(ret), 1);
 }
 
 SEC("uprobe/mbedtls_ssl_handshake")
 int uprobe_mbedtls_ssl_handshake(struct pt_regs *ctx) {
-	if (!cgroup_allows(bpf_get_current_cgroup_id()))
-		return 0;
-	struct pair_key key = make_pair_key(PAIR_MBEDTLS_HANDSHAKE);
-	u64 ts = bpf_ktime_get_ns();
-	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
-	return 0;
+	return tls_session_handshake_entry(ctx, PAIR_MBEDTLS_HANDSHAKE);
 }
 
 SEC("uretprobe/mbedtls_ssl_handshake")
 int uretprobe_mbedtls_ssl_handshake(struct pt_regs *ctx) {
-	u32 pid = agent_ns_tgid();
-	u32 tid = (u32)bpf_get_current_pid_tgid();
-	struct pair_key key = make_pair_key(PAIR_MBEDTLS_HANDSHAKE);
-	u64 *start_ts = bpf_map_lookup_elem(&start_times, &key);
-	if (!start_ts) {
-		drop_pair_sidemaps(&key);
-		return 0;
-	}
 	long ret = PT_REGS_RC_INT(ctx);
-	if (mbedtls_handshake_step(ret)) {
-		drop_pair_sidemaps(&key);
-		return 0;
-	}
-	struct event *e = get_event_buf();
-	if (!e) {
-		drop_pair_sidemaps(&key);
-		return 0;
-	}
-	e->timestamp = bpf_ktime_get_ns();
-	e->pid = pid;
-	e->type = EVENT_TLS_HANDSHAKE;
-	e->latency_ns = calc_latency(*start_ts);
-	e->error = ret < 0 ? (s32)ret : 0;
-	e->bytes = 0;
-	e->tcp_state = 0;
-	e->target[0] = '\0';
-	if (!agg_absorbed(e, 0)) {
-		capture_user_stack(ctx, pid, tid, e);
-		emit_event(e);
-	}
-	bpf_map_delete_elem(&start_times, &key);
+	return tls_session_handshake_return(ctx, PAIR_MBEDTLS_HANDSHAKE, ret, mbedtls_handshake_step(ret), 0);
+}
+
+SEC("uprobe/mbedtls_ssl_free")
+int uprobe_mbedtls_ssl_free(struct pt_regs *ctx) {
+	tls_hs_forget(ctx, (u64)PT_REGS_PARM1(ctx));
+	return 0;
+}
+
+SEC("uprobe/mbedtls_ssl_session_reset")
+int uprobe_mbedtls_ssl_session_reset(struct pt_regs *ctx) {
+	tls_hs_forget(ctx, (u64)PT_REGS_PARM1(ctx));
 	return 0;
 }

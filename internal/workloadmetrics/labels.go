@@ -87,12 +87,18 @@ func statusClass(e *events.Event) string {
 	}
 }
 
-const outcomeUnreachable = "unreachable"
+const (
+	outcomeUnreachable = "unreachable"
+	outcomeUnanswered  = "unanswered"
+)
 
 // connectOutcome is outcome() for a connection attempt.
 func connectOutcome(e *events.Event) string {
 	if events.IsUnreachableConnect(e) {
 		return outcomeUnreachable
+	}
+	if events.IsUnansweredConnect(e) {
+		return outcomeUnanswered
 	}
 	return outcome(e)
 }

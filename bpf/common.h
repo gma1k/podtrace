@@ -257,6 +257,8 @@ struct bpf_raw_tracepoint_args {
 };
 #endif
 
+extern int LINUX_KERNEL_VERSION __kconfig;
+
 #define PT_REGS_RC_INT(x) ((s64)(s32)PT_REGS_RC(x))
 
 #define SOCKET_ERROR(ret) (((ret) < 0 && (ret) != -EAGAIN) ? (s32)(ret) : 0)
@@ -266,7 +268,7 @@ struct bpf_raw_tracepoint_args {
 
 #define NS_PER_MS 1000000ULL
 #define PAGE_SIZE 4096
-#define MAX_BYTES_THRESHOLD (10ULL * 1024ULL * 1024ULL)
+#define MAX_TRANSFER_BYTES 0x7fffffffULL
 #define MIN_LATENCY_NS (1ULL * NS_PER_MS)
 
 #define AF_INET 2
@@ -282,6 +284,8 @@ struct podtrace_sockaddr_alg {
 };
 #define IPPROTO_TCP 6
 #define EAGAIN 11
+#define MSG_PEEK 0x2
+#define MSG_ERRQUEUE 0x2000
 #define ENOENT 2
 #define EEXIST 17
 #define ERESTARTSYS 512

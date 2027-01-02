@@ -56,6 +56,21 @@ Supports both `pod` and `namespace/pod` forms.
   --diagnose 60s
 ```
 
+## Exporting a Trace That Spans Nodes
+
+With `--export`, the nodes' reports are merged into one document on stdout;
+logs and Kubernetes events go to stderr.
+
+- `--export json` prints one object, `{"nodes": {"<node>": {...}}}`, holding
+  the report of each node. A trace on a single node prints that report itself.
+- `--export csv` prints one header and adds a leading `node` column. A trace
+  on a single node has no such column.
+
+```bash
+./bin/podtrace --namespace podtrace-test --all-in-namespace --diagnose 30s \
+  --export json | jq '.nodes | map_values(.summary.total_events)'
+```
+
 ## How the Selection Flags Combine
 
 The default spawn mode and `--local` select pods with the same rules:

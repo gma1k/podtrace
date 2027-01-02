@@ -193,6 +193,42 @@ static __always_inline void fill_h2_record_peer_sk(struct h2_hdr_record *rec, u6
 	SET_PEER_FROM_SK(rec, sk);
 }
 
+struct sock_cgroup_data___old {
+	u64 val;
+} __attribute__((preserve_access_index));
+
+static __always_inline u64 sk_cgroup_id(u64 skaddr)
+{
+	if (!skaddr)
+		return 0;
+	struct sock *sk = (struct sock *)skaddr;
+	struct cgroup *cg = NULL;
+	if (bpf_core_field_exists(struct sock_cgroup_data, cgroup)) {
+		cg = BPF_CORE_READ(sk, sk_cgrp_data.cgroup);
+	} else {
+		struct sock_cgroup_data___old *d =
+			(struct sock_cgroup_data___old *)&sk->sk_cgrp_data;
+		u64 val = BPF_CORE_READ(d, val);
+		if (val & 1)
+			return 0;
+		cg = (struct cgroup *)val;
+	}
+	if (!cg)
+		return 0;
+	return BPF_CORE_READ(cg, kn, id);
+}
+
+static __noinline int sk_is_ours(u64 skaddr)
+{
+	if (!skaddr)
+		return 0;
+	u64 mine = bpf_get_current_cgroup_id();
+	struct sk_owner *o = bpf_map_lookup_elem(&sk_owner, &skaddr);
+	if (o && o->cgroup_id == mine)
+		return 1;
+	return sk_cgroup_id(skaddr) == mine;
+}
+
 static __always_inline u64 tls_peer_sk(u64 conn, u8 inbound, u64 since_ns) {
 	u32 pair = inbound ? PAIR_TCP_RECVMSG : PAIR_TCP_SENDMSG;
 	struct pair_key k = make_pair_key(pair);
@@ -205,11 +241,16 @@ static __always_inline u64 tls_peer_sk(u64 conn, u8 inbound, u64 since_ns) {
 	}
 	if (conn) {
 		u64 *bound = bpf_map_lookup_elem(&tls_conn_sk, &conn);
-		if (bound)
-			return *bound;
+		if (bound) {
+			u64 sk = *bound;
+			if (sk_is_ours(sk))
+				return sk;
+			bpf_map_delete_elem(&tls_conn_sk, &conn);
+		}
 	}
 	p = lookup_tcp_peer(pair);
-	return p ? p->sk : 0;
+	u64 guess = p ? p->sk : 0;
+	return sk_is_ours(guess) ? guess : 0;
 }
 
 static __always_inline void tls_bind_handshake_sk(u64 conn, u64 since_ns) {
@@ -246,6 +287,10 @@ struct go_string {
 
 static __always_inline u64 request_id_now(void) {
 	return (bpf_ktime_get_ns() & ~0xFFULL) | (bpf_get_smp_processor_id() & 0xFF);
+}
+
+static __always_inline u64 transfer_bytes(s64 ret) {
+	return ret > 0 && (u64)ret <= MAX_TRANSFER_BYTES ? (u64)ret : 0;
 }
 
 static inline u64 calc_latency(u64 start) {
@@ -430,8 +475,8 @@ static __always_inline struct event *get_event_buf_untagged(void) {
 	return e;
 }
 
-static __always_inline struct event *get_event_buf(void) {
-	struct event *e = get_event_buf_unfiltered();
+static __always_inline struct event *filtered_event_slot(u32 slot) {
+	struct event *e = event_buf_slot(slot);
 	if (!e) {
 		return NULL;
 	}
@@ -443,12 +488,19 @@ static __always_inline struct event *get_event_buf(void) {
 	return e;
 }
 
+static __always_inline struct event *get_event_buf(void) {
+	return filtered_event_slot(EVENT_BUF_TASK);
+}
+
 static const u32 stack_owner_task_key = SCRATCH_OWNER_STACK_TASK;
 static const u32 stack_owner_softirq_key = SCRATCH_OWNER_STACK_SOFTIRQ;
+static const u32 stack_owner_sched_key = SCRATCH_OWNER_STACK_SCHED;
 
 static __always_inline u64 *stack_buffer_owner(u32 slot) {
 	if (slot == EVENT_BUF_SOFTIRQ)
 		return bpf_map_lookup_elem(&scratch_owner, &stack_owner_softirq_key);
+	if (slot == EVENT_BUF_SCHED)
+		return bpf_map_lookup_elem(&scratch_owner, &stack_owner_sched_key);
 	return bpf_map_lookup_elem(&scratch_owner, &stack_owner_task_key);
 }
 

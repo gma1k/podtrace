@@ -67,6 +67,10 @@ type RunOptions struct {
 	SecretEnv map[string]string
 
 	BTFFile string
+
+	ExportFormat string
+
+	exports *exportMerger
 }
 
 var (
@@ -106,6 +110,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 
 	multiNode := len(nodes.NodeNames) > 1
+	if multiNode && opts.ExportFormat != "" {
+		opts.exports = newExportMerger(opts.Streams.Out)
+	}
 	spawnNamespace := opts.SpawnNamespace
 	if spawnNamespace == "" {
 		spawnNamespace = DefaultSpawnNamespace
@@ -192,7 +199,11 @@ func Run(ctx context.Context, opts RunOptions) error {
 		})
 	}
 
-	return g.Wait()
+	err = g.Wait()
+	if opts.exports != nil {
+		err = errors.Join(err, opts.exports.close())
+	}
+	return err
 }
 
 // pollNewNodes runs poll every interval until ctx ends, a Stop arrives (a
@@ -316,13 +327,19 @@ func runOneNode(ctx context.Context, opts RunOptions, podSpec *corev1.Pod, multi
 		streams.In = nil
 	}
 	handshake := podWaitsForAttach(podSpec)
+	var export nodeExport
 	if multiNode {
 		host := TargetNodeName(podSpec)
 		tag := host
 		if nodeLabel != "" {
 			tag = host + ": " + nodeLabel
 		}
-		streams.Out = newPrefixedWriter(streams.Out, "["+tag+"] ", wmu)
+		if opts.exports != nil {
+			export = opts.exports.forNode(opts.ExportFormat, host)
+			streams.Out = export
+		} else {
+			streams.Out = newPrefixedWriter(streams.Out, "["+tag+"] ", wmu)
+		}
 		streams.ErrOut = newPrefixedWriter(streams.ErrOut, "["+tag+"] ", wmu)
 	}
 	if handshake {
@@ -342,6 +359,10 @@ func runOneNode(ctx context.Context, opts RunOptions, podSpec *corev1.Pod, multi
 		_, _ = fmt.Fprintln(opts.Streams.ErrOut, degradedStreamWarning)
 	}
 	flushPrefixed(streams)
+	var exportErr error
+	if export != nil {
+		exportErr = export.finish()
+	}
 	if err != nil && stop.requested() && ctx.Err() != nil {
 		return ErrInterrupted
 	}
@@ -369,13 +390,10 @@ func runOneNode(ctx context.Context, opts RunOptions, podSpec *corev1.Pod, multi
 		}
 		return &ExitError{Code: int(exit), Node: TargetNodeName(podSpec)}
 	}
-	return nil
+	return exportErr
 }
 
 // gracefulStop turns a Stop request into a graceful delete of one spawn pod.
-// Before the pod streams there is no trace to finish, so a Stop aborts the
-// wait; once it streams, the pod gets SIGTERM and the stream runs on until
-// the pod exits or the grace period and margin have passed.
 type gracefulStop struct {
 	ctx    context.Context
 	cancel context.CancelFunc

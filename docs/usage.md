@@ -136,6 +136,10 @@ The diagnose report includes:
 - Total connections and rate
 - Connection latency (avg, max, percentiles)
 - Failed connections and error breakdown
+- Unanswered connections: the application closed the socket before any reply
+  came, which is how a firewall or NetworkPolicy dropping the traffic looks
+  to a client with a short timeout. The losing side of an IPv4/IPv6 race looks
+  the same, so these are not counted as failures
 - Top connection targets
 
 ### File System Statistics

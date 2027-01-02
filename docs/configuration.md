@@ -240,7 +240,7 @@ See [profiling.md](profiling.md).
 | `PODTRACE_SPIKE_RATE_THRESHOLD` | `5.0` | |
 | `PODTRACE_MIN_LATENCY_FOR_STACK_NS` | `1000000` | 1ms; below this no stack is captured |
 | `PODTRACE_MAX_EVENTS_FOR_STACKS` | `10000` | |
-| `PODTRACE_MAX_BYTES_FOR_BANDWIDTH` | `10485760` | 10 MiB |
+| `PODTRACE_MAX_BYTES_FOR_BANDWIDTH` | `2147483648` | 2 GiB, more than one call can transfer. Set it lower to leave larger operations out of the report's byte totals; metrics are not affected |
 
 ## CLI output limits
 

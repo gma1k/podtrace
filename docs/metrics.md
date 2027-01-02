@@ -130,7 +130,11 @@ to be called again (OpenSSL's `SSL_ERROR_WANT_READ`, GnuTLS's `GNUTLS_E_AGAIN`,
 mbedTLS's `MBEDTLS_ERR_SSL_WANT_READ`, and the like) is neither a handshake nor
 a failure. An OpenSSL handshake that fails with `-1` is told apart from a retry
 by the `SSL_get_error` call that follows it, and carries that function's
-result, negated, as its error. This is verified against OpenSSL 3.5, LibreSSL
+result, negated, as its error. Its duration runs from the first call to the
+one that ends it, so the time a non-blocking client waits for its peer is
+included. A connection that is freed or reset in the middle of a handshake
+(`SSL_free`, `SSL_clear`, `gnutls_deinit`, `mbedtls_ssl_free`,
+`mbedtls_ssl_session_reset`) is one failed handshake. This is verified against OpenSSL 3.5, LibreSSL
 4.1, GnuTLS 3.8 and mbedTLS 3.6 with non-blocking clients; OpenSSL 1.0 is not
 verified.
 

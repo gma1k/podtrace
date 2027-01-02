@@ -28,7 +28,8 @@ func DetectIssuesWithResourcePeaks(allEvents []*events.Event, resourcePeaks map[
 		if e == nil {
 			continue
 		}
-		if events.CountsAsConnectionAttempt(e.Type, e.Error != 0) && !events.IsUnreachableConnect(e) {
+		if events.CountsAsConnectionAttempt(e.Type, e.Error != 0) &&
+			!events.IsUnreachableConnect(e) && !events.IsUnansweredConnect(e) {
 			connectEvents = append(connectEvents, e)
 		}
 	}

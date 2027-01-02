@@ -86,7 +86,7 @@ int uprobe_rd_kafka_produce(struct pt_regs *ctx)
 	bpf_map_update_elem(&kafka_topic_tmp, &key, topic_buf, BPF_ANY);
 
 	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
-	if (payload_len > 0 && payload_len < MAX_BYTES_THRESHOLD)
+	if (payload_len > 0 && payload_len <= MAX_TRANSFER_BYTES)
 		bpf_map_update_elem(&proto_bytes, &key, &payload_len, BPF_ANY);
 	return 0;
 }
@@ -193,7 +193,7 @@ int uretprobe_rd_kafka_consumer_poll(struct pt_regs *ctx)
 	bpf_probe_read_user(&msg_len, sizeof(msg_len), (void *)(msg_ptr + 32));
 
 	e->error = msg_err;
-	e->bytes = (msg_len < MAX_BYTES_THRESHOLD) ? msg_len : 0;
+	e->bytes = (msg_len <= MAX_TRANSFER_BYTES) ? msg_len : 0;
 
 	if (rkt_ptr) {
 		u64 topic_id = process_scoped_id(rkt_ptr);

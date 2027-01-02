@@ -31,9 +31,7 @@ static __always_inline int fs_finish(void *ctx, u32 type, u64 start_ns, struct f
 				     s64 ret, int has_bytes)
 {
 	u64 latency = calc_latency(start_ns);
-	u64 bytes = 0;
-	if (has_bytes && ret > 0 && (u64)ret < MAX_BYTES_THRESHOLD)
-		bytes = (u64)ret;
+	u64 bytes = has_bytes ? transfer_bytes(ret) : 0;
 	s32 err = ret < 0 ? (s32)ret : 0;
 
 	int recorded = fs_count(type, latency, bytes, err);

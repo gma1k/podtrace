@@ -321,6 +321,16 @@ func IsUnreachableConnect(e *Event) bool {
 	return e != nil && e.Type == EventConnect && IsAddressFamilyUnreachable(e.Error)
 }
 
+// ConnectResultUnanswered is the TCPState of an EventConnectResult whose
+// socket was closed before the peer accepted or refused the connection.
+const ConnectResultUnanswered = 1
+
+// IsUnansweredConnect reports whether e is an attempt that ended without any
+// answer.
+func IsUnansweredConnect(e *Event) bool {
+	return e != nil && e.Type == EventConnectResult && e.Error == 0 && e.TCPState == ConnectResultUnanswered
+}
+
 // TimestampTime returns the event's timestamp as wall-clock time.
 func (e *Event) TimestampTime() time.Time {
 	return clock.BPFTimestampToWall(e.Timestamp)

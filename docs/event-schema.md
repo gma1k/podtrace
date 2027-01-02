@@ -228,6 +228,18 @@ For `EVENT_CONNECT`, `Details` carries the DNS name the destination IP was
 resolved from (correlation, IPv4 and IPv6), rendered as `ip:port (name)`. See
 [dns-tracing.md](dns-tracing.md).
 
+### Connection result field encoding
+
+`EVENT_CONNECT_RESULT` says how a TCP connection attempt ended:
+
+| `Error` | `TCPState` | Meaning |
+|---------|------------|---------|
+| 0 | 0 | The peer accepted the connection |
+| negative errno | 0 | The peer refused it, or the kernel gave up waiting |
+| 0 | 1 | The application closed the socket before any answer |
+
+Exported spans for the last case carry `podtrace.connect.unanswered=true`.
+
 ---
 
 ## Version History

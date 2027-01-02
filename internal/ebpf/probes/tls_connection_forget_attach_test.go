@@ -98,6 +98,37 @@ func TestGnuTLSDeinitAttachesAsAnEntryOnlyProbe(t *testing.T) {
 	}
 }
 
+func TestEveryEndOfATLSConnectionAttachesAsAnEntryOnlyProbe(t *testing.T) {
+	const pid = 4403
+	syntheticProc(t, pid, rustLikeSections("f"))
+	root := filepath.Join(config.ProcBasePath, "4403", "root", "usr/lib")
+	writeTestELF(t, filepath.Join(root, "libssl.so.3"), rustLikeSections("SSL_write", "SSL_free", "SSL_clear"))
+	writeTestELF(t, filepath.Join(root, "libmbedtls.so.21"), rustLikeSections("mbedtls_ssl_handshake", "mbedtls_ssl_free", "mbedtls_ssl_session_reset"))
+	ends := []string{"SSL_free", "SSL_clear", "mbedtls_ssl_free", "mbedtls_ssl_session_reset"}
+	programs := []string{"uprobe_SSL_write", "uretprobe_SSL_write", "uprobe_mbedtls_ssl_handshake", "uretprobe_mbedtls_ssl_handshake"}
+	for _, symbol := range ends {
+		programs = append(programs, "uprobe_"+symbol)
+	}
+	coll := placeholderPrograms(programs...)
+	f := installFakeAttacher(t, func(attachCall) error { return nil })
+
+	AttachTLSProbesWithPID(coll, "", pid, nil)
+
+	entries, returns := map[string]int{}, map[string]int{}
+	for _, c := range f.calls {
+		if c.ret {
+			returns[c.symbol]++
+		} else {
+			entries[c.symbol]++
+		}
+	}
+	for _, symbol := range ends {
+		if entries[symbol] == 0 || returns[symbol] != 0 {
+			t.Errorf("%s: %d entry and %d return probes, want entries only", symbol, entries[symbol], returns[symbol])
+		}
+	}
+}
+
 func TestTLSConnectionTeardownProbesAreTLSGroup(t *testing.T) {
 	for _, prog := range []string{"uprobe_go_tls_close", "uprobe_gnutls_deinit"} {
 		if got := GroupForProbe(prog); got != GroupTLS {

@@ -81,6 +81,7 @@ static __always_inline void rustls_dispatch(void *ctx, void *base, u64 len,
 	u64 conn = process_scoped_id(sk);
 	if (!base || len == 0 || conn == 0)
 		return;
+	u64 peer = sk_is_ours(sk) ? sk : 0;
 	if (oncpu_is_enabled())
 		oncpu_note_thread_conn(conn);
 	u8 peek[RUSTLS_PEEK] = {};
@@ -91,12 +92,12 @@ static __always_inline void rustls_dispatch(void *ctx, void *base, u64 len,
 	u8 transport = HTTP_TRANSPORT_TLS | (dir == H2_DIR_EGRESS ? 0 : HTTP_INBOUND);
 	if (peek[0] == 'H' && peek[1] == 'T' && peek[2] == 'T' && peek[3] == 'P' &&
 	    peek[4] == '/' && peek[5] == '1' && peek[6] == '.')
-		http_emit_response(ctx, base, len, transport, conn, sk);
+		http_emit_response(ctx, base, len, transport, conn, peer);
 	else if (http_method_len(peek) > 0)
-		http_emit_request(ctx, base, len, transport, conn, sk);
+		http_emit_request(ctx, base, len, transport, conn, peer);
 	else {
 		http_peer_spoke(conn, dir == H2_DIR_EGRESS ? 0 : 1);
-		h2_emit_frames(base, len, conn, dir, HTTP_TRANSPORT_H2_TLS, sk);
+		h2_emit_frames(base, len, conn, dir, HTTP_TRANSPORT_H2_TLS, peer);
 	}
 }
 
@@ -162,7 +163,7 @@ int uretprobe_rustls_write(struct pt_regs *ctx)
 	if (!st || st->len)
 		return 0;
 	u64 count = RUSTLS_RET_COUNT(ctx);
-	if (!RUSTLS_RET_OK(ctx) || count == 0 || count >= MAX_BYTES_THRESHOLD) {
+	if (!RUSTLS_RET_OK(ctx) || count == 0 || count > MAX_TRANSFER_BYTES) {
 		bpf_map_delete_elem(&rustls_write_args, &key);
 		return 0;
 	}
@@ -201,7 +202,7 @@ int uretprobe_rustls_read(struct pt_regs *ctx)
 	if (!RUSTLS_RET_OK(ctx))
 		return 0;
 	u64 count = RUSTLS_RET_COUNT(ctx);
-	if (count == 0 || count >= MAX_BYTES_THRESHOLD)
+	if (count == 0 || count > MAX_TRANSFER_BYTES)
 		return 0;
 	rustls_dispatch(ctx, base, count, sk, H2_DIR_INGRESS);
 	return 0;

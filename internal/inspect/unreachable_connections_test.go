@@ -38,9 +38,9 @@ func TestUnreachableAttemptsDoNotDiluteRealFailures(t *testing.T) {
 	}
 }
 
-func TestTheRuleQueryExcludesUnreachableAttempts(t *testing.T) {
-	if q := connectionFailureRateRule().Query; !strings.Contains(q, `outcome!="unreachable"`) {
-		t.Errorf("the documented PromQL does not exclude unreachable attempts, so it would "+
+func TestTheRuleQueryExcludesUnreachableAndUnansweredAttempts(t *testing.T) {
+	if q := connectionFailureRateRule().Query; !strings.Contains(q, `outcome!~"unreachable|unanswered"`) {
+		t.Errorf("the documented PromQL does not exclude unreachable and unanswered attempts, so it would "+
 			"disagree with what the rule evaluates:\n%s", q)
 	}
 }

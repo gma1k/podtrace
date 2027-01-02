@@ -507,6 +507,13 @@ struct {
 	__type(value, char[MAX_STRING_LEN]);
 } syscall_paths SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, struct pair_key);
+	__type(value, u64);
+} path_operation_creds SEC(".maps");
+
 struct resource_limit {
 	u64 limit_bytes;
 	u64 usage_bytes;
@@ -713,7 +720,8 @@ struct event_slot {
 #define SCRATCH_OWNER_H3_TXN    2
 #define SCRATCH_OWNER_STACK_TASK    3
 #define SCRATCH_OWNER_STACK_SOFTIRQ 4
-#define SCRATCH_OWNER_SLOTS     5
+#define SCRATCH_OWNER_STACK_SCHED   5
+#define SCRATCH_OWNER_SLOTS     6
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -946,7 +954,7 @@ struct {
 	__uint(max_entries, 4096);
 	__type(key, u64);
 	__type(value, u64);
-} gnutls_hs_session SEC(".maps");
+} tls_hs_session SEC(".maps");
 
 struct h2_recv_info {
 	u64 base;

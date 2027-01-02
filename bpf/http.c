@@ -931,7 +931,7 @@ int uretprobe_SSL_write_ex(struct pt_regs *ctx)
 	if (rc != 1)
 		return 0;
 	u64 n = 0;
-	if (bpf_probe_read_user(&n, sizeof(n), (void *)out_len) != 0 || n >= MAX_BYTES_THRESHOLD)
+	if (bpf_probe_read_user(&n, sizeof(n), (void *)out_len) != 0 || n > MAX_TRANSFER_BYTES)
 		return 0;
 	return ssl_write_dispatch(ctx, conn, base, n, since);
 }
@@ -956,7 +956,7 @@ static __always_inline int ssl_read_stash(u64 ssl, u64 buf, u64 out_len)
 static __always_inline int ssl_read_complete(struct pt_regs *ctx, void *base, u64 conn, u64 n,
 					     u64 since)
 {
-	if (n == 0 || n >= MAX_BYTES_THRESHOLD)
+	if (n == 0 || n > MAX_TRANSFER_BYTES)
 		return 0;
 	ssl_hs_settle(ctx, conn);
 	if (!http_should_trace())
@@ -1073,7 +1073,7 @@ int uretprobe_gnutls_record_send(struct pt_regs *ctx)
 	u64 session = process_scoped_id(st->conn);
 	u64 since = st->entry_ns;
 	bpf_map_delete_elem(&ssl_write_args, &key);
-	if (ret <= 0 || (u64)ret >= MAX_BYTES_THRESHOLD)
+	if (ret <= 0 || (u64)ret > MAX_TRANSFER_BYTES)
 		return 0;
 	if (oncpu_is_enabled())
 		oncpu_note_thread_conn(session);
@@ -1128,5 +1128,6 @@ SEC("uprobe/gnutls_deinit")
 int uprobe_gnutls_deinit(struct pt_regs *ctx)
 {
 	tls_forget_l7((u64)PT_REGS_PARM1(ctx));
+	tls_hs_forget(ctx, (u64)PT_REGS_PARM1(ctx));
 	return 0;
 }

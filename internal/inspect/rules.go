@@ -507,7 +507,7 @@ func connectionFailureRateRule() Rule {
 		ID:  detector.IDConnectionFailureRate,
 		For: 2 * time.Minute,
 		Query: `100 * sum by (namespace, workload) (rate(podtrace_workload_network_connections_total{outcome="error"}[5m]))
-  / sum by (namespace, workload) (rate(podtrace_workload_network_connections_total{outcome!="unreachable"}[5m]))`,
+  / sum by (namespace, workload) (rate(podtrace_workload_network_connections_total{outcome!~"unreachable|unanswered"}[5m]))`,
 		Eval: func(w Window, t Thresholds) []detector.Issue {
 			if !w.Ready() {
 				return nil
@@ -519,7 +519,8 @@ func connectionFailureRateRule() Rule {
 				if d.Reset {
 					continue
 				}
-				if d.Sample.Label("outcome") == "unreachable" {
+				switch d.Sample.Label("outcome") {
+				case "unreachable", "unanswered":
 					continue
 				}
 				key := d.Sample.Namespace + "/" + d.Sample.Workload

@@ -24,8 +24,7 @@ func TestNodeWideEntryProbesGateOnTargetCgroup(t *testing.T) {
 		{"network.c", "uprobe_PQexec"},
 		{"network.c", "uprobe_mysql_real_query"},
 		{"network.c", "ssl_handshake_entry"},
-		{"network.c", "uprobe_gnutls_handshake"},
-		{"network.c", "uprobe_mbedtls_ssl_handshake"},
+		{"network.c", "tls_session_handshake_entry"},
 		{"sqlite_lock.c", "uprobe_sqlite_lock_enter"},
 		{"database.c", "uprobe_sqlite3_prepare_v2"},
 		{"database.c", "uprobe_sqlite3_prepare"},
@@ -100,7 +99,7 @@ func TestClosedSocketForgetsItsOwnerBeforeTheGate(t *testing.T) {
 
 func TestSocketEventsFallBackToTheSocketsOwnCgroup(t *testing.T) {
 	text := bpfSource(t, "network.c")
-	helper := functionBody(t, text, "sk_cgroup_id")
+	helper := functionBody(t, bpfSource(t, "helpers.h"), "sk_cgroup_id")
 	for _, want := range []string{
 		"bpf_core_field_exists(struct sock_cgroup_data, cgroup)",
 		"sk_cgrp_data.cgroup",

@@ -532,7 +532,7 @@ to `errors_total` with `kind="filesystem"`, except an open that found no file
 (`ENOENT`): that is a lookup that answered no, and the loader of a dynamically
 linked program makes several on every start. `kind` groups failures as `l7`, `dns`, `network`, `filesystem`,
 `tls`, `lock` or `other`. `outcome` is `ok` or `error`, and for
-`network_connections_total` also `unreachable` (see below).
+`network_connections_total` also `unreachable` or `unanswered` (see below).
 
 `rcode` is the answer a DNS lookup got: `NOERROR`, `NXDOMAIN`, `SERVFAIL`,
 `REFUSED`, `other` for any other rcode or resolver error, or `timeout` for a
@@ -570,9 +570,26 @@ handshake instead: `ok` when the socket reaches `ESTABLISHED`, `error` when it
 closes from `SYN_SENT` with an error set, which is how a peer refusing the
 connection (`ECONNREFUSED`) or never answering it (`ETIMEDOUT`) shows up. A
 `connect()` that fails before any SYN is sent, such as `EHOSTUNREACH`, is
-counted as an `error` from its return value. An attempt the application
-abandons itself, as a dialer racing IPv4 against IPv6 does with the losing
-socket, closes without an error and is counted as neither.
+counted as an `error` from its return value.
+
+An attempt is `unanswered` when the application closes the socket before the
+peer accepts or refuses it. A firewall or NetworkPolicy that drops the traffic
+looks like this to a client whose own timeout is shorter than the kernel's,
+which is usually about two minutes. So does the losing side of a dialer racing
+IPv4 against IPv6, and the kernel cannot tell the two apart. Unanswered
+attempts are therefore not errors: they add nothing to `errors_total`, and
+`net.connection_failure_rate` leaves them out of both sides of its ratio. What
+separates the two is how many attempts get through. A client racing two
+addresses still connects every time, so about half of its attempts are
+unanswered, while nearly all of a dropped client's are:
+
+```promql
+sum by (namespace, workload) (rate(podtrace_workload_network_connections_total{outcome="unanswered"}[5m]))
+  / sum by (namespace, workload) (rate(podtrace_workload_network_connections_total{outcome=~"ok|unanswered"}[5m])) > 0.9
+```
+
+An attempt is counted when its socket closes, so one still waiting is not in
+the metric yet.
 
 One synchronous failure is counted as `unreachable` instead: `ENETUNREACH` or
 `EAFNOSUPPORT`, meaning the pod has no route for the destination's address
