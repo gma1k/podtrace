@@ -181,22 +181,68 @@ func TestAnAnonymousEventOfAProcessWithoutProbesPassesUntouched(t *testing.T) {
 	}
 }
 
-func TestAProbeEventWithoutAConnectionFallsBackToTheProcessRule(t *testing.T) {
+func joinUnwired(typ events.EventType, stream uint32) *events.Event {
+	return &events.Event{Type: typ, PID: joinPID, TCPState: grpcGoProbeTransport, L7Stream: stream}
+}
+
+func TestTheFirstCallOfAProcessIsNotCountedByBothSources(t *testing.T) {
 	now := time.Now()
 	c := newGRPCDecodeCoverage()
-	probe := &events.Event{Type: events.EventHTTPResp, PID: joinPID, TCPState: grpcGoProbeTransport}
-	if out := c.probe(probe, now); !same(out, probe) {
-		t.Fatalf("a probe event without a connection was not dispatched: %v", out)
+	request, response := joinUnwired(events.EventHTTPReq, 1), joinUnwired(events.EventHTTPResp, 1)
+	for _, ev := range []*events.Event{request, response} {
+		if out := c.probe(ev, now); len(out) != 0 {
+			t.Fatalf("dispatched %v before the decoder could report the call", out)
+		}
 	}
 	decoded := &events.Event{Type: events.EventHTTPResp, PID: joinPID, TCPState: 2, Details: "200\ngrpc-status: 0"}
 	if out := c.decoded(decoded, now); !same(out, decoded) {
 		t.Fatalf("a decoded call without a connection was not dispatched: %v", out)
 	}
-	if out := c.probe(probe, now); len(out) != 0 {
+	if out := c.expire(now.Add(grpcHoldWindow)); len(out) != 0 {
+		t.Errorf("released %v although the decoder reported the call", out)
+	}
+	later := joinUnwired(events.EventHTTPReq, 3)
+	if out := c.probe(later, now); len(out) != 0 {
 		t.Errorf("a probe event of a process the decoder names was dispatched: %v", out)
 	}
-	if dropped := c.takeDropped(); !same(dropped, probe) {
-		t.Errorf("dropped %v, want the probe event", dropped)
+	if dropped := c.takeDropped(); !same(dropped, request, response, later) {
+		t.Errorf("dropped %v, want every probe event handed back", dropped)
+	}
+	if c.heldCount != 0 {
+		t.Errorf("%d events still held", c.heldCount)
+	}
+}
+
+func TestAProcessTheDecoderNeverSeesKeepsItsProbeEvents(t *testing.T) {
+	now := time.Now()
+	c := newGRPCDecodeCoverage()
+	first := joinUnwired(events.EventHTTPReq, 1)
+	if out := c.probe(first, now); len(out) != 0 {
+		t.Fatalf("dispatched %v at once", out)
+	}
+	if out := c.expire(now.Add(grpcHoldWindow)); !same(out, first) {
+		t.Fatalf("released %v, want the held event", out)
+	}
+	second := joinUnwired(events.EventHTTPReq, 3)
+	if out := c.probe(second, now.Add(grpcHoldWindow)); !same(out, second) {
+		t.Errorf("an event of a process the decoder is blind to waited again: %v", out)
+	}
+}
+
+func TestAnUnwiredProbeEventPassesWhenTheJoinIsFull(t *testing.T) {
+	now := time.Now()
+	ev := joinUnwired(events.EventHTTPReq, 1)
+	holding := newGRPCDecodeCoverage()
+	holding.heldCount = maxGRPCHeldEvents
+	if out := holding.probe(ev, now); !same(out, ev) {
+		t.Errorf("with the hold budget spent the event was not dispatched: %v", out)
+	}
+	connections := newGRPCDecodeCoverage()
+	for i := range maxGRPCConns {
+		connections.conns[grpcConnKey{pid: joinPID + 1, conn: uint64(i)}] = &grpcConnState{seen: now}
+	}
+	if out := connections.probe(ev, now); !same(out, ev) {
+		t.Errorf("with the connection table full the event was not dispatched: %v", out)
 	}
 }
 

@@ -175,17 +175,17 @@ func TestRustlsReadsBindTheirPlaintextBufferToTheFeedingSocket(t *testing.T) {
 	if strings.Contains(read, "PAIR_TCP_SENDMSG") || strings.Contains(read, "lookup_tcp_peer(") {
 		t.Error("a rustls read must never take its connection from the thread's last send")
 	}
-	key := functionBody(t, text, "rustls_plain_key")
-	for _, want := range []string{"RUSTLS_USER_PTR_MIN", "RUSTLS_USER_PTR_MAX", "(plain & 7)", "process_scoped_id(plain)"} {
+	key := functionBody(t, text, "rustls_pointee_key")
+	for _, want := range []string{"RUSTLS_USER_PTR_MIN", "RUSTLS_USER_PTR_MAX", "(pointee & 7)", "process_scoped_id(pointee)"} {
 		if !strings.Contains(key, want) {
-			t.Errorf("rustls_plain_key lacks %q", want)
+			t.Errorf("rustls_pointee_key lacks %q", want)
 		}
 	}
-	if !strings.Contains(functionBody(t, text, "uprobe_rustls_read"), "rustls_read_sk(key, rustls_plain_key(RUSTLS_SELF(ctx)))") {
+	if !strings.Contains(functionBody(t, text, "uprobe_rustls_read"), "rustls_read_sk(key, rustls_pointee_key(RUSTLS_SELF(ctx)))") {
 		t.Error("uprobe_rustls_read must resolve its socket through the reader's plaintext buffer")
 	}
 	ret := functionBody(t, text, "uretprobe_rustls_read")
-	stamp := strings.Index(ret, "bpf_map_update_elem(&rustls_last_read, &key, &now, BPF_ANY);")
+	stamp := strings.Index(ret, "rustls_read_ended(key);")
 	ok := strings.Index(ret, "if (!RUSTLS_RET_OK(ctx))")
 	if stamp < 0 || ok < 0 || stamp > ok {
 		t.Error("every rustls read, also one that returned WouldBlock, must stamp the thread so later recvs are told apart")

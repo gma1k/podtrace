@@ -112,13 +112,13 @@ func TestH2SniffUsesFrameHeaderValidation(t *testing.T) {
 }
 
 func TestH2HeadersPrefixSurvivesSegmentBoundary(t *testing.T) {
-	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frames_cb")
+	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frame_step")
 	if strings.Contains(body, "off += 5;") {
-		t.Fatal("h2_frames_cb skips HEADERS priority bytes from the current buffer even when they are in the next segment")
+		t.Fatal("h2_frame_step skips HEADERS priority bytes from the current buffer even when they are in the next segment")
 	}
 	for _, want := range []string{"fs->pad_len_pending", "fs->pre_skip"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("h2_frames_cb must carry %s across segments", want)
+			t.Errorf("h2_frame_step must carry %s across segments", want)
 		}
 	}
 	if !strings.Contains(bpfSource(t, "maps.h"), "u8  pad_len_pending;") {
@@ -128,9 +128,9 @@ func TestH2HeadersPrefixSurvivesSegmentBoundary(t *testing.T) {
 
 func TestH2LostHeaderFragmentConsumesSequence(t *testing.T) {
 	text := bpfSource(t, "h2.c")
-	body := functionBody(t, text, "h2_frames_cb")
+	body := functionBody(t, text, "h2_frame_step")
 	seq := strings.Index(body, "u32 seq = h2_next_seq(c->conn_id, c->dir);")
-	emit := strings.Index(body, "h2_emit_fragment(c, seq, fs->stream_id,")
+	emit := strings.Index(body, "h2_emit_fragment(c, fs, seq,")
 	if seq < 0 || emit < 0 || seq > emit {
 		t.Fatal("a header fragment must take its seq before it is emitted, so a lost fragment leaves a gap userspace sees")
 	}

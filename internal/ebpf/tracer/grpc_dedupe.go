@@ -160,11 +160,7 @@ func (c *grpcDecodeCoverage) probe(ev *events.Event, now time.Time) []*events.Ev
 	defer c.mu.Unlock()
 	c.noteProbePIDLocked(ev.PID, now)
 	if ev.L7Conn == 0 {
-		if c.suppressesLocked(ev, now) {
-			c.dropLocked(ev)
-			return nil
-		}
-		return []*events.Event{ev}
+		return c.probeWithoutConnLocked(ev, now)
 	}
 	conn := c.connLocked(grpcConnKey{pid: ev.PID, conn: ev.L7Conn}, now)
 	call := c.callLocked(grpcCallKey{grpcConnKey{pid: ev.PID, conn: ev.L7Conn}, ev.L7Stream}, now)
@@ -193,6 +189,27 @@ func (c *grpcDecodeCoverage) probe(ev *events.Event, now time.Time) []*events.Ev
 	}
 	call.owner = grpcOwnerProbe
 	return []*events.Event{ev}
+}
+
+// probeWithoutConnLocked admits a grpc-go uprobe event whose wire connection
+// is not known, as on the first call of a process. The decoder's copy of that
+// call arrives moments later, so the event waits for it unless the decoder
+// already proved blind to the process.
+func (c *grpcDecodeCoverage) probeWithoutConnLocked(ev *events.Event, now time.Time) []*events.Event {
+	if c.suppressesLocked(ev, now) {
+		c.dropLocked(ev)
+		return nil
+	}
+	key := grpcCallKey{grpcConnKey: grpcConnKey{pid: ev.PID}, stream: ev.L7Stream}
+	conn := c.connLocked(key.grpcConnKey, now)
+	if conn == nil || conn.blind {
+		return []*events.Event{ev}
+	}
+	call := c.callLocked(key, now)
+	if call == nil || !c.holdLocked(key, call, ev, true, now) {
+		return []*events.Event{ev}
+	}
+	return nil
 }
 
 // decoded admits an event the HTTP/2 decoder built and returns the events to
@@ -272,7 +289,15 @@ func (c *grpcDecodeCoverage) expire(now time.Time) []*events.Event {
 			continue
 		}
 		conn := c.conns[ref.key.grpcConnKey]
-		if call.heldProbe {
+		if ref.key.conn == 0 {
+			if c.suppressesLocked(call.held[0], now) {
+				c.discardHeldLocked(call)
+				continue
+			}
+			if conn != nil {
+				conn.blind = true
+			}
+		} else if call.heldProbe {
 			call.owner = grpcOwnerProbe
 			if conn != nil && !recent(conn.named, now, grpcConnTTL) && !recent(conn.anonymous, now, grpcConnTTL) {
 				conn.blind = true

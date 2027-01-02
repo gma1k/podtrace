@@ -743,10 +743,8 @@ struct fastcgi_req {
 	char method[16];
 };
 struct fcgi_req_key {
-	u32 pid;
-	u32 tid;
-	u16 request_id;
-	u16 _pad;
+	u64 conn;
+	u64 request_id;
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -755,15 +753,21 @@ struct {
 	__type(value, struct fastcgi_req);
 } fastcgi_reqs SEC(".maps");
 
+struct unix_recv_args {
+	u64 conn;
+	u64 user_ptr;
+	u64 avail;
+};
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, u64);
-	__type(value, u64);
+	__type(value, struct unix_recv_args);
 } recvmsg_args SEC(".maps");
 
 struct fcgi_pending {
-	u32 request_id;
+	u16 request_id;
+	u16 content_len;
 	u32 expected_body_bytes;
 };
 struct {
@@ -916,10 +920,36 @@ struct {
 	__type(value, struct ssl_read_state);
 } rustls_read_args SEC(".maps");
 
+struct rustls_chunk_state {
+	u64 slot;
+	u64 plain;
+	u64 sk;
+	u64 base;
+	u64 len;
+};
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u64);
+	__type(value, struct rustls_chunk_state);
+} rustls_chunk_args SEC(".maps");
+
+#define RUSTLS_WRITE_SEGS 8
+
+struct rustls_io_slice {
+	u64 base;
+	u64 len;
+};
+
 struct rustls_write_state {
-	u64 buf;
 	u64 len;
 	u64 ts;
+	u64 sink;
+	u64 conn;
+	u64 peer;
+	u32 segs;
+	u32 _pad;
+	struct rustls_io_slice seg[RUSTLS_WRITE_SEGS];
 };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -941,6 +971,20 @@ struct {
 	__type(key, u64);
 	__type(value, u64);
 } rustls_plain_conn SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, u64);
+	__type(value, u64);
+} rustls_sink_sk SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, u64);
+	__type(value, u64);
+} rustls_sk_sink SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -1359,7 +1403,8 @@ struct h2_frame_state {
 	u32 block_bytes;
 	u8  skip_block;
 	u8  role;
-	u8  _pad2[2];
+	u8  kind;
+	u8  _pad2[1];
 	u64 peer_sk;
 };
 struct {
@@ -1576,7 +1621,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__type(key, u64);
-	__type(value, u8);
+	__type(value, u64);
 } h2_server_conns SEC(".maps");
 
 struct {

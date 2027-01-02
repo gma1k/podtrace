@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	libcWorkerResolv = "PODTRACE_LIBC_WORKER_RESOLV"
-	libcWorkerNames  = "localhost noerror.test nxdomain.test servfail.test"
+	libcWorkerEtc   = "PODTRACE_LIBC_WORKER_ETC"
+	libcWorkerNames = "localhost noerror.test nxdomain.test servfail.test"
 )
 
 func TestKernelLibcDNSWorker(t *testing.T) {
-	resolv := os.Getenv(libcWorkerResolv)
-	if resolv == "" {
+	etc := os.Getenv(libcWorkerEtc)
+	if etc == "" {
 		t.Skip("only runs as the child of the libc DNS kernel test")
 	}
 	fmt.Println("ready")
@@ -38,7 +38,7 @@ func TestKernelLibcDNSWorker(t *testing.T) {
 	if err := syscall.Mount("", "/", "", syscall.MS_PRIVATE|syscall.MS_REC, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mount(resolv, "/etc/resolv.conf", "", syscall.MS_BIND, ""); err != nil {
+	if err := syscall.Mount(etc, "/etc", "", syscall.MS_BIND, ""); err != nil {
 		t.Fatal(err)
 	}
 	script := "for n in " + libcWorkerNames + "; do getent hosts $n >/dev/null; done; echo done"
@@ -63,11 +63,7 @@ func TestKernelGethostbynameLookupsAreClassedLikeGetaddrinfo(t *testing.T) {
 	}
 
 	host, _, _ := splitHostPort(server)
-	resolv := filepath.Join(t.TempDir(), "resolv.conf")
-	if err := os.WriteFile(resolv, []byte("nameserver "+host+"\noptions timeout:1 attempts:1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runInCgroup(t, w.cgroup, "TestKernelLibcDNSWorker", libcWorkerResolv+"="+resolv)
+	runInCgroup(t, w.cgroup, "TestKernelLibcDNSWorker", libcWorkerEtc+"="+resolverEtc(t, host))
 
 	rows, err := tr.DrainKernelMetrics()
 	if err != nil {
@@ -100,6 +96,25 @@ func TestKernelGethostbynameLookupsAreClassedLikeGetaddrinfo(t *testing.T) {
 	if failed[events.DNSAnswerNoError] || failed[events.DNSAnswerNXDomain] || !failed[events.DNSAnswerServFail] {
 		t.Errorf("error bits %v: only the server failure is a failure", failed)
 	}
+}
+
+func resolverEtc(t *testing.T, nameserver string) string {
+	t.Helper()
+	files := map[string][]byte{
+		"resolv.conf":   []byte("nameserver " + nameserver + "\noptions timeout:1 attempts:1\n"),
+		"nsswitch.conf": []byte("hosts: files dns\n"),
+		"hosts":         []byte("127.0.0.1 localhost\n"),
+	}
+	if cache, err := os.ReadFile("/etc/ld.so.cache"); err == nil {
+		files["ld.so.cache"] = cache
+	}
+	dir := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func splitHostPort(addr string) (string, string, error) {

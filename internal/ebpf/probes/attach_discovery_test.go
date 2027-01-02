@@ -61,7 +61,7 @@ func TestLibraryProbesOpenEveryLibraryTheyFind(t *testing.T) {
 	fakeProcTree(t, pid,
 		lib+"libpq.so.5", lib+"libmysqlclient.so.21",
 		lib+"libhiredis.so.1", lib+"libmemcached.so.11", lib+"librdkafka.so.1",
-		lib+"libnghttp3.so.9")
+		lib+"libnghttp3.so.9", lib+"libquiche.so.0")
 	coll := &ebpf.Collection{Programs: map[string]*ebpf.Program{}}
 	for name, attach := range map[string]func() int{
 		"db":        func() int { return len(AttachDBProbesWithPID(coll, "", pid, NewAttachedFiles())) },
@@ -70,6 +70,9 @@ func TestLibraryProbesOpenEveryLibraryTheyFind(t *testing.T) {
 		"kafka":     func() int { return len(AttachKafkaProbesWithPID(coll, "", pid, NewAttachedFiles())) },
 		"nghttp3": func() int {
 			return len(AttachNghttp3Probes(placeholderPrograms("uprobe_nghttp3_submit_request"), pid, NewAttachedFiles()))
+		},
+		"quiche": func() int {
+			return len(AttachQuicheProbes(placeholderPrograms("uprobe_quiche_h3_conn_free"), pid, NewAttachedFiles()))
 		},
 	} {
 		if n := attach(); n != 0 {

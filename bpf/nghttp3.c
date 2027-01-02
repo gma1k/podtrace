@@ -68,9 +68,8 @@ static __always_inline void nghttp3_capture_hdr_rec(struct h3_txn_record *rec,
 	}
 }
 
-static long nghttp3_nv_cb(u32 idx, void *vctx)
+static __noinline int nghttp3_nv_step(u32 idx, struct nghttp3_iter_ctx *c)
 {
-	struct nghttp3_iter_ctx *c = vctx;
 	if (idx >= c->count)
 		return 1;
 	struct nghttp3_nv_prefix nv;
@@ -141,7 +140,10 @@ static __always_inline struct h3_txn_record *nghttp3_collect(u64 nva, u64 nvlen)
 
 	u32 count = nvlen > NGHTTP3_NV_MAX ? NGHTTP3_NV_MAX : (u32)nvlen;
 	struct nghttp3_iter_ctx c = { .nva = nva, .count = count };
-	bpf_loop(count, nghttp3_nv_cb, &c, 0);
+	for (u32 i = 0; i < NGHTTP3_NV_MAX; i++) {
+		if (nghttp3_nv_step(i, &c))
+			break;
+	}
 
 	if (rec->method_len == 0 && rec->path_len == 0 && rec->status == 0)
 		return NULL;
@@ -325,6 +327,14 @@ static __always_inline void h3_adapter_abandon_conn_request(u64 conn)
 		h3_adapter_abandon(conn, r->stream);
 }
 
+static __always_inline void h3_adapter_conn_freed(u64 conn)
+{
+	h3_adapter_abandon_conn_request(conn);
+	struct h3_conn_key ck = { .tgid = agent_ns_tgid(), .conn = conn };
+	u64 epoch = bpf_ktime_get_ns();
+	bpf_map_update_elem(&h3_conn_epoch, &ck, &epoch, BPF_ANY);
+}
+
 SEC("uprobe/nghttp3_submit_request")
 int uprobe_nghttp3_submit_request(struct pt_regs *ctx)
 {
@@ -496,15 +506,12 @@ int uprobe_nghttp3_conn_del(struct pt_regs *ctx)
 	u64 conn = (u64)PT_REGS_PARM1(ctx);
 	if (!conn)
 		return 0;
-	h3_adapter_abandon_conn_request(conn);
-	struct h3_conn_key ck = { .tgid = agent_ns_tgid(), .conn = conn };
-	u64 epoch = bpf_ktime_get_ns();
-	bpf_map_update_elem(&h3_conn_epoch, &ck, &epoch, BPF_ANY);
+	h3_adapter_conn_freed(conn);
 	struct h3_stream_chunk *c = bpf_ringbuf_reserve(&h3_stream_chunks,
 		__builtin_offsetof(struct h3_stream_chunk, data), 0);
 	if (!c)
 		return 0;
-	c->tgid = ck.tgid;
+	c->tgid = agent_ns_tgid();
 	c->conn = conn;
 	c->stream_id = 0;
 	c->stream_len = 0;

@@ -33,7 +33,7 @@ load:
 
 | Kernel | What changes |
 |---|---|
-| 5.15 – 5.16 | No `bpf_loop` (5.17), so HTTP/1.x request capture, HTTP/2, gRPC and HTTP header capture are off; L4, DNS, filesystem, CPU and memory tracing run. No `bpf_get_func_ret` (5.17), so return probes use kretprobes instead of fexit, which can drop returns on a busy node. |
+| 5.15 – 5.16 | Everything loads, L7 tracing included. The loader adapts the fexit return probes to read the return value without `bpf_get_func_ret` (5.17). |
 | 5.15 – 6.6 (at least) | cgroup_skb programs may not call task helpers, so DNS queries and QUIC Initial packets sent by a pod carry no process ID; they keep their cgroup. Tracepoints may not call `bpf_task_from_pid`, so an OOM kill is reported without the victim's own cgroup and network namespace; it keeps the victim's PID, name and memory. |
 | 6.12 and later | Everything. |
 
@@ -117,7 +117,7 @@ on. All of them adapt at load time:
 | OOM victim cgroup | `bpf_task_from_pid` / `bpf_task_release` kfuncs, callable from tracepoints. *Detected*: the kfuncs are optional (`__weak`), and a kernel that refuses them in a tracepoint gets a variant without them |
 | Socket payload addressing | `iov_iter` named `__iov` from 6.4 and `iov` before; `ubuf` and `ITER_UBUF` from 6.0. *Detected* with `bpf_core_field_exists` / `bpf_core_enum_value_exists` |
 | Process of a DNS query or QUIC Initial sent by a pod | Task helpers in cgroup_skb programs. *Detected*: a kernel that refuses them gets a variant that records no PID |
-| `bpf_loop` (L7 parsing, traceparent scanning) | 5.17+. *Detected*: without it the L7 programs are not loaded |
+| Return value in an fexit program | `bpf_get_func_ret` from 5.17. *Detected*: without it the loader has the program read the value from its context, at the position the kernel's BTF gives |
 
 ## Architecture support
 

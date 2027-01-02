@@ -429,11 +429,10 @@ with `make build CLANG=clang-18`.
 
 ### Check libbpf Headers
 
-The eBPF programs use `bpf_loop()` and `barrier_var()`, which need libbpf
+The eBPF programs use `barrier_var()` and current helper definitions, which need libbpf
 headers 0.8 or newer. Check that yours provide them:
 
 ```bash
-grep -q bpf_loop /usr/include/bpf/bpf_helper_defs.h && \
 grep -q barrier_var /usr/include/bpf/bpf_helpers.h && \
 echo "libbpf headers OK"
 ```
@@ -551,7 +550,7 @@ You should see usage information.
 **Error: "clang 18+ required to compile the eBPF programs"**
 - Your default `clang` is older than 18. See [Check Clang Version](#check-clang-version), then build with `make build CLANG=clang-18`.
 
-**Error: "call to undeclared function 'bpf_loop'" or "'barrier_var'"**
+**Error: "call to undeclared function 'barrier_var'"**
 - Your libbpf headers are older than 0.8. See [Check libbpf Headers](#check-libbpf-headers) and build with `make build LIBBPF_INCLUDE=$HOME/libbpf-hdr/usr/include`.
 
 **Error: "failed to load eBPF program"**

@@ -76,10 +76,15 @@ static __always_inline void h2_oncpu_frame(u64 conn, u32 dir, u8 type, u8 flags,
 {
 	if (sid == 0 || !oncpu_is_enabled() || oncpu_is_go_proc())
 		return;
-	if (!bpf_map_lookup_elem(&h2_server_conns, &conn))
+	u64 *opened = bpf_map_lookup_elem(&h2_server_conns, &conn);
+	if (!opened)
 		return;
 	struct h2_stream_key k = {.conn = conn, .stream = sid};
 	struct h2_stream_state *st = bpf_map_lookup_elem(&h2_streams, &k);
+	if (st && st->start_ns < *opened) {
+		bpf_map_delete_elem(&h2_streams, &k);
+		st = NULL;
+	}
 	if (!st) {
 		if (type != HTTP2_HEADERS || dir != H2_DIR_INGRESS)
 			return;
@@ -145,16 +150,25 @@ static __always_inline void h2_keep_partial(struct h2_frame_state *fs, const voi
 	bpf_probe_read_user(&fs->hdr_partial[have & 15], n, src);
 }
 
-static __always_inline void h2_emit_close(u64 conn)
+static __always_inline int h2_emit_control(u64 conn, u64 cgroup_id, u8 flags, u8 kind)
 {
 	struct h2_hdr_record *r = bpf_ringbuf_reserve(&h2_hdr_events, sizeof(*r), 0);
 	if (!r)
-		return;
+		return 0;
 	__builtin_memset(r, 0, sizeof(*r));
 	r->conn_id = conn;
+	r->cgroup_id = cgroup_id;
 	r->timestamp = bpf_ktime_get_ns();
-	r->flags = H2_HDR_FLAG_CLOSE;
+	r->direction = H2_DIR_EGRESS;
+	r->flags = flags;
+	r->kind = kind;
 	bpf_ringbuf_submit(r, 0);
+	return 1;
+}
+
+static __always_inline void h2_emit_close(u64 conn)
+{
+	h2_emit_control(conn, 0, H2_HDR_FLAG_CLOSE, H2_HDR_KIND_HEADERS);
 }
 
 #define H2_FRAGMENT_OUT(cap)							\
@@ -176,18 +190,19 @@ static __always_inline void h2_emit_close(u64 conn)
 		r->cgroup_id = c->cgroup_id;					\
 		r->pid = c->pid;						\
 		r->seq = seq;							\
-		r->stream_id = stream_id;					\
+		r->stream_id = fs->stream_id;					\
 		r->frag_len = (u16)frag;					\
 		r->direction = (u8)c->dir;					\
 		r->transport = c->transport;					\
 		r->flags = flags;						\
-		fill_h2_record_peer_sk(r, peer_sk);				\
+		r->kind = fs->kind;						\
+		fill_h2_record_peer_sk(r, fs->peer_sk);				\
 		bpf_ringbuf_submit(r, 0);					\
 		return;								\
 	} while (0)
 
-static __always_inline void h2_emit_fragment(struct h2_raw_ctx *c, u32 seq, u32 stream_id,
-					     const void *src, u32 frag, u8 flags, u64 peer_sk)
+static __always_inline void h2_emit_fragment(struct h2_raw_ctx *c, struct h2_frame_state *fs, u32 seq,
+					     const void *src, u32 frag, u8 flags)
 {
 	if (frag <= 128)
 		H2_FRAGMENT_OUT(128);
@@ -248,9 +263,10 @@ static __always_inline void h2_emit_skipped(struct h2_raw_ctx *c, u32 stream_id,
 	bpf_ringbuf_submit(r, 0);
 }
 
-static long h2_frames_cb(u32 idx, void *vctx)
+__noinline int h2_frame_step(struct h2_raw_ctx *c)
 {
-	struct h2_raw_ctx *c = vctx;
+	if (!c)
+		return 1;
 	struct h2_seq_key fk = { .conn_id = c->conn_id, .dir = c->dir };
 	struct h2_frame_state *fs = bpf_map_lookup_elem(&h2_frame_state, &fk);
 	if (!fs)
@@ -298,7 +314,7 @@ static long h2_frames_cb(u32 idx, void *vctx)
 		u32 avail_here = c->avail - off;
 		u32 take = avail_here < fs->remaining ? avail_here : fs->remaining;
 		u8 type = fs->type;
-		if (type == HTTP2_HEADERS || type == HTTP2_CONTINUATION) {
+		if (h2_carries_header_block(type)) {
 			u32 frag = take > H2_HDR_FRAG_MAX ? H2_HDR_FRAG_MAX : take;
 			if (frag > 0) {
 				u8 completes = (fs->remaining - frag) == 0;
@@ -312,8 +328,7 @@ static long h2_frames_cb(u32 idx, void *vctx)
 					fs->skip_block = 1;
 				if (!fs->skip_block) {
 					u32 seq = h2_next_seq(c->conn_id, c->dir);
-					h2_emit_fragment(c, seq, fs->stream_id, (u8 *)c->base + off, frag, flags,
-							 fs->peer_sk);
+					h2_emit_fragment(c, fs, seq, (u8 *)c->base + off, frag, flags);
 				} else if (ends_block) {
 					h2_emit_skipped(c, fs->stream_id, flags);
 					fs->skip_block = 0;
@@ -373,11 +388,12 @@ static long h2_frames_cb(u32 idx, void *vctx)
 		   ((u32)fh[7] << 8) | (u32)fh[8]) & 0x7fffffff;
 	h2_oncpu_frame(c->conn_id, c->dir, type, flags, sid);
 
-	if (type == HTTP2_HEADERS) {
+	if (type == HTTP2_HEADERS || type == HTTP2_PUSH_PROMISE) {
 		if (fs->skip_block)
 			h2_emit_skipped(c, fs->stream_id, fs->role);
 		fs->skip_block = 0;
 		fs->block_bytes = 0;
+		fs->kind = type == HTTP2_HEADERS ? H2_HDR_KIND_HEADERS : H2_HDR_KIND_PUSH_PROMISE;
 	}
 	fs->type = type;
 	fs->flags = flags;
@@ -385,8 +401,9 @@ static long h2_frames_cb(u32 idx, void *vctx)
 	fs->remaining = flen;
 	fs->sliced = 0;
 	fs->pad = 0;
-	fs->pad_len_pending = (type == HTTP2_HEADERS && (flags & HTTP2_FLAG_PADDED)) ? 1 : 0;
-	fs->pre_skip = (type == HTTP2_HEADERS && (flags & HTTP2_FLAG_PRIORITY)) ? 5 : 0;
+	fs->pad_len_pending = ((type == HTTP2_HEADERS || type == HTTP2_PUSH_PROMISE) &&
+			       (flags & HTTP2_FLAG_PADDED)) ? 1 : 0;
+	fs->pre_skip = h2_block_prefix_len(type, flags);
 	if (h2_payload_consumed_with_header(type, flen, c->avail - off)) {
 		off += flen;
 		fs->remaining = 0;
@@ -396,11 +413,35 @@ static long h2_frames_cb(u32 idx, void *vctx)
 }
 
 #define H2_MAX_FRAME_STEPS 8192
+#define H2_FRAME_STEP_BATCH 128
+
+__noinline int h2_frame_steps(struct h2_raw_ctx *c)
+{
+	if (!c)
+		return 1;
+	for (u32 i = 0; i < H2_FRAME_STEP_BATCH; i++) {
+		if (h2_frame_step(c))
+			return 1;
+	}
+	return 0;
+}
 
 static const struct h2_frame_state h2_frame_state_zero = {};
 
-static __noinline int h2_walk_prepare(void *base, u64 avail, u64 conn, u32 dir, u64 peer_sk)
+#define H2_WALK_EGRESS_UNSEEN    0x10000
+#define H2_WALK_DIR(dirtx)       ((dirtx) & 0xff)
+#define H2_WALK_TRANSPORT(dirtx) (((dirtx) >> 8) & 0xff)
+
+static __always_inline int h2_carries_http1(u64 conn, u8 transport)
 {
+	struct http_req *req = bpf_map_lookup_elem(&http_reqs, &conn);
+	return req && (transport == HTTP_TRANSPORT_H2C ||
+		       bpf_ktime_get_ns() - req->touched_ns <= HTTP_REQ_STALE_NS);
+}
+
+static __noinline int h2_walk_prepare(void *base, u64 avail, u64 conn, u32 dirtx, u64 peer_sk)
+{
+	u32 dir = H2_WALK_DIR(dirtx);
 	if (!base || avail == 0)
 		return -1;
 
@@ -408,12 +449,21 @@ static __noinline int h2_walk_prepare(void *base, u64 avail, u64 conn, u32 dir, 
 	u8 *known = bpf_map_lookup_elem(&h2_conns, &conn);
 	u8 was_known = known != NULL;
 	u8 conn_state = known ? *known : H2_CONN_SEEN;
-	if (!known) {
+	u8 prior = known ? *known : 0;
+	if (!known || (pfx && conn_state != H2_CONN_UPGRADED)) {
 		if (!h2_adopt_allowed(pfx != 0, dir == H2_DIR_EGRESS,
 				      !pfx && h2_start_looks_h2(base, avail),
-				      bpf_map_lookup_elem(&http_reqs, &conn) != NULL))
+				      h2_carries_http1(conn, H2_WALK_TRANSPORT(dirtx))))
 			return -1;
-		bpf_map_update_elem(&h2_conns, &conn, &conn_state, BPF_ANY);
+		if (!known)
+			bpf_map_update_elem(&h2_conns, &conn, &conn_state, BPF_ANY);
+	} else if (!pfx && h2_awaits_preface(conn_state)) {
+		return -1;
+	} else if (conn_state == H2_CONN_UNCONFIRMED && dir == H2_DIR_EGRESS &&
+		   h2_start_looks_h2(base, avail) &&
+		   h2_emit_control(conn, bpf_get_current_cgroup_id(), 0, H2_HDR_KIND_CONFIRM)) {
+		conn_state = H2_CONN_PEER_CLIENT;
+		*known = conn_state;
 	}
 
 	struct h2_seq_key fk = { .conn_id = conn, .dir = dir };
@@ -430,10 +480,10 @@ static __noinline int h2_walk_prepare(void *base, u64 avail, u64 conn, u32 dir, 
 	u32 start = 0;
 	if (pfx && h2_preface_allowed(fs)) {
 		if (dir == H2_DIR_INGRESS) {
-			u8 one = 1;
-			bpf_map_update_elem(&h2_server_conns, &conn, &one, BPF_ANY);
+			u64 opened = bpf_ktime_get_ns() & ~0xffULL;
+			bpf_map_update_elem(&h2_server_conns, &conn, &opened, BPF_ANY);
 		}
-		conn_state = dir == H2_DIR_INGRESS ? H2_CONN_PEER_CLIENT : H2_CONN_SELF_CLIENT;
+		conn_state = h2_prefaced_state(prior, dir == H2_DIR_EGRESS, dirtx & H2_WALK_EGRESS_UNSEEN);
 		bpf_map_update_elem(&h2_conns, &conn, &conn_state, BPF_ANY);
 		fk.dir = H2_DIR_EGRESS;
 		bpf_map_delete_elem(&h2_seq, &fk);
@@ -468,6 +518,8 @@ static __noinline int h2_walk_prepare(void *base, u64 avail, u64 conn, u32 dir, 
 	fs->peer_sk = peer_sk;
 	fs->role = side == H2_SIDE_REQUEST ? H2_HDR_FLAG_REQUEST_SIDE :
 		   side == H2_SIDE_RESPONSE ? H2_HDR_FLAG_RESPONSE_SIDE : 0;
+	if (conn_state == H2_CONN_UNCONFIRMED)
+		fs->role |= H2_HDR_FLAG_UNCONFIRMED;
 	return 0;
 }
 
@@ -479,14 +531,11 @@ static __noinline void h2_walk_finish(u64 conn, u32 dir, u32 avail)
 		h2_mark_desync(fs, conn, dir);
 }
 
-#define H2_WALK_DIR(dirtx)       ((dirtx) & 0xff)
-#define H2_WALK_TRANSPORT(dirtx) (((dirtx) >> 8) & 0xff)
-
 __noinline int h2_walk_frames(u64 base_addr, u64 avail, u64 conn, u32 dirtx, u64 peer_sk)
 {
 	void *base = (void *)base_addr;
 	u32 dir = H2_WALK_DIR(dirtx);
-	if (h2_walk_prepare(base, avail, conn, dir, peer_sk) < 0)
+	if (h2_walk_prepare(base, avail, conn, dirtx, peer_sk) < 0)
 		return 0;
 
 	struct h2_raw_ctx c = {
@@ -499,7 +548,10 @@ __noinline int h2_walk_frames(u64 base_addr, u64 avail, u64 conn, u32 dirtx, u64
 		.dir = dir,
 		.transport = (u8)H2_WALK_TRANSPORT(dirtx),
 	};
-	bpf_loop(H2_MAX_FRAME_STEPS, h2_frames_cb, &c, 0);
+	for (u32 i = 0; i < H2_MAX_FRAME_STEPS / H2_FRAME_STEP_BATCH; i++) {
+		if (h2_frame_steps(&c))
+			break;
+	}
 	h2_walk_finish(conn, dir, c.avail);
 	return 0;
 }
@@ -683,12 +735,15 @@ int fexit_h2_tcp_recvmsg(u64 *ctx)
 	return h2_tcp_recvmsg_return(ctx, (long)rc);
 }
 
+static __always_inline void rustls_forget_sk(u64 sk);
+
 SEC("kprobe/tcp_close")
 int kprobe_h2_tcp_close(struct pt_regs *ctx)
 {
 	u64 sk = (u64)PT_REGS_PARM1(ctx);
 	bpf_map_delete_elem(&http_reqs, &sk);
 	bpf_map_delete_elem(&http_pipelines, &sk);
+	rustls_forget_sk(sk);
 	if (http_should_trace() || bpf_map_lookup_elem(&h2_conns, &sk))
 		h2_forget_conn(sk);
 	u64 scoped = process_scoped_id(sk);

@@ -57,12 +57,28 @@ var optionalProbes = map[string]string{
 	"kretprobe_vfs_rename":     "vfs_rename",
 }
 
-// kprobeSymbolAlternatives lists, for a program whose kernel function was
-// replaced, the symbols to try before its table entry, newest first. close(2)
-// calls file_close_fd() since Linux 6.7; close_fd() still exists there but no
-// longer runs on an ordinary close.
-var kprobeSymbolAlternatives = map[string][]string{
-	"kprobe_close_fd": {"file_close_fd"},
+// kprobeSiblingSymbols lists, for a program, the kernel functions that do the
+// same work as its table entry. close(2) runs close_fd() up to Linux 6.5,
+// close_fd_get_file() in 6.6 and 6.7 and file_close_fd() since 6.8. None of
+// them calls another, so the program goes on each one the kernel has and a
+// close is still seen once.
+var kprobeSiblingSymbols = map[string][]string{
+	"kprobe_close_fd": {"close_fd_get_file", "file_close_fd"},
+}
+
+// siblingLinks is one program attached to several kernel functions. It
+// embeds the first link and closes all of them.
+type siblingLinks struct {
+	link.Link
+	others []link.Link
+}
+
+func (s *siblingLinks) Close() error {
+	errs := []error{s.Link.Close()}
+	for _, l := range s.others {
+		errs = append(errs, l.Close())
+	}
+	return errors.Join(errs...)
 }
 
 var kprobeAttach = func(symbol string, prog *ebpf.Program, ret bool) (link.Link, error) {
@@ -74,12 +90,24 @@ var kprobeAttach = func(symbol string, prog *ebpf.Program, ret bool) (link.Link,
 
 func attachKprobe(progName, symbol string, prog *ebpf.Program) (link.Link, error) {
 	ret := strings.HasPrefix(progName, "kretprobe_")
-	for _, alt := range kprobeSymbolAlternatives[progName] {
-		if l, err := kprobeAttach(alt, prog, ret); err == nil {
-			return l, nil
-		}
+	siblings := kprobeSiblingSymbols[progName]
+	if len(siblings) == 0 {
+		return kprobeAttach(symbol, prog, ret)
 	}
-	return kprobeAttach(symbol, prog, ret)
+	var attached []link.Link
+	var errs []error
+	for _, s := range append([]string{symbol}, siblings...) {
+		l, err := kprobeAttach(s, prog, ret)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		attached = append(attached, l)
+	}
+	if len(attached) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	return &siblingLinks{Link: attached[0], others: attached[1:]}, nil
 }
 
 // AttachProbes attaches every probe whose program is present in the
@@ -2478,16 +2506,19 @@ func AttachNghttp3Probes(coll *ebpf.Collection, pid uint32, af *AttachedFiles) [
 	return attachCLibraryH3Probes(coll, pid, af, "nghttp3", []string{"libnghttp3"}, nghttp3ProbeSymbols)
 }
 
+// quicheProbeSymbols maps quiche's C FFI to the uprobes on it.
+var quicheProbeSymbols = map[string][2]string{
+	"quiche_h3_send_request":  {"uprobe_quiche_h3_send_request", "uretprobe_quiche_h3_send_request"},
+	"quiche_h3_send_response": {"uprobe_quiche_h3_send_response", ""},
+	"quiche_h3_conn_poll":     {"uprobe_quiche_h3_conn_poll", "uretprobe_quiche_h3_conn_poll"},
+	"quiche_h3_conn_free":     {"uprobe_quiche_h3_conn_free", ""},
+}
+
 // AttachQuicheProbes attaches uprobes on Cloudflare quiche's C FFI
-// (quiche_h3_send_request / quiche_h3_send_response); see bpf/quiche.c.
+// (requests, responses, inbound events and the connection's end); see
+// bpf/quiche.c.
 func AttachQuicheProbes(coll *ebpf.Collection, pid uint32, af *AttachedFiles) []link.Link {
-	return attachCLibraryH3Probes(coll, pid, af, "quiche",
-		[]string{"libquiche"},
-		map[string][2]string{
-			"quiche_h3_send_request":  {"uprobe_quiche_h3_send_request", "uretprobe_quiche_h3_send_request"},
-			"quiche_h3_send_response": {"uprobe_quiche_h3_send_response", ""},
-			"quiche_h3_conn_poll":     {"uprobe_quiche_h3_conn_poll", "uretprobe_quiche_h3_conn_poll"},
-		})
+	return attachCLibraryH3Probes(coll, pid, af, "quiche", []string{"libquiche"}, quicheProbeSymbols)
 }
 
 // attachCLibraryH3Probes discovers libraries matching the patterns in the

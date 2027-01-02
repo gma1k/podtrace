@@ -44,9 +44,8 @@ struct grpc_hf_ctx {
 	u32 n;
 };
 
-static long grpc_hf_cb(u32 i, void *vctx)
+static __noinline int grpc_hf_step(u32 i, struct grpc_hf_ctx *c)
 {
-	struct grpc_hf_ctx *c = (struct grpc_hf_ctx *)vctx;
 	if (i >= c->n)
 		return 1;
 	u32 zero = 0;
@@ -193,7 +192,10 @@ static __always_inline u64 grpc_go_reader_wire(struct pt_regs *ctx, u64 conn)
 static __always_inline u64 grpc_go_writer_wire(u64 conn)
 {
 	u64 *wire = conn ? bpf_map_lookup_elem(&grpc_go_wire_conns, &conn) : NULL;
-	return wire ? *wire : 0;
+	if (!wire)
+		return 0;
+	u64 w = *wire;
+	return bpf_map_lookup_elem(&h2_conns, &w) ? w : 0;
 }
 
 static __always_inline int grpc_pair_key_build(struct grpc_pair_key *k, u64 conn, u32 stream)
@@ -224,7 +226,10 @@ static __always_inline struct grpc_go_scratch *grpc_go_parse(u64 fields, u64 n, 
 		.fields = fields,
 		.n = n < GRPC_HF_MAX ? (u32)n : GRPC_HF_MAX,
 	};
-	bpf_loop(GRPC_HF_MAX, grpc_hf_cb, &c, 0);
+	for (u32 i = 0; i < GRPC_HF_MAX; i++) {
+		if (grpc_hf_step(i, &c))
+			break;
+	}
 	s->stream = stream;
 	s->start_ns = bpf_ktime_get_ns();
 	return s;

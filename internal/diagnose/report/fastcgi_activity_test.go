@@ -46,7 +46,7 @@ func TestFormatFastCGIActivity(t *testing.T) {
 			{Type: events.EventFastCGIResp, PID: 100, Target: "/index.php", LatencyNS: 5_000_000, Timestamp: 1_150_000_000},               // 1-10ms
 			{Type: events.EventFastCGIResp, PID: 100, Target: "/api/submit", LatencyNS: 50_000_000, Timestamp: 1_250_000_000, Error: 500}, // 10-100ms, error
 			{Type: events.EventFastCGIResp, PID: 200, Target: "/admin\x01", LatencyNS: 250_000_000, Timestamp: 1_350_000_000, Error: 502}, // >100ms, error
-			{Type: events.EventFastCGIResp, PID: 200, Target: "", LatencyNS: 800_000, Timestamp: 1_450_000_000},                           // <1ms, URI "/"
+			{Type: events.EventFastCGIResp, PID: 200, Target: "", LatencyNS: 800_000, Timestamp: 1_450_000_000},                           // <1ms, no URI
 			{Type: events.EventFastCGIResp, PID: 300, Target: "/index.php", LatencyNS: 9_000_000, Timestamp: 1_550_000_000},               // 1-10ms
 		}
 		evs = append(evs, resps...)
@@ -96,8 +96,8 @@ func TestFormatFastCGIActivity(t *testing.T) {
 			t.Errorf("expected errors=N in Top URIs (app errors present)\n--- output ---\n%s", got)
 		}
 
-		if !strings.Contains(got, "/") {
-			t.Errorf("expected empty URI rendered as '/'\n--- output ---\n%s", got)
+		if !strings.Contains(got, "(URI not seen)") || strings.Contains(got, "GET /:") {
+			t.Errorf("a request without a captured URI must not pass for one to the root\n--- output ---\n%s", got)
 		}
 
 		for _, b := range []string{"<1ms:", "1-10ms:", "10-100ms:", ">100ms:"} {

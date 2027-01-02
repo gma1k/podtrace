@@ -18,6 +18,13 @@ import (
 	"github.com/gma1k/podtrace/internal/ebpf/loader"
 )
 
+func verifiedInstructionBudget(program string) uint32 {
+	if strings.Contains(program, "unix_stream_recvmsg") {
+		return 200000
+	}
+	return 800000
+}
+
 func TestTracerCollectionLoadsOnRunningKernel(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("kernel BPF load requires root")
@@ -62,6 +69,15 @@ func TestTracerCollectionLoadsOnRunningKernel(t *testing.T) {
 		}
 	}
 	sort.Strings(pruned)
+	for name, program := range coll.Programs {
+		info, err := program.Info()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if verified, ok := info.VerifiedInstructions(); ok && verified > verifiedInstructionBudget(name) {
+			t.Errorf("%s costs the verifier %d instructions, want at most %d of its 1000000", name, verified, verifiedInstructionBudget(name))
+		}
+	}
 	t.Logf("loaded %d of %d programs (uprobe_multi=%v); pruned for this kernel: %v",
 		len(coll.Programs), len(names), uprobeMulti, pruned)
 	for _, name := range []string{

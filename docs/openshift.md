@@ -63,7 +63,7 @@ mode by default on all RHEL-based OpenShift nodes.
 | cgroup driver | systemd |
 | cgroup version | v1 (≤4.13) / v2 (≥4.14) |
 | SELinux | Enforcing |
-| Kernel | RHEL 9 (5.14) ⚠️ unverified: it loads only if the kernel backports the 5.15 BPF attach cookie ([hard requirement](compatibility.md#hard-requirement-515)); RHEL 8 (4.18) ❌. Mainline `bpf_loop` = 5.17+; older kernels auto-run core L4 only |
+| Kernel | RHEL 9 (5.14) ⚠️ unverified: it loads only if the kernel backports the 5.15 BPF attach cookie ([hard requirement](compatibility.md#hard-requirement-515)); RHEL 8 (4.18) ❌ |
 | BTF | ✅ (RHEL 9 kernel), partial (RHEL 8) |
 
 ## Install with Helm
@@ -200,10 +200,7 @@ PODTRACE_CRI_CGROUP_FIELDS=linux.cgroupsPath,cgroupDirectory
   5.8). OpenShift 4.14+ on RHEL 9 uses kernel 5.14, which is below the mainline
   [5.15 requirement](compatibility.md#hard-requirement-515) and loads only where
   RHEL backports the 5.15 BPF attach cookie (unverified). Where it
-  loads, it gets full L7 tracing because
-  RHEL backports the `bpf_loop` helper (mainline 5.17+); podtrace detects the
-  helper at load time, so a kernel without it keeps core L4 tracing and only the
-  L7 probes are disabled. On older RHEL 8 nodes, BPF perf buffer fallback is not
+  loads, L7 tracing comes with it. On older RHEL 8 nodes, BPF perf buffer fallback is not
   yet implemented.
 - **BTF on RHEL 8**: not available by default; install `kernel-devel` and use
   `PODTRACE_BTF_FILE` to point to a matching BTF file.

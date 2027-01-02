@@ -93,25 +93,25 @@ func TestH2MidStreamHeaderCheckAcceptsNegotiatedSizesAndExtensions(t *testing.T)
 }
 
 func TestH2WalkerValidatesEveryFrameHeader(t *testing.T) {
-	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frames_cb")
+	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frame_step")
 	idx := strings.Index(body, "if (!h2_frame_header_plausible(fh))")
 	if idx < 0 {
-		t.Fatal("h2_frames_cb adopts frame headers without validating them, so a desynced walk reads garbage lengths")
+		t.Fatal("h2_frame_step adopts frame headers without validating them, so a desynced walk reads garbage lengths")
 	}
 	branch, ok := braceBody(body, idx)
 	if !ok || !strings.Contains(branch, "fs->walk_off = c->avail + 1;") {
 		t.Fatal("an implausible frame header must stop the walk past the buffer end so the direction is desynced")
 	}
 	if strings.Contains(body, "h2_mark_desync(") {
-		t.Fatal("the bpf_loop callback must only signal a desync; marking it there multiplies the verifier's work")
+		t.Fatal("a frame step must only signal a desync; marking it there multiplies the verifier's work")
 	}
 }
 
 func TestH2WalkerDesyncsWhenTheStepBudgetRunsOut(t *testing.T) {
 	body := functionBody(t, bpfSource(t, "h2.c"), "h2_walk_frames")
-	loop := strings.Index(body, "bpf_loop(H2_MAX_FRAME_STEPS")
+	loop := strings.Index(body, "i < H2_MAX_FRAME_STEPS / H2_FRAME_STEP_BATCH")
 	if loop < 0 {
-		t.Fatal("h2_walk_frames no longer walks frames with bpf_loop")
+		t.Fatal("h2_walk_frames does not walk frames within its step budget")
 	}
 	after := body[loop:]
 	finish := functionBody(t, bpfSource(t, "h2.c"), "h2_walk_finish")
@@ -144,14 +144,14 @@ func TestH2PartialFrameHeaderIsCopiedWithOneBoundedRead(t *testing.T) {
 	if !strings.Contains(bpfSource(t, "maps.h"), "u8  hdr_partial[24];") {
 		t.Fatal("hdr_partial must hold the masked offset plus a full frame header")
 	}
-	if strings.Count(functionBody(t, text, "h2_frames_cb"), "h2_keep_partial(") != 3 {
+	if strings.Count(functionBody(t, text, "h2_frame_step"), "h2_keep_partial(") != 3 {
 		t.Fatal("every partial-header path must use h2_keep_partial instead of per-byte branches")
 	}
 }
 
 func TestH2DesyncedDirectionResumesOnlyAtAFrameBoundary(t *testing.T) {
 	text := bpfSource(t, "h2.c")
-	if !strings.Contains(functionBody(t, text, "h2_walk_frames"), "if (h2_walk_prepare(base, avail, conn, dir, peer_sk) < 0)") {
+	if !strings.Contains(functionBody(t, text, "h2_walk_frames"), "if (h2_walk_prepare(base, avail, conn, dirtx, peer_sk) < 0)") {
 		t.Fatal("h2_walk_frames must stop when the per-direction setup rejects the buffer")
 	}
 	body := functionBody(t, text, "h2_walk_prepare")
@@ -188,7 +188,7 @@ func TestH2DroppedSegmentsDesyncInsteadOfRestarting(t *testing.T) {
 }
 
 func TestH2FrameHeaderSplitAcrossThreeBuffersIsKept(t *testing.T) {
-	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frames_cb")
+	body := functionBody(t, bpfSource(t, "h2.c"), "h2_frame_step")
 	if !strings.Contains(body, "fs->hdr_have = (u8)(have + avail_here);") {
 		t.Fatal("a frame header still incomplete after a second buffer must keep accumulating, not be dropped")
 	}

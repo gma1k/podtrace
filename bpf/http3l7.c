@@ -400,9 +400,8 @@ struct h3_tp_iter_ctx {
 	u64 goroutine;
 };
 
-static long h3_tp_field_cb(u32 idx, void *vctx)
+static __noinline int h3_tp_field_step(u32 idx, struct h3_tp_iter_ctx *c)
 {
-	struct h3_tp_iter_ctx *c = vctx;
 	if (idx >= c->count)
 		return 1;
 	struct go_header_field f;
@@ -439,7 +438,10 @@ int uprobe_h3_parse_headers_ret(struct pt_regs *ctx)
 		.response = key != 0,
 		.goroutine = key ? key : h3_stash_key(g, 0),
 	};
-	bpf_loop(count, h3_tp_field_cb, &c, 0);
+	for (u32 i = 0; i < H3_MAX_FIELDS; i++) {
+		if (h3_tp_field_step(i, &c))
+			break;
+	}
 	return 0;
 }
 

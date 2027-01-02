@@ -2,6 +2,7 @@ package probes
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -145,26 +146,60 @@ func TestEveryFilesystemTracingProgramIsNamed(t *testing.T) {
 	}
 }
 
-func TestCloseTriesFileCloseFdBeforeCloseFd(t *testing.T) {
+func TestCloseIsProbedOnEveryFunctionTheKernelClosesThrough(t *testing.T) {
+	orig := kprobeAttach
+	t.Cleanup(func() { kprobeAttach = orig })
+	for _, tc := range []struct {
+		kernel string
+		has    []string
+	}{
+		{"before close_fd_get_file", []string{"close_fd"}},
+		{"6.1", []string{"close_fd", "close_fd_get_file"}},
+		{"6.12", []string{"close_fd", "file_close_fd"}},
+		{"without any", nil},
+	} {
+		t.Run(tc.kernel, func(t *testing.T) {
+			var attached, closed []string
+			kprobeAttach = func(symbol string, _ *ebpf.Program, _ bool) (link.Link, error) {
+				if !slices.Contains(tc.has, symbol) {
+					return nil, fmt.Errorf("no %s", symbol)
+				}
+				attached = append(attached, symbol)
+				return namedFakeLink{name: symbol, closed: &closed}, nil
+			}
+			l, err := attachKprobe("kprobe_close_fd", "close_fd", &ebpf.Program{})
+			if !slices.Equal(attached, tc.has) {
+				t.Errorf("attached to %v, want %v", attached, tc.has)
+			}
+			if len(tc.has) == 0 {
+				if err == nil || !strings.Contains(err.Error(), "no close_fd_get_file") {
+					t.Fatalf("err = %v, want every function it tried", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if known := map[link.Link]bool{l: true}; !known[l] {
+				t.Error("the link cannot be found again by key, which switching a probe group off relies on")
+			}
+			if err := l.Close(); err != nil || !slices.Equal(closed, tc.has) {
+				t.Errorf("closing released %v (%v), want %v", closed, err, tc.has)
+			}
+		})
+	}
+}
+
+func TestAProbeWithoutSiblingsAttachesToItsOwnSymbolOnly(t *testing.T) {
 	orig := kprobeAttach
 	t.Cleanup(func() { kprobeAttach = orig })
 	var tried []string
 	kprobeAttach = func(symbol string, _ *ebpf.Program, _ bool) (link.Link, error) {
 		tried = append(tried, symbol)
-		if symbol == "file_close_fd" {
-			return nil, errors.New("not on this kernel")
-		}
 		return namedFakeLink{closed: new([]string)}, nil
 	}
-	if _, err := attachKprobe("kprobe_close_fd", "close_fd", &ebpf.Program{}); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(tried, []string{"file_close_fd", "close_fd"}) {
-		t.Errorf("tried %v; close(2) runs file_close_fd since Linux 6.7", tried)
-	}
-	tried = nil
 	if _, err := attachKprobe("kretprobe_tcp_sendmsg", "tcp_sendmsg", &ebpf.Program{}); err != nil || !slices.Equal(tried, []string{"tcp_sendmsg"}) {
-		t.Errorf("a probe with no alternative tried %v, %v", tried, err)
+		t.Errorf("tried %v, %v", tried, err)
 	}
 }
 
@@ -235,21 +270,5 @@ func TestTheDefaultKprobeAttachRefusesAProgramItCannotAttach(t *testing.T) {
 	}
 	if _, err := attachTracing(&ebpf.Program{}); err == nil {
 		t.Error("attaching an unloaded tracing program succeeded")
-	}
-}
-
-func TestAnAlternativeSymbolThatAttachesIsUsed(t *testing.T) {
-	orig := kprobeAttach
-	t.Cleanup(func() { kprobeAttach = orig })
-	var tried []string
-	kprobeAttach = func(symbol string, _ *ebpf.Program, _ bool) (link.Link, error) {
-		tried = append(tried, symbol)
-		return namedFakeLink{closed: new([]string)}, nil
-	}
-	if _, err := attachKprobe("kprobe_close_fd", "close_fd", &ebpf.Program{}); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(tried, []string{"file_close_fd"}) {
-		t.Errorf("tried %v; on a kernel with file_close_fd, close_fd is not attached as well", tried)
 	}
 }
