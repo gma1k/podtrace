@@ -92,7 +92,7 @@ func (t FSEventTotals) Add(e *events.Event, fsSlowThreshold float64) {
 	if float64(e.LatencyNS)/float64(config.NSPerMS) > fsSlowThreshold {
 		tot.SlowOps++
 	}
-	if e.Bytes > 0 && e.Bytes < safeconv.Int64ToUint64(config.MaxBytesForBandwidth) {
+	if config.CountsTowardBandwidth(e.Bytes) {
 		tot.Bytes += e.Bytes
 	}
 	t[k] = tot
@@ -165,7 +165,6 @@ func AnalyzeFSSampled(evs []*events.Event, totals FSEventTotals, kernel FSKernel
 	var s FSStats
 	var samples []weighted
 	var totalNS float64
-	maxBytes := safeconv.Int64ToUint64(config.MaxBytesForBandwidth)
 
 	kept := Kept(evs)
 	fromTotals := func(k FSEventKey) (FSEventTotal, bool) {
@@ -202,7 +201,7 @@ func AnalyzeFSSampled(evs []*events.Event, totals FSEventTotals, kernel FSKernel
 		if ms > fsSlowThreshold {
 			s.SlowOps++
 		}
-		if e.Bytes > 0 && e.Bytes < maxBytes {
+		if config.CountsTowardBandwidth(e.Bytes) {
 			s.TotalBytes += e.Bytes
 		}
 	}

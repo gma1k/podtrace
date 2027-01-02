@@ -194,11 +194,12 @@ func managerOptions(opts Options, scheme *runtime.Scheme, correlations http.Hand
 			BindAddress:   opts.MetricsBindAddress,
 			ExtraHandlers: map[string]http.Handler{CorrelationsPath: correlations},
 		},
-		HealthProbeBindAddress:  opts.HealthBindAddress,
-		LeaderElection:          opts.LeaderElection,
-		LeaderElectionID:        leaderElectionID(opts),
-		LeaderElectionNamespace: opts.LeaderElectionNamespace,
-		Controller:              config.Controller{CacheSyncTimeout: cacheSyncWait},
+		HealthProbeBindAddress:        opts.HealthBindAddress,
+		LeaderElection:                opts.LeaderElection,
+		LeaderElectionID:              leaderElectionID(opts),
+		LeaderElectionNamespace:       opts.LeaderElectionNamespace,
+		LeaderElectionReleaseOnCancel: true,
+		Controller:                    config.Controller{CacheSyncTimeout: cacheSyncWait},
 	}
 	if opts.GracefulShutdownTimeout > 0 {
 		managerOpts.GracefulShutdownTimeout = &opts.GracefulShutdownTimeout

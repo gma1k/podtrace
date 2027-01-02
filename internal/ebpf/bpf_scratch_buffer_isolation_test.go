@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -30,6 +31,29 @@ func TestInterruptContextProgramsFillTheirOwnEventScratch(t *testing.T) {
 	if !strings.Contains(functionBody(t, bpfSource(t, "network.c"), "socket_event_context"),
 		"capture_user_stack_slot(ctx, cur_pid, 0, e, EVENT_BUF_SOFTIRQ)") {
 		t.Error("socket_event_context runs in softirq; it must unwind into the softirq stack scratch slot")
+	}
+}
+
+func TestSchedSwitchFillsAScratchSlotOfItsOwn(t *testing.T) {
+	body := functionBody(t, bpfSource(t, "cpu.c"), "tracepoint_sched_switch")
+	for _, want := range []string{
+		"filtered_event_slot(EVENT_BUF_SCHED)",
+		"capture_user_stack_slot(ctx, e->pid, prev_pid, e, EVENT_BUF_SCHED);",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sched_switch lacks %q; it runs as the task it preempts, so the owner check cannot tell it from that task's own half-filled event", want)
+		}
+	}
+	if strings.Contains(body, "get_event_buf(") || strings.Contains(body, "capture_user_stack(") {
+		t.Error("sched_switch must not use the task's scratch slots")
+	}
+	slots := regexp.MustCompile(`#define EVENT_BUF_SLOTS\s+(\d+)`).FindStringSubmatch(bpfSource(t, "events.h"))
+	source, err := os.ReadFile(filepath.Join("tracer", "event_slot_races.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots == nil || !regexp.MustCompile(`eventSlotCount\s+= `+slots[1]+`\b`).Match(source) {
+		t.Errorf("eventSlotCount must match EVENT_BUF_SLOTS = %v, or a slot's races go uncounted", slots)
 	}
 }
 
@@ -71,14 +95,14 @@ func TestSockOpsUsesNoTaskHelpers(t *testing.T) {
 
 func TestEventScratchMapsHoldOneSlotPerContext(t *testing.T) {
 	text := bpfSource(t, "maps.h")
-	slots := regexp.MustCompile(`#define EVENT_BUF_(TASK|SOFTIRQ|SLOTS)\s+(\d+)`).FindAllStringSubmatch(bpfSource(t, "events.h"), -1)
+	slots := regexp.MustCompile(`#define EVENT_BUF_(TASK|SOFTIRQ|SCHED|SLOTS)\s+(\d+)`).FindAllStringSubmatch(bpfSource(t, "events.h"), -1)
 	values := map[string]int{}
 	for _, m := range slots {
 		v, _ := strconv.Atoi(m[2])
 		values[m[1]] = v
 	}
 	seen := map[int]string{}
-	for _, name := range []string{"TASK", "SOFTIRQ"} {
+	for _, name := range []string{"TASK", "SOFTIRQ", "SCHED"} {
 		v, ok := values[name]
 		if !ok {
 			t.Fatalf("EVENT_BUF_%s is not defined in events.h", name)

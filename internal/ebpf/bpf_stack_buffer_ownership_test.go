@@ -10,7 +10,8 @@ func TestTheStackCaptureOwnsItsPerCPUStackBuffer(t *testing.T) {
 	for _, want := range []string{
 		"#define SCRATCH_OWNER_STACK_TASK    3",
 		"#define SCRATCH_OWNER_STACK_SOFTIRQ 4",
-		"#define SCRATCH_OWNER_SLOTS     5",
+		"#define SCRATCH_OWNER_STACK_SCHED   5",
+		"#define SCRATCH_OWNER_SLOTS     6",
 	} {
 		if !strings.Contains(maps, want) {
 			t.Errorf("maps.h lacks %q", want)
@@ -20,6 +21,7 @@ func TestTheStackCaptureOwnsItsPerCPUStackBuffer(t *testing.T) {
 	for _, want := range []string{
 		"static const u32 stack_owner_task_key = SCRATCH_OWNER_STACK_TASK;",
 		"static const u32 stack_owner_softirq_key = SCRATCH_OWNER_STACK_SOFTIRQ;",
+		"static const u32 stack_owner_sched_key = SCRATCH_OWNER_STACK_SCHED;",
 	} {
 		if !strings.Contains(helpers, want) {
 			t.Errorf("helpers.h lacks %q", want)
@@ -27,6 +29,7 @@ func TestTheStackCaptureOwnsItsPerCPUStackBuffer(t *testing.T) {
 	}
 	owner := functionBody(t, helpers, "stack_buffer_owner")
 	if !strings.Contains(owner, "if (slot == EVENT_BUF_SOFTIRQ)\n\t\treturn bpf_map_lookup_elem(&scratch_owner, &stack_owner_softirq_key);") ||
+		!strings.Contains(owner, "if (slot == EVENT_BUF_SCHED)\n\t\treturn bpf_map_lookup_elem(&scratch_owner, &stack_owner_sched_key);") ||
 		!strings.Contains(owner, "return bpf_map_lookup_elem(&scratch_owner, &stack_owner_task_key);") {
 		t.Error("each event slot must own a stack buffer word of its own")
 	}

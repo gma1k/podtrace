@@ -12,7 +12,7 @@ import (
 const (
 	eventSlotMapName    = "event_buf"
 	eventSlotRaceReason = "event_slot_race"
-	eventSlotCount      = 2
+	eventSlotCount      = 3
 )
 
 type eventSlotMap interface {

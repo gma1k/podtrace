@@ -568,7 +568,7 @@ func (s *Sink) record(e *events.Event, base []string) bool {
 
 	case events.EventConnectResult:
 		s.add(s.c.networkConnections, "network_connections_total",
-			appendLabels(base, "tcp", outcome(e)), 1)
+			appendLabels(base, "tcp", connectOutcome(e)), 1)
 		return true
 
 	case events.EventTCPRetrans:

@@ -333,7 +333,8 @@ func GenerateConnectionSection(d Diagnostician, duration time.Duration) string {
 	}
 
 	avgLatency, maxLatency, _, p50, p95, p99, topTargets, _ := analyzer.AnalyzeConnections(connectEvents)
-	attempts, errors, unreachable, errorBreakdown := analyzer.ConnectionOutcomes(connectEvents, d.FilterEvents(events.EventConnectResult))
+	connectResults := d.FilterEvents(events.EventConnectResult)
+	attempts, errors, unreachable, errorBreakdown := analyzer.ConnectionOutcomes(connectEvents, connectResults)
 	var report string
 	report += formatter.SectionHeader("Connection")
 	connRate := d.CalculateRate(len(connectEvents), duration)
@@ -341,6 +342,9 @@ func GenerateConnectionSection(d Diagnostician, duration time.Duration) string {
 	report += formatter.LatencyMetrics(avgLatency, maxLatency)
 	report += formatter.Percentiles(p50, p95, p99)
 	report += fmt.Sprintf("  Failed connections: %d of %d attempts (%.1f%%)\n", errors, attempts, analyzer.FailurePercent(errors, attempts))
+	if unanswered := analyzer.UnansweredConnections(connectResults); unanswered > 0 {
+		report += fmt.Sprintf("  Unanswered connections: %d (closed by the application before any reply; not counted as failures)\n", unanswered)
+	}
 	if unreachable > 0 {
 		report += fmt.Sprintf("  No route for address family: %d (IPv6-to-IPv4 fallback; not counted as failures)\n", unreachable)
 	}
@@ -451,7 +455,7 @@ func analyzeUDPEvents(allUDP []*events.Event) ([]float64, float64, int, uint64, 
 		if e.TransferFailed() {
 			errors++
 		}
-		if e.Bytes > 0 && e.Bytes < safeconv.Int64ToUint64(config.MaxBytesForBandwidth) {
+		if config.CountsTowardBandwidth(e.Bytes) {
 			totalBytes += e.Bytes
 			if e.Bytes > peakBytes {
 				peakBytes = e.Bytes
@@ -489,9 +493,8 @@ func GenerateHTTPSection(d Diagnostician, duration time.Duration) string {
 		report += fmt.Sprintf("  Average latency: %.2fms\n", avgLatency)
 		report += formatter.Percentiles(p50, p95, p99)
 		if totalBytes > 0 {
-			bytesSection := formatter.BytesSection(totalBytes, avgBytes, calculateThroughput(totalBytes, duration))
-			bytesSection = strings.Replace(bytesSection, "Average bytes per operation", "Average bytes per response", 1)
-			report += bytesSection
+			report += fmt.Sprintf("  First write or read of each response: %s in total, %s on average (whole bodies are in the TCP totals)\n",
+				analyzer.FormatBytes(totalBytes), analyzer.FormatBytes(avgBytes))
 		}
 	}
 	if len(httpReqEvents) > 0 {
@@ -600,7 +603,7 @@ func analyzeHTTPEvents(allHTTP []*events.Event) ([]float64, float64, uint64) {
 		latencyMs := float64(e.LatencyNS) / float64(config.NSPerMS)
 		latencies = append(latencies, latencyMs)
 		totalLatency += latencyMs
-		if e.Bytes > 0 && e.Bytes < safeconv.Int64ToUint64(config.MaxBytesForBandwidth) {
+		if config.CountsTowardBandwidth(e.Bytes) {
 			totalBytes += e.Bytes
 		}
 	}

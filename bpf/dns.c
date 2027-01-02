@@ -16,7 +16,7 @@
 #define DNS_TYPE_CNAME 5
 #define DNS_TYPE_AAAA 28
 #define MAX_ANSWERS 4
-#define MAX_NAME_LABELS 32
+#define MAX_NAME_LABELS 128
 #define DNS_OFF_MASK 0x7ff
 #define DNS_PTR_MASK 0x3fff
 #define DNS_NAME_SCAN_LEN 96
@@ -109,7 +109,7 @@ static __always_inline int dns_msg_offset(struct __sk_buff *skb, int l4, u8 prot
 	return l4 + tcphlen + 2;
 }
 
-static __noinline int parse_qname(struct __sk_buff *skb, int off, char *out) {
+static __noinline void parse_qname(struct __sk_buff *skb, int off, char *out) {
 	int j = 0, label_remaining = 0, need_len = 1;
 	for (int i = 0; i < MAX_STRING_LEN - 1; i++) {
 		__u8 c = 0;
@@ -136,7 +136,6 @@ static __noinline int parse_qname(struct __sk_buff *skb, int off, char *out) {
 				need_len = 1;
 		}
 	}
-	return off;
 }
 
 static __noinline void parse_name_compressed(struct __sk_buff *skb, int dns_off, int off, char *out) {
@@ -400,7 +399,7 @@ __noinline int dns_skip_name(struct __sk_buff *skb, int off) {
 			return (off + 1) & DNS_OFF_MASK;
 		off += 1 + c;
 	}
-	return off & DNS_OFF_MASK;
+	return -1;
 }
 
 static __always_inline int dns_server_matches(struct __sk_buff *skb,
@@ -507,9 +506,10 @@ static __always_inline int dns_egress_run(struct __sk_buff *skb, int task_pid) {
 		bpf_skb_load_bytes(skb, 24, q.server_ip6, sizeof(q.server_ip6));
 	}
 
-	int qend = parse_qname(skb, dns_off + 12, q.name);
+	parse_qname(skb, dns_off + 12, q.name);
+	int qend = dns_skip_name(skb, dns_off + 12);
 	__u16 qtype = 0;
-	if (bpf_skb_load_bytes(skb, qend, &qtype, sizeof(qtype)) == 0)
+	if (qend >= 0 && bpf_skb_load_bytes(skb, qend, &qtype, sizeof(qtype)) == 0)
 		q.qtype = bpf_ntohs(qtype);
 
 	if (!dns_inflight_admits(key.cgroup_id)) {
@@ -569,7 +569,7 @@ static const struct dns_payload_budget dns_payload_budget_zero = {};
 static __always_inline int dns_payload_budget_take(const u64 *cgroup_id) {
 	u64 now = bpf_ktime_get_ns();
 	struct dns_payload_budget *b = bpf_map_lookup_elem(&dns_payload_budgets, cgroup_id);
-	if (b && now - b->window_start <= DNS_PAYLOAD_CGROUP_WINDOW_NS) {
+	if (b && (s64)(now - b->window_start) <= (s64)DNS_PAYLOAD_CGROUP_WINDOW_NS) {
 		if (b->count >= DNS_PAYLOAD_CGROUP_MAX_RECORDS)
 			return 0;
 		__sync_fetch_and_add(&b->count, 1);

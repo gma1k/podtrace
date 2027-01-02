@@ -22,7 +22,7 @@ func TestDNSPayloadRecordsAreBudgetedPerCgroup(t *testing.T) {
 	dns := bpfSource(t, "dns.c")
 	take := functionBody(t, dns, "dns_payload_budget_take")
 	for _, want := range []string{
-		"now - b->window_start <= DNS_PAYLOAD_CGROUP_WINDOW_NS",
+		"(s64)(now - b->window_start) <= (s64)DNS_PAYLOAD_CGROUP_WINDOW_NS",
 		"if (b->count >= DNS_PAYLOAD_CGROUP_MAX_RECORDS)\n\t\t\treturn 0;",
 		"bpf_map_update_elem(&dns_payload_budgets, cgroup_id, &dns_payload_budget_zero, BPF_ANY);",
 		"b->window_start = now;\n\tb->count = 1;\n\treturn 1;",

@@ -534,7 +534,11 @@ connections, report each request against its own client.
   before its send, uses the bound socket. Closing the connection
   (`SSL_free`, `crypto/tls.(*Conn).Close`, `gnutls_deinit`) drops the
   binding together with the connection's HTTP/1 and HTTP/2 state, so a TLS
-  object reused at the same address starts clean.
+  object reused at the same address starts clean. `SSL_clear` does the same
+  for an object reused in place.
+- A socket remembered from an earlier call names a peer only while it belongs
+  to the caller's own cgroup. The kernel reuses the memory of a closed
+  socket, and the next owner can be another pod.
 - rustls connections are keyed by the socket that fed their plaintext
   buffer, so requests and responses pair per connection on tokio servers.
 - HTTP/2 is recognised from the connection preface, or from an outbound
@@ -542,6 +546,20 @@ connections, report each request against its own client.
   preface is the client: its header blocks carry requests and the other
   side's carry responses, and a response pairs only with a request that
   travelled the opposite way.
+
+## What counts as a transfer or a path operation
+
+- Every read, write, send and receive counts the bytes its call returned, up
+  to the 2 GiB the kernel allows in one call.
+- A receive with `MSG_PEEK` leaves its data in the queue, and one with
+  `MSG_ERRQUEUE` returns data the application sent, so both report their
+  latency with 0 bytes. The bytes count when they are consumed.
+- On a container's root filesystem one `unlink`, `rename` or first write to an
+  image file makes overlayfs run more of them on its upper layer. Overlayfs
+  does that with the credentials of the mount in `current->cred`, which then
+  differs from `current->real_cred`. An operation under such borrowed
+  credentials is left out when the task is already inside an unlink or rename
+  of its own, or when it moves one of overlayfs's `#<number>` work files.
 
 ## Kernel-side metric aggregation
 

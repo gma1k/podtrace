@@ -261,6 +261,7 @@ func maybeSpawnOnNode(ctx context.Context, stop <-chan struct{}, cmd *cobra.Comm
 		KeepSpawnPodOnFailure: keepSpawnPodOnFailure,
 		Stop:                  stop,
 		BTFFile:               btfFile,
+		ExportFormat:          exportFormat,
 	})
 	if err != nil {
 		var exitErr *nodespawn.ExitError

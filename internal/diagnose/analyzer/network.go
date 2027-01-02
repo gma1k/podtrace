@@ -5,7 +5,6 @@ import (
 
 	"github.com/gma1k/podtrace/internal/config"
 	"github.com/gma1k/podtrace/internal/events"
-	"github.com/gma1k/podtrace/internal/safeconv"
 )
 
 func AnalyzeTCP(events []*events.Event, rttSpikeThreshold float64) (avgRTT, maxRTT float64, spikes int, p50, p95, p99 float64, errors int, totalBytes, avgBytes, peakBytes uint64) {
@@ -30,7 +29,7 @@ func AnalyzeTCP(events []*events.Event, rttSpikeThreshold float64) (avgRTT, maxR
 		if e.TransferFailed() {
 			errors++
 		}
-		if e.Bytes > 0 && e.Bytes < safeconv.Int64ToUint64(config.MaxBytesForBandwidth) {
+		if config.CountsTowardBandwidth(e.Bytes) {
 			totalBytes += e.Bytes
 			if e.Bytes > peakBytes {
 				peakBytes = e.Bytes
@@ -61,6 +60,9 @@ func ConnectionOutcomes(connects, results []*events.Event) (attempts, failed, un
 			if e == nil || !events.CountsAsConnectionAttempt(e.Type, e.Error != 0) {
 				continue
 			}
+			if events.IsUnansweredConnect(e) {
+				continue
+			}
 			if events.IsUnreachableConnect(e) {
 				unreachable++
 				continue
@@ -73,6 +75,18 @@ func ConnectionOutcomes(connects, results []*events.Event) (attempts, failed, un
 		}
 	}
 	return attempts, failed, unreachable, breakdown
+}
+
+// UnansweredConnections counts the attempts that ended without an acceptance
+// or an error because the application closed the socket first.
+func UnansweredConnections(results []*events.Event) int {
+	unanswered := 0
+	for _, e := range results {
+		if events.IsUnansweredConnect(e) {
+			unanswered++
+		}
+	}
+	return unanswered
 }
 
 // FailurePercent is failed as a share of attempts, 0 when there were none.

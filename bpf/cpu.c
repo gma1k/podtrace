@@ -152,7 +152,7 @@ int tracepoint_sched_switch(void *ctx) {
 			bpf_map_delete_elem(&sched_pending_blocked, &prev_pid);
 
 			u32 tgid = agent_ns_tgid();
-			struct event *e = tgid ? get_event_buf() : NULL;
+			struct event *e = tgid ? filtered_event_slot(EVENT_BUF_SCHED) : NULL;
 			if (e) {
 				e->timestamp = now;
 				e->pid = tgid;
@@ -164,7 +164,7 @@ int tracepoint_sched_switch(void *ctx) {
 				e->target[0] = '\0';
 				e->details[0] = '\0';
 
-				capture_user_stack(ctx, e->pid, prev_pid, e);
+				capture_user_stack_slot(ctx, e->pid, prev_pid, e, EVENT_BUF_SCHED);
 				emit_event(e);
 			}
 		}

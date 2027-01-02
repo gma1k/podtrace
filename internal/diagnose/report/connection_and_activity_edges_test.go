@@ -9,7 +9,7 @@ import (
 	"github.com/gma1k/podtrace/internal/events"
 )
 
-func TestTheConnectionSectionSeparatesANoRouteFallback(t *testing.T) {
+func TestTheConnectionSectionSeparatesNoRouteAndUnansweredAttempts(t *testing.T) {
 	d := &filterDiagnostician{
 		byType: map[events.EventType][]*events.Event{
 			events.EventConnect: {
@@ -19,6 +19,7 @@ func TestTheConnectionSectionSeparatesANoRouteFallback(t *testing.T) {
 			},
 			events.EventConnectResult: {
 				{Type: events.EventConnectResult, Target: "142.250.1.1:80"},
+				{Type: events.EventConnectResult, TCPState: events.ConnectResultUnanswered, Target: "142.250.1.2:80"},
 			},
 		},
 		startTime: time.Unix(0, 0),
@@ -30,6 +31,9 @@ func TestTheConnectionSectionSeparatesANoRouteFallback(t *testing.T) {
 	}
 	if !strings.Contains(section, "No route for address family: 2") {
 		t.Errorf("the fallback was not reported on its own line:\n%s", section)
+	}
+	if !strings.Contains(section, "Unanswered connections: 1 (") {
+		t.Errorf("the unanswered attempt was not reported on its own line:\n%s", section)
 	}
 }
 

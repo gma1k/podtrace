@@ -98,6 +98,8 @@ struct css_set {
 	struct cgroup *dfl_cgrp;
 };
 
+struct cred;
+
 struct task_struct {
 	int pid;
 	int tgid;
@@ -107,6 +109,8 @@ struct task_struct {
 	struct nsproxy *nsproxy;
 	struct css_set *cgroups;
 	struct files_struct *files;
+	const struct cred *real_cred;
+	const struct cred *cred;
 };
 
 struct trace_event_raw_mark_victim {

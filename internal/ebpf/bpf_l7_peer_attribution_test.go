@@ -57,6 +57,8 @@ func TestTLSPeerTrustsOnlyAStashTakenInsideTheCall(t *testing.T) {
 		"p && p->sk && since_ns && p->stash_ns >= since_ns",
 		"bpf_map_update_elem(&tls_conn_sk, &conn, &sk, BPF_ANY);",
 		"bpf_map_lookup_elem(&tls_conn_sk, &conn);",
+		"if (sk_is_ours(sk))\n\t\t\t\treturn sk;\n\t\t\tbpf_map_delete_elem(&tls_conn_sk, &conn);",
+		"return sk_is_ours(guess) ? guess : 0;",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("tls_peer_sk lacks %q", want)
@@ -67,6 +69,22 @@ func TestTLSPeerTrustsOnlyAStashTakenInsideTheCall(t *testing.T) {
 	guess := strings.Index(body, "lookup_tcp_peer(pair)")
 	if exact < 0 || bound < 0 || guess < 0 || exact > bound || bound > guess {
 		t.Error("tls_peer_sk must prefer the call's own socket, then the bound socket, and guess from the thread only last")
+	}
+}
+
+func TestARememberedSocketNamesAPeerOnlyInItsOwnCgroup(t *testing.T) {
+	ours := functionBody(t, bpfSource(t, "helpers.h"), "sk_is_ours")
+	for _, want := range []string{
+		"if (o && o->cgroup_id == mine)\n\t\treturn 1;",
+		"return sk_cgroup_id(skaddr) == mine;",
+	} {
+		if !strings.Contains(ours, want) {
+			t.Errorf("sk_is_ours lacks %q; a freed struct sock can come back as another pod's socket", want)
+		}
+	}
+	dispatch := functionBody(t, bpfSource(t, "rustls.c"), "rustls_dispatch")
+	if !strings.Contains(dispatch, "u64 peer = sk_is_ours(sk) ? sk : 0;") || strings.Count(dispatch, ", peer);") != 3 {
+		t.Error("rustls events must name a peer only from a socket of their own cgroup")
 	}
 }
 
@@ -120,17 +138,17 @@ func TestTLSHandshakesBindTheirConnectionToTheirSocket(t *testing.T) {
 	if !strings.Contains(functionBody(t, network, "ssl_handshake_return"), "if (ret == 1)\n\t\ttls_bind_handshake_sk(process_scoped_id(ssl), began);") {
 		t.Error("a completed OpenSSL handshake must bind its SSL to the socket it used")
 	}
-	if !strings.Contains(functionBody(t, network, "uprobe_gnutls_handshake"), "bpf_map_update_elem(&gnutls_hs_session, &id, &session, BPF_ANY);") {
+	if !strings.Contains(functionBody(t, network, "tls_session_handshake_entry"), "bpf_map_update_elem(&tls_hs_session, &id, &session, BPF_ANY);") {
 		t.Error("the GnuTLS handshake entry must record its session")
 	}
-	gnutlsRet := functionBody(t, network, "uretprobe_gnutls_handshake")
-	if !strings.Contains(gnutlsRet, "bpf_map_delete_elem(&gnutls_hs_session, &id);") ||
-		!strings.Contains(gnutlsRet, "if (ret == 0)\n\t\ttls_bind_handshake_sk(conn, began);") {
+	gnutlsRet := functionBody(t, network, "tls_session_handshake_return")
+	if !strings.Contains(gnutlsRet, "bpf_map_delete_elem(&tls_hs_session, &id);") ||
+		!strings.Contains(gnutlsRet, "if (ret == 0 && binds_socket)\n\t\ttls_bind_handshake_sk(process_scoped_id(session), began);") {
 		t.Error("a completed GnuTLS handshake must bind its session to the socket it used and drop the record")
 	}
-	block, ok := mapBlock(bpfSource(t, "maps.h"), "gnutls_hs_session")
+	block, ok := mapBlock(bpfSource(t, "maps.h"), "tls_hs_session")
 	if !ok || !strings.Contains(block, "BPF_MAP_TYPE_LRU_HASH") {
-		t.Error("gnutls_hs_session must be an LRU map")
+		t.Error("tls_hs_session must be an LRU map")
 	}
 }
 

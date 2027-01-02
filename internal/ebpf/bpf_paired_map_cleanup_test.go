@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-var pairedLifetimeMaps = []string{"start_times", "syscall_paths", "lock_targets"}
+var pairedLifetimeMaps = []string{"start_times", "syscall_paths", "lock_targets", "path_operation_creds"}
 
 var earlyReturnRe = regexp.MustCompile(`if\s*\([^)]*\)\s*\{[^{}]*?return[^;]*;[^{}]*\}`)
 

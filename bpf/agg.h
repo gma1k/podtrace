@@ -375,11 +375,8 @@ static __noinline int agg_from_event(struct event *e, s32 status_num)
 		break;
 
 	case EVENT_CONNECT:
-		variant = AGG_VARIANT(e->tcp_state, 0, is_error);
-		bucketed = 0;
-		break;
-
 	case EVENT_CONNECT_RESULT:
+		variant = AGG_VARIANT(e->tcp_state, 0, is_error);
 		bucketed = 0;
 		break;
 

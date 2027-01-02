@@ -339,6 +339,9 @@ func (s *Sink) ingestKernelRow(row *kernelagg.Row) bool {
 			if e.Type == events.EventConnect && variant.IsError && variant.Transport == connectVariantUnreachable {
 				result = outcomeUnreachable
 			}
+			if e.Type == events.EventConnectResult && !variant.IsError && variant.Transport == events.ConnectResultUnanswered {
+				result = outcomeUnanswered
+			}
 			s.add(s.c.networkConnections, "network_connections_total",
 				appendLabels(base, "tcp", result), count)
 		}

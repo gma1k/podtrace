@@ -795,8 +795,11 @@ func TestGenerateHTTPSection_WithBytes(t *testing.T) {
 	duration := d.endTime.Sub(d.startTime)
 	result := report.GenerateHTTPSection(d, duration)
 
-	if !strings.Contains(result, "Total bytes transferred") {
-		t.Error("Expected bytes information in HTTP section")
+	if !strings.Contains(result, "First write or read of each response: 2.00 KB in total, 2.00 KB on average") {
+		t.Errorf("no response size line in the HTTP section:\n%s", result)
+	}
+	if strings.Contains(result, "Total bytes transferred") {
+		t.Errorf("the first buffer of a response is presented as all of its bytes:\n%s", result)
 	}
 }
 

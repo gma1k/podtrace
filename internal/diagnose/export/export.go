@@ -100,9 +100,11 @@ func ExportJSON(d Diagnostician) ExportData {
 	connectEvents := d.FilterEvents(events.EventConnect)
 	if len(connectEvents) > 0 {
 		avgLatency, maxLatency, _, p50, p95, p99, topTargets, _ := analyzer.AnalyzeConnections(connectEvents)
-		attempts, errors, unreachable, errorBreakdown := analyzer.ConnectionOutcomes(connectEvents, d.FilterEvents(events.EventConnectResult))
+		connectResults := d.FilterEvents(events.EventConnectResult)
+		attempts, errors, unreachable, errorBreakdown := analyzer.ConnectionOutcomes(connectEvents, connectResults)
 		data.Connections = buildConnectionExportData(connectEvents, duration, avgLatency, maxLatency, attempts, errors, p50, p95, p99, topTargets, errorBreakdown)
 		data.Connections["unreachable"] = unreachable
+		data.Connections["unanswered"] = analyzer.UnansweredConnections(connectResults)
 	}
 
 	allFS := append(append(d.FilterEvents(events.EventWrite), d.FilterEvents(events.EventRead)...), d.FilterEvents(events.EventFsync)...)

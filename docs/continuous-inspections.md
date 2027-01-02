@@ -99,7 +99,7 @@ of large requests.
 | `l7.latency_degraded` | the workload's mean request duration exceeds its threshold | 3m |
 | `db.connection_acquire_slow` | callers spend a mean of 100ms or more obtaining a database connection | 2m |
 | `db.pool_saturated` | a Go `database/sql` pool has 80% or more of `SetMaxOpenConns` in use | 2m |
-| `net.connection_failure_rate` | the workload's outbound connection attempts fail more often than its threshold; attempts with no route for their address family (a dual-stack client's IPv6-to-IPv4 fallback) are left out | 2m |
+| `net.connection_failure_rate` | the workload's outbound connection attempts fail more often than its threshold; attempts with no route for their address family (a dual-stack client's IPv6-to-IPv4 fallback), and attempts the application gave up on before any answer, are left out | 2m |
 | `net.rtt_spike_rate` | more than 5% of the workload's socket operations run slower than 100ms; against a kernel-aggregated (native) histogram the bound is taken at the next bucket edge, 105ms, so it only counts observations certainly above 100ms | 3m |
 | `cpu.contention` | the workload spends a mean of 50ms or more runnable but not running, across at least 100 preemptions | 3m |
 | `dns.slow_lookup_rate` | more than 5% of the workload's DNS lookups answer slower than 100ms, at 0.1 lookups per second or more | 3m |
@@ -126,7 +126,9 @@ Netty ship, verifies the peer's certificate in Java: on a certificate it
 rejects, every `SSL_do_handshake` returns a wait, and the connection is
 freed mid-handshake. So each connection's handshake is tracked from its first
 call until it is decided, and an `SSL_free` of one that never was is one
-failure. A handshake is also decided only once per connection, since netty
+failure. `SSL_clear`, `gnutls_deinit`, `mbedtls_ssl_free` and
+`mbedtls_ssl_session_reset` end a connection in the same way, and the
+handshake that follows on the same object is a new one. A handshake is also decided only once per connection, since netty
 calls `SSL_do_handshake` again on a connection that is already up.
 
 The handshakes are those of Go's `crypto/tls`, OpenSSL (and LibreSSL and

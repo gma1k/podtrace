@@ -249,6 +249,9 @@ func (e *sdkEventExporter) Export(ctx context.Context, batch []*events.Event) er
 				attribute.String("podtrace.http.transport", ev.HTTPProtoLabel()),
 			)
 		}
+		if events.IsUnansweredConnect(ev) {
+			attrs = append(attrs, attribute.Bool("podtrace.connect.unanswered", true))
+		}
 		if ev.Type == events.EventUSDT && ev.Details != "" {
 			attrs = append(attrs, attribute.String("podtrace.usdt.probe", ev.Details))
 		}

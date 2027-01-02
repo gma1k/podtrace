@@ -139,19 +139,77 @@ int kretprobe_do_sys_openat2(struct pt_regs *ctx) {
 	return 0;
 }
 
+static __always_inline u64 task_cred(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	return (u64)BPF_CORE_READ(task, cred);
+}
+
+static __always_inline u64 borrowed_cred(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	u64 cred = (u64)BPF_CORE_READ(task, cred);
+	return cred == (u64)BPF_CORE_READ(task, real_cred) ? 0 : cred;
+}
+
+static __always_inline int path_operation_under_other_cred(u32 pair, u64 cred)
+{
+	struct pair_key key = make_pair_key(pair);
+	u64 *began = bpf_map_lookup_elem(&path_operation_creds, &key);
+	return began && *began != cred;
+}
+
+static __always_inline int is_overlay_work_name(struct dentry *de)
+{
+	const unsigned char *name = NULL;
+	char first = 0;
+	if (!de)
+		return 0;
+	BPF_CORE_READ_INTO(&name, de, d_name.name);
+	return name && bpf_probe_read_kernel(&first, sizeof(first), name) == 0 && first == '#';
+}
+
+static __noinline int path_operation_is_internal(struct dentry *from, struct dentry *to)
+{
+	u64 cred = borrowed_cred();
+	if (!cred)
+		return 0;
+	return path_operation_under_other_cred(PAIR_VFS_UNLINK, cred) ||
+	       path_operation_under_other_cred(PAIR_VFS_RENAME, cred) ||
+	       is_overlay_work_name(from) || is_overlay_work_name(to);
+}
+
+static __always_inline void path_operation_begin(struct pair_key *key)
+{
+	u64 ts = bpf_ktime_get_ns();
+	u64 cred = task_cred();
+	bpf_map_update_elem(&start_times, key, &ts, BPF_ANY);
+	bpf_map_update_elem(&path_operation_creds, key, &cred, BPF_ANY);
+}
+
+static __always_inline int path_operation_ended(struct pair_key *key)
+{
+	u64 cred = borrowed_cred();
+	u64 *began = bpf_map_lookup_elem(&path_operation_creds, key);
+	if (cred && (!began || *began != cred))
+		return 0;
+	bpf_map_delete_elem(&path_operation_creds, key);
+	return 1;
+}
+
 SEC("kprobe/vfs_unlink")
 int kprobe_vfs_unlink(struct pt_regs *ctx) {
 	if (!fs_traced())
 		return 0;
 	struct pair_key key = make_pair_key(PAIR_VFS_UNLINK);
-	u64 ts = bpf_ktime_get_ns();
-	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
-
 	struct dentry *de_parm2 = (struct dentry *)PT_REGS_PARM2(ctx);
 	barrier_var(de_parm2);
 	struct dentry *de_parm3 = (struct dentry *)PT_REGS_PARM3(ctx);
 	barrier_var(de_parm3);
 	struct dentry *de = bpf_core_type_exists(struct renamedata) ? de_parm3 : de_parm2;
+	if (path_operation_is_internal(de, NULL))
+		return 0;
+	path_operation_begin(&key);
 	if (de) {
 		char buf[MAX_STRING_LEN] = {};
 		const unsigned char *name = NULL;
@@ -169,7 +227,7 @@ int kretprobe_vfs_unlink(struct pt_regs *ctx) {
 	u32 pid = agent_ns_tgid();
 	struct pair_key key = make_pair_key(PAIR_VFS_UNLINK);
 	u64 *start_ts = bpf_map_lookup_elem(&start_times, &key);
-	if (!start_ts)
+	if (!start_ts || !path_operation_ended(&key))
 		return 0;
 
 	u64 latency = calc_latency(*start_ts);
@@ -207,9 +265,6 @@ int kprobe_vfs_rename(struct pt_regs *ctx) {
 	if (!fs_traced())
 		return 0;
 	struct pair_key key = make_pair_key(PAIR_VFS_RENAME);
-	u64 ts = bpf_ktime_get_ns();
-	bpf_map_update_elem(&start_times, &key, &ts, BPF_ANY);
-
 	struct renamedata *rd = (struct renamedata *)PT_REGS_PARM1(ctx);
 	barrier_var(rd);
 	struct dentry *old_parm2 = (struct dentry *)PT_REGS_PARM2(ctx);
@@ -225,6 +280,9 @@ int kprobe_vfs_rename(struct pt_regs *ctx) {
 		old_de = old_parm2;
 		new_de = new_parm4;
 	}
+	if (path_operation_is_internal(old_de, new_de))
+		return 0;
+	path_operation_begin(&key);
 	if (old_de && new_de) {
 		char buf[MAX_STRING_LEN] = {};
 		const unsigned char *old_name = NULL;
@@ -246,7 +304,7 @@ int kretprobe_vfs_rename(struct pt_regs *ctx) {
 	u32 pid = agent_ns_tgid();
 	struct pair_key key = make_pair_key(PAIR_VFS_RENAME);
 	u64 *start_ts = bpf_map_lookup_elem(&start_times, &key);
-	if (!start_ts)
+	if (!start_ts || !path_operation_ended(&key))
 		return 0;
 
 	u64 latency = calc_latency(*start_ts);
