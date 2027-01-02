@@ -9,6 +9,15 @@ under the rules described in [STABILITY.md](STABILITY.md).
 Going forward, releases are managed by [release-please](https://github.com/googleapis/release-please)
 based on [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.15.11](https://github.com/gma1k/podtrace/compare/v0.15.10...v0.15.11) (2027-01-02)
+
+
+### Bug Fixes
+
+* count large transfers and unanswered connections correctly ([#652](https://github.com/gma1k/podtrace/issues/652)) ([6b3b93a](https://github.com/gma1k/podtrace/commit/6b3b93af0d8cc888f71947886251d470372f3433))
+* ignore false-positive otlptrace advisory in osv-scanner ([#650](https://github.com/gma1k/podtrace/issues/650)) ([0bab6d6](https://github.com/gma1k/podtrace/commit/0bab6d66c748ce402795811e5c9d9da37ee09504))
+* trace L7 on Linux 5.15 and correct request attribution ([#654](https://github.com/gma1k/podtrace/issues/654)) ([b6e6d23](https://github.com/gma1k/podtrace/commit/b6e6d233f25a701c1fee1bee9b80af48e83b8754))
+
 ## [0.15.10](https://github.com/gma1k/podtrace/compare/v0.15.9...v0.15.10) (2026-12-31)
 
 
