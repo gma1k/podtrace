@@ -261,13 +261,9 @@ Review:
 - By default traces every running container of each selected pod, including
   sidecars — event volume grows accordingly for sidecar-heavy pods (e.g.
   service meshes); narrow to one container with `--container`
-- Requires kernel **5.15+** with BTF support (see [compatibility.md](compatibility.md#hard-requirement-515)). Full L7
-  protocol tracing (HTTP/1.1, HTTP/2, HTTP/3, gRPC) additionally needs the
-  `bpf_loop` helper — mainline **5.17+**, or a distribution that backports it
-  (e.g. RHEL 9's 5.14). podtrace probes for `bpf_loop` at load time (a real
-  capability check, not a version guess), and on kernels without it it
-  automatically disables just the L7 probes and continues with core L4 tracing
-  (network, DNS, filesystem, CPU, syscalls) rather than failing.
+- Requires kernel **5.15+** with BTF support (see [compatibility.md](compatibility.md#hard-requirement-515)). L7
+  protocol tracing (HTTP/1.1, HTTP/2, HTTP/3, gRPC) runs on every supported
+  kernel, alongside network, DNS, filesystem, CPU and syscall tracing.
 - File path tracking uses inode-based correlation (once the backend has loaded)
 - DNS tracking may be unavailable if libc path cannot be determined
 - CPU scheduling tracking requires tracepoint permissions

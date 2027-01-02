@@ -92,6 +92,18 @@ func TestPollPublishesH2KernelShedsAndRoleConflicts(t *testing.T) {
 	}
 }
 
+func TestPollPublishesH2RequestsTheirServerNeverConfirmed(t *testing.T) {
+	dec := h2decode.New()
+	tr := &Tracer{h2Decoder: dec}
+	before := l7DropsCounter(t, "h2", "unconfirmed")
+	dec.Ingest(&h2decode.RawRecord{ConnID: 23, StreamID: 1, Direction: h2decode.DirIngress, Flags: 0x80 | 0x20 | 0x1, Frag: []byte{0x82, 0x84}})
+	dec.Evict(23)
+	tr.pollBPFMapUtilization()
+	if got := l7DropsCounter(t, "h2", "unconfirmed") - before; got != 1 {
+		t.Fatalf("h2 unconfirmed delta = %v, want 1", got)
+	}
+}
+
 func TestPollWithoutDecodersPublishesNothing(t *testing.T) {
 	tr := &Tracer{}
 	tr.pollBPFMapUtilization()

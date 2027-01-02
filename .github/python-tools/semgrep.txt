@@ -724,9 +724,9 @@ python-dotenv==1.2.5 \
     --hash=sha256:073c49d7fb901a4825ab4a42bb8c4b18e1a13b7b920344888a6f40dc1f9ae300 \
     --hash=sha256:1167a9181eac99aaee333b23145ef2c9c4f616bb079738aa7f4ccd2bbcaac245
     # via pydantic-settings
-python-multipart==0.0.37 \
-    --hash=sha256:d5b93904aa435d764f9fe8136daf870671aeaba51655be8c1112131bfe8369cd \
-    --hash=sha256:fb853e2f2e160cd6139a296c638bb656ab78c5fd37ae07b73e50801b7d936808
+python-multipart==0.0.38 \
+    --hash=sha256:0da05eb927e013840cef0a058a1103ee8742c3d12ba4d893287c4c3e5b56cbcf \
+    --hash=sha256:5064076ae500bf4ba0ee7335b4af77f342d6ac30a96c2a84d0e9c0ab728b3e1e
     # via mcp
 pywin32==312 ; sys_platform == 'win32' \
     --hash=sha256:02ebca0f0242b75292e218065004310d6a477407c09fa449bfe4f6022bc0c0fc \

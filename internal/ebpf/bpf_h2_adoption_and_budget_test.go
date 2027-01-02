@@ -12,7 +12,8 @@ func TestH2ConnectionIsAdoptedOnlyFromPrefaceOrOwnWrites(t *testing.T) {
 	runL7Rules(t, []l7RuleCase{
 		{"ingress preface", "a,1,0,0,0", true},
 		{"egress preface", "a,1,1,0,0", true},
-		{"preface after HTTP/1", "a,1,0,0,1", true},
+		{"preface inside an HTTP/1 exchange", "a,1,0,0,1", false},
+		{"egress preface inside an HTTP/1 exchange", "a,1,1,0,1", false},
 		{"frame-shaped ingress buffer", "a,0,0,1,0", false},
 		{"frame-shaped ingress body after an HTTP/1 request", "a,0,0,1,1", false},
 		{"frame-shaped egress buffer on a late-joined connection", "a,0,1,1,0", true},
@@ -30,7 +31,59 @@ func TestH2PrefacePinsWhichSideCarriesRequests(t *testing.T) {
 		{"process sent the preface, egress carries requests", "d,3,1,1", true},
 		{"process sent the preface, ingress carries responses", "d,3,0,2", true},
 		{"peer sent the preface, ingress is not a response side", "d,2,0,2", false},
+		{"unanswered preface, ingress carries requests", "d,4,0,1", true},
+		{"unanswered preface, egress carries responses", "d,4,1,2", true},
+		{"refused preface pins nothing", "d,5,0,0", true},
+		{"upgraded connection pins nothing before its preface", "d,6,1,0", true},
 	})
+}
+
+func TestH2IngressPrefaceIsTrustedOnlyWithTheServersOwnFrames(t *testing.T) {
+	runL7Rules(t, []l7RuleCase{
+		{"first thing on the connection", "f,0,0,0,4", true},
+		{"after the server already wrote frames", "f,1,0,0,2", true},
+		{"again after the server refused it", "f,5,0,0,4", true},
+		{"after a 101 upgrade", "f,6,0,0,4", true},
+		{"repeated before the server answered", "f,4,0,0,4", true},
+		{"the server's writes cannot be seen", "f,0,0,1,2", true},
+		{"the process sends the preface itself", "f,0,1,0,3", true},
+	})
+}
+
+func TestH2RefusedAndUpgradedConnectionsWaitForAPreface(t *testing.T) {
+	runL7Rules(t, []l7RuleCase{
+		{"seen", "w,1", false},
+		{"peer client", "w,2", false},
+		{"self client", "w,3", false},
+		{"unconfirmed", "w,4", false},
+		{"refused", "w,5", true},
+		{"upgraded", "w,6", true},
+	})
+}
+
+func TestH2PushPromiseBlocksAreWalkedPastTheirPromisedStream(t *testing.T) {
+	runL7Rules(t, []l7RuleCase{
+		{"push promise is not skipped with its header", "s,5,10,100", false},
+		{"promised stream id", "k,5,4,4", true},
+		{"headers with priority", "k,1,36,5", true},
+		{"headers without priority", "k,1,4,0", true},
+		{"priority flag bit on a continuation", "k,9,36,0", true},
+	})
+}
+
+func TestAnHTTP1AnswerRefusesAnUnconfirmedPreface(t *testing.T) {
+	http := bpfSource(t, "http.c")
+	refuse := functionBody(t, http, "h2_refuse_unconfirmed")
+	if !strings.Contains(refuse, "if (state && *state == H2_CONN_UNCONFIRMED)\n\t\t*state = H2_CONN_REFUSED;") {
+		t.Error("only a connection still waiting for its server may be refused")
+	}
+	response := functionBody(t, http, "http_response_at")
+	upgrade := strings.Index(response, "u8 upgraded = H2_CONN_UPGRADED;")
+	refused := strings.Index(response, "if (!inbound)\n\t\th2_refuse_unconfirmed(conn);")
+	pair := strings.Index(response, "bpf_map_lookup_elem(&http_reqs, &conn);\n\tif (!req ||")
+	if upgrade < 0 || refused < upgrade || pair < refused {
+		t.Error("a 101 must let the preface through, and a final answer must refuse it even when no request was paired")
+	}
 }
 
 func TestH2HeaderBlockBudget(t *testing.T) {
@@ -68,6 +121,9 @@ func TestH2RecordFlagsMatchTheDecoder(t *testing.T) {
 		{"#define H2_HDR_FLAG_SKIPPED      0x10", "flagSkipped      = 0x10"},
 		{"#define H2_HDR_FLAG_REQUEST_SIDE 0x20", "flagRequestSide  = 0x20"},
 		{"#define H2_HDR_FLAG_RESPONSE_SIDE 0x40", "flagResponseSide = 0x40"},
+		{"#define H2_HDR_FLAG_UNCONFIRMED  0x80", "flagUnconfirmed  = 0x80"},
+		{"#define H2_HDR_KIND_PUSH_PROMISE 1", "kindPushPromise uint8 = 1"},
+		{"#define H2_HDR_KIND_CONFIRM      2", "kindConfirm     uint8 = 2"},
 	} {
 		if !strings.Contains(events, pair[0]) || !strings.Contains(string(decoder), pair[1]) {
 			t.Errorf("record flag out of step between events.h and h2decode: %q / %q", pair[0], pair[1])
@@ -80,8 +136,10 @@ func TestH2WalkAdoptsUnknownConnectionsThroughTheRule(t *testing.T) {
 	for _, want := range []string{
 		"h2_adopt_allowed(pfx != 0, dir == H2_DIR_EGRESS,",
 		"!pfx && h2_start_looks_h2(base, avail),",
-		"bpf_map_lookup_elem(&http_reqs, &conn) != NULL)",
-		"conn_state = dir == H2_DIR_INGRESS ? H2_CONN_PEER_CLIENT : H2_CONN_SELF_CLIENT;",
+		"h2_carries_http1(conn, H2_WALK_TRANSPORT(dirtx))",
+		"conn_state = h2_prefaced_state(prior, dir == H2_DIR_EGRESS, dirtx & H2_WALK_EGRESS_UNSEEN);",
+		"h2_emit_control(conn, bpf_get_current_cgroup_id(), 0, H2_HDR_KIND_CONFIRM)",
+		"if (conn_state == H2_CONN_UNCONFIRMED)\n\t\tfs->role |= H2_HDR_FLAG_UNCONFIRMED;",
 		"int side = h2_conn_side(conn_state, dir == H2_DIR_EGRESS);",
 		"fs->peer_sk = peer_sk;",
 	} {
@@ -90,14 +148,14 @@ func TestH2WalkAdoptsUnknownConnectionsThroughTheRule(t *testing.T) {
 		}
 	}
 	adopt := strings.Index(body, "h2_adopt_allowed(")
-	known := strings.Index(body, "if (!known) {")
+	known := strings.Index(body, "if (!known || (pfx && conn_state != H2_CONN_UPGRADED)) {")
 	if adopt < 0 || known < 0 || adopt < known {
-		t.Error("only a connection not yet known as h2 goes through the adoption rule")
+		t.Error("an unknown connection, and any preface outside an upgrade, goes through the adoption rule")
 	}
 }
 
 func TestH2FragmentsCarryThePinnedSide(t *testing.T) {
-	cb := functionBody(t, bpfSource(t, "h2.c"), "h2_frames_cb")
+	cb := functionBody(t, bpfSource(t, "h2.c"), "h2_frame_step")
 	if !strings.Contains(cb, "(fs->sliced ? H2_HDR_FLAG_MID_FRAME : 0) | fs->role;") {
 		t.Fatal("every header fragment must carry the side the preface pinned for its direction")
 	}
@@ -108,14 +166,14 @@ func TestH2FragmentsCarryThePinnedSide(t *testing.T) {
 
 func TestH2HeaderFragmentsPassTheBudgetBeforeTheRing(t *testing.T) {
 	text := bpfSource(t, "h2.c")
-	cb := functionBody(t, text, "h2_frames_cb")
+	cb := functionBody(t, text, "h2_frame_step")
 	admit := strings.Index(cb, "if (!fs->skip_block && !h2_hdr_admit(fs, c->cgroup_id, frag))")
-	emit := strings.Index(cb, "h2_emit_fragment(c, seq, fs->stream_id,")
+	emit := strings.Index(cb, "h2_emit_fragment(c, fs, seq,")
 	marker := strings.Index(cb, "h2_emit_skipped(c, fs->stream_id, flags);")
 	if admit < 0 || emit < 0 || marker < 0 || admit > emit {
 		t.Fatal("a header fragment must pass the block and cgroup budget before it reaches the ring, and a skipped block must end with a marker")
 	}
-	reset := functionBody(t, text, "h2_frames_cb")
+	reset := functionBody(t, text, "h2_frame_step")
 	if !strings.Contains(reset, "if (fs->skip_block)\n\t\t\th2_emit_skipped(c, fs->stream_id, fs->role);") ||
 		!strings.Contains(reset, "fs->block_bytes = 0;") {
 		t.Fatal("a new HEADERS frame must close a skipped block and start a fresh block budget")
@@ -170,7 +228,7 @@ func TestPlaintextH2WalksNameTheirOwnSocketAsPeer(t *testing.T) {
 		!strings.Contains(functionBody(t, text, "h2_emit_message"), "h2_emit_frames((void *)info->base, moved, conn, dir, transport, conn);") {
 		t.Fatal("a plaintext h2 walk knows its socket and must take the peer from it")
 	}
-	if !strings.Contains(text, "fill_h2_record_peer_sk(r, peer_sk);") {
+	if !strings.Contains(text, "fill_h2_record_peer_sk(r, fs->peer_sk);") {
 		t.Fatal("h2 fragments must take their peer from the connection's socket")
 	}
 }

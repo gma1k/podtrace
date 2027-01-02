@@ -32,11 +32,16 @@ func TestAStreamClosedWithoutAResponseEndsItsRequest(t *testing.T) {
 
 func TestADeletedConnectionEndsItsRequests(t *testing.T) {
 	src := bpfSource(t, "nghttp3.c")
-	del := functionBody(t, src, "uprobe_nghttp3_conn_del")
+	for file, fn := range map[string]string{"nghttp3.c": "uprobe_nghttp3_conn_del", "quiche.c": "uprobe_quiche_h3_conn_free"} {
+		if !strings.Contains(functionBody(t, bpfSource(t, file), fn), "h3_adapter_conn_freed(conn);") {
+			t.Errorf("%s must end the connection in the shared adapter state", fn)
+		}
+	}
+	del := functionBody(t, src, "h3_adapter_conn_freed")
 	abandon := strings.Index(del, "h3_adapter_abandon_conn_request(conn);")
 	epoch := strings.Index(del, "bpf_map_update_elem(&h3_conn_epoch, &ck, &epoch, BPF_ANY);")
 	if abandon < 0 || epoch < abandon {
-		t.Error("conn_del must end the connection's open request before it marks the connection deleted")
+		t.Error("a freed connection must end the connection's open request before it marks the connection deleted")
 	}
 	live := functionBody(t, src, "h3_adapter_live_stream")
 	if !strings.Contains(live, "if (deleted && st->timestamp <= deleted) {\n\t\tbpf_map_delete_elem(&h3_adapter_streams, k);") {

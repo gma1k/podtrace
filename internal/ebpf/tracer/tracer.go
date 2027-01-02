@@ -26,9 +26,7 @@ import (
 	"time"
 
 	"github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/btf"
-	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
@@ -815,26 +813,6 @@ func roundUpPow2(n uint32) uint32 {
 
 var _ TracerInterface = (*Tracer)(nil)
 
-// bpfLoopAvailable reports whether the running kernel supports the bpf_loop
-// helper.
-func bpfLoopAvailable() bool {
-	if os.Getenv("PODTRACE_FORCE_DISABLE_L7") == "1" {
-		return false
-	}
-	err := features.HaveProgramHelper(ebpf.Kprobe, asm.FnLoop)
-	if err == nil {
-		return true
-	}
-	if errors.Is(err, ebpf.ErrNotSupported) {
-		return false
-	}
-	logger.Warn("bpf_loop capability probe inconclusive; assuming available", zap.Error(err))
-	return true
-}
-
-// pruneL7ProbesIfNoBPFLoop removes the L7 protocol programs (identified by an
-// actual bpf_loop call in their instruction stream, no hardcoded list) from
-// the collection spec when the kernel lacks bpf_loop.
 func kernelTypesFromFile(path string) (*btf.Spec, error) {
 	if path == "" {
 		return nil, nil
@@ -846,33 +824,47 @@ func kernelTypesFromFile(path string) (*btf.Spec, error) {
 	return spec, nil
 }
 
-func pruneL7ProbesIfNoBPFLoop(spec *ebpf.CollectionSpec) {
-	if bpfLoopAvailable() {
+// l7ParserFunctions are the BPF functions that walk application protocol data.
+var l7ParserFunctions = map[string]bool{
+	"http_frame_message": true,
+	"h2_walk_frames":     true,
+	"grpc_hf_step":       true,
+	"h3_tp_field_step":   true,
+	"nghttp3_nv_step":    true,
+	"quiche_hdr_step":    true,
+	"quiche_rs_hdr_step": true,
+}
+
+// pruneL7ProbesIfDisabled removes the L7 protocol programs from the
+// collection spec when PODTRACE_FORCE_DISABLE_L7 asks for it.
+func pruneL7ProbesIfDisabled(spec *ebpf.CollectionSpec) {
+	if os.Getenv("PODTRACE_FORCE_DISABLE_L7") != "1" {
 		return
 	}
-	var pruned []string
-	for name, ps := range spec.Programs {
-		for i := range ps.Instructions {
-			ins := ps.Instructions[i]
-			if ins.IsBuiltinCall() && ins.Constant == int64(asm.FnLoop) {
-				delete(spec.Programs, name)
-				pruned = append(pruned, name)
-				break
-			}
+	pruned := 0
+	for name, program := range spec.Programs {
+		if isL7Program(program) {
+			delete(spec.Programs, name)
+			pruned++
 		}
 	}
-	if len(pruned) > 0 {
-		logger.Warn("Kernel lacks the bpf_loop helper (needs mainline 5.17+ or a distro that backports it); "+
-			"disabling L7 protocol tracing (HTTP/2, HTTP/3, gRPC, HTTP header capture) and continuing with core L4 tracing",
-			zap.Int("pruned_programs", len(pruned)))
+	logger.Warn("PODTRACE_FORCE_DISABLE_L7 is set; L7 protocol tracing (HTTP, gRPC, HTTP/3) is off and core L4 tracing continues",
+		zap.Int("pruned_programs", pruned))
+}
+
+func isL7Program(program *ebpf.ProgramSpec) bool {
+	for i := range program.Instructions {
+		if l7ParserFunctions[program.Instructions[i].Symbol()] {
+			return true
+		}
 	}
+	return false
 }
 
 // loadCollection drops the programs the running kernel cannot run and loads
-// the rest. It is the only path from a collection spec to the kernel, so the
-// kernel load test exercises exactly what the agent does.
+// the rest.
 func loadCollection(spec *ebpf.CollectionSpec, opts ebpf.CollectionOptions, btfFromFile bool) (*ebpf.Collection, bool, error) {
-	pruneL7ProbesIfNoBPFLoop(spec)
+	pruneL7ProbesIfDisabled(spec)
 	pruneOnCPUTaskRegsIfUnsupported(spec)
 	pruneFSTracingIfUnsupported(spec, btfFromFile)
 	pruneReturnTracingIfUnsupported(spec, btfFromFile)
@@ -3216,6 +3208,7 @@ func (t *Tracer) publishL7DecoderStats() {
 		metricsexporter.RecordL7DecoderDrops("h2", "stream_evicted", s.StreamEvictions-last.h2.StreamEvictions)
 		metricsexporter.RecordL7DecoderDrops("h2", "kernel_shed", s.KernelSheds-last.h2.KernelSheds)
 		metricsexporter.RecordL7DecoderDrops("h2", "role_conflict", s.RoleConflicts-last.h2.RoleConflicts)
+		metricsexporter.RecordL7DecoderDrops("h2", "unconfirmed", s.Unconfirmed-last.h2.Unconfirmed)
 		metricsexporter.RecordL7DecoderRetainedBytes("h2", s.RetainedBytes)
 		last.h2 = s
 	}

@@ -26,6 +26,27 @@ static __always_inline int http_response_matches(unsigned char answered, unsigne
 	return !answered && req_inbound != inbound;
 }
 
+#define FCGI_PAIR_HEAD_MAX 8
+
+static __always_inline unsigned int fcgi_pair_length(const unsigned char *at, unsigned int *length)
+{
+	if (!(at[0] & 0x80)) {
+		*length = at[0];
+		return 1;
+	}
+	*length = ((unsigned int)(at[0] & 0x7f) << 24) | ((unsigned int)at[1] << 16) |
+		  ((unsigned int)at[2] << 8) | (unsigned int)at[3];
+	return 4;
+}
+
+static __always_inline unsigned int fcgi_pair_head(const unsigned char *head, unsigned int *name_len,
+						   unsigned int *value_len)
+{
+	if (fcgi_pair_length(head, name_len) == 1)
+		return 1 + fcgi_pair_length(head + 1, value_len);
+	return 4 + fcgi_pair_length(head + 4, value_len);
+}
+
 #define MEMCACHED_OP_GET    1
 #define MEMCACHED_OP_SET    2
 #define MEMCACHED_OP_DELETE 3

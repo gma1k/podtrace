@@ -72,9 +72,8 @@ static long quiche_process_field(u64 name, u64 name_len, u64 value, u64 value_le
 	return 0;
 }
 
-static long quiche_hdr_cb(u32 idx, void *vctx)
+static __noinline int quiche_hdr_step(u32 idx, struct quiche_iter_ctx *c)
 {
-	struct quiche_iter_ctx *c = vctx;
 	if (idx >= c->count)
 		return 1;
 	struct quiche_h3_header_shadow h;
@@ -98,7 +97,10 @@ static __always_inline struct h3_txn_record *quiche_collect(u64 headers, u64 hea
 
 	u32 count = headers_len > QUICHE_HDR_MAX ? QUICHE_HDR_MAX : (u32)headers_len;
 	struct quiche_iter_ctx c = { .headers = headers, .count = count };
-	bpf_loop(count, quiche_hdr_cb, &c, 0);
+	for (u32 i = 0; i < QUICHE_HDR_MAX; i++) {
+		if (quiche_hdr_step(i, &c))
+			break;
+	}
 
 	if (rec->method_len == 0 && rec->path_len == 0 && rec->status == 0)
 		return NULL;
@@ -171,9 +173,8 @@ int uprobe_quiche_h3_send_response(struct pt_regs *ctx)
 #define QUICHE_RS_HDR_STRIDE 48
 #define QUICHE_RS_HDR_MAX    32
 
-static long quiche_rs_hdr_cb(u32 idx, void *vctx)
+static __noinline int quiche_rs_hdr_step(u32 idx, struct quiche_iter_ctx *c)
 {
-	struct quiche_iter_ctx *c = vctx;
 	if (idx >= c->count)
 		return 1;
 	u64 f[6];
@@ -202,7 +203,10 @@ int uprobe_quiche_rs_send_request(struct pt_regs *ctx)
 
 	u32 n = count > QUICHE_RS_HDR_MAX ? QUICHE_RS_HDR_MAX : (u32)count;
 	struct quiche_iter_ctx c = { .headers = headers, .count = n };
-	bpf_loop(n, quiche_rs_hdr_cb, &c, 0);
+	for (u32 i = 0; i < QUICHE_RS_HDR_MAX; i++) {
+		if (quiche_rs_hdr_step(i, &c))
+			break;
+	}
 
 	if (rec->method_len == 0 && rec->path_len == 0)
 		return 0;
@@ -237,5 +241,14 @@ int uretprobe_quiche_h3_conn_poll(struct pt_regs *ctx)
 	if (stream_id < 0)
 		return 0;
 	h3_adapter_first_inbound(conn, (u64)stream_id);
+	return 0;
+}
+
+SEC("uprobe/quiche_h3_conn_free")
+int uprobe_quiche_h3_conn_free(struct pt_regs *ctx)
+{
+	u64 conn = (u64)PT_REGS_PARM1(ctx);
+	if (conn && http_should_trace())
+		h3_adapter_conn_freed(conn);
 	return 0;
 }

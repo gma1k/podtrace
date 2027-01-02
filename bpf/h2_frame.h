@@ -28,6 +28,8 @@
 #define HTTP2_FLAG_ACK         0x01 /* SETTINGS / PING */
 
 #define H2_DEFAULT_MAX_FRAME 16384
+#define HTTP2_PRIORITY_LEN        5
+#define HTTP2_PROMISED_STREAM_LEN 4
 
 static __always_inline int h2_frame_header_valid(const unsigned char *fh)
 {
@@ -172,10 +174,22 @@ static __always_inline int h2_preface_allowed_state(unsigned int remaining, unsi
 	return !desync || !walked;
 }
 
+static __always_inline int h2_carries_header_block(unsigned char type)
+{
+	return type == HTTP2_HEADERS || type == HTTP2_CONTINUATION || type == HTTP2_PUSH_PROMISE;
+}
+
+static __always_inline unsigned char h2_block_prefix_len(unsigned char type, unsigned char flags)
+{
+	if (type == HTTP2_PUSH_PROMISE)
+		return HTTP2_PROMISED_STREAM_LEN;
+	return type == HTTP2_HEADERS && (flags & HTTP2_FLAG_PRIORITY) ? HTTP2_PRIORITY_LEN : 0;
+}
+
 static __always_inline int h2_payload_consumed_with_header(unsigned char type, unsigned int flen,
 							   unsigned int left)
 {
-	return type != HTTP2_HEADERS && type != HTTP2_CONTINUATION && flen <= left;
+	return !h2_carries_header_block(type) && flen <= left;
 }
 
 #define H2_HDR_BLOCK_MAX (64 * 1024)
@@ -183,6 +197,9 @@ static __always_inline int h2_payload_consumed_with_header(unsigned char type, u
 #define H2_CONN_SEEN        1
 #define H2_CONN_PEER_CLIENT 2
 #define H2_CONN_SELF_CLIENT 3
+#define H2_CONN_UNCONFIRMED 4
+#define H2_CONN_REFUSED     5
+#define H2_CONN_UPGRADED    6
 
 #define H2_SIDE_UNKNOWN  0
 #define H2_SIDE_REQUEST  1
@@ -190,14 +207,27 @@ static __always_inline int h2_payload_consumed_with_header(unsigned char type, u
 
 static __always_inline int h2_adopt_allowed(int prefaced, int egress, int looks_h2, int http1_seen)
 {
-	if (prefaced)
-		return 1;
-	return egress && looks_h2 && !http1_seen;
+	if (http1_seen)
+		return 0;
+	return prefaced || (egress && looks_h2);
+}
+
+static __always_inline int h2_awaits_preface(unsigned char conn_state)
+{
+	return conn_state == H2_CONN_REFUSED || conn_state == H2_CONN_UPGRADED;
+}
+
+static __always_inline unsigned char h2_prefaced_state(unsigned char conn_state, int egress,
+						       int egress_unseen)
+{
+	if (egress)
+		return H2_CONN_SELF_CLIENT;
+	return conn_state == H2_CONN_SEEN || egress_unseen ? H2_CONN_PEER_CLIENT : H2_CONN_UNCONFIRMED;
 }
 
 static __always_inline int h2_conn_side(unsigned char conn_state, int egress)
 {
-	if (conn_state == H2_CONN_PEER_CLIENT)
+	if (conn_state == H2_CONN_PEER_CLIENT || conn_state == H2_CONN_UNCONFIRMED)
 		return egress ? H2_SIDE_RESPONSE : H2_SIDE_REQUEST;
 	if (conn_state == H2_CONN_SELF_CLIENT)
 		return egress ? H2_SIDE_REQUEST : H2_SIDE_RESPONSE;

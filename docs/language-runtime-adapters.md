@@ -36,7 +36,7 @@ Events emitted:
 
 ## FastCGI / PHP-FPM
 
-Traces FastCGI request URI, HTTP method, and end-to-end latency via unix-socket kprobes. Requires a kernel with BTF support.
+Traces FastCGI request URI, HTTP method, and end-to-end latency via unix-socket kprobes. Requires a kernel with BTF support. The URI and method are read by walking the request's parameters by their encoded lengths, wherever the web server places them, and a response is paired with its request by connection, so application servers that answer from another thread are timed correctly. A URI longer than 127 bytes is cut; one that was not captured is reported as `(URI not seen)`.
 
 ```bash
 # No configuration needed — unix-socket traffic is inspected automatically (BTF-only)

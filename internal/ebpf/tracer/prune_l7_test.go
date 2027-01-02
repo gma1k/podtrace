@@ -1,72 +1,57 @@
 package tracer
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 )
 
-func TestPruneL7ProbesIfNoBPFLoop(t *testing.T) {
-	t.Setenv("PODTRACE_FORCE_DISABLE_L7", "1")
-
-	spec := &ebpf.CollectionSpec{
-		Programs: map[string]*ebpf.ProgramSpec{
-			"uprobe_h3_parse_headers": {
-				Name: "uprobe_h3_parse_headers",
-				Type: ebpf.Kprobe,
-				Instructions: asm.Instructions{
-					asm.Mov.Imm(asm.R1, 0),
-					asm.FnLoop.Call(),
-					asm.Return(),
-				},
-			},
-			"kprobe_h2_tcp_recvmsg": {
-				Name: "kprobe_h2_tcp_recvmsg",
-				Type: ebpf.Kprobe,
-				Instructions: asm.Instructions{
-					asm.FnLoop.Call(),
-					asm.Return(),
-				},
-			},
-			"kprobe_tcp_connect": {
-				Name: "kprobe_tcp_connect",
-				Type: ebpf.Kprobe,
-				Instructions: asm.Instructions{
-					asm.Mov.Imm(asm.R0, 0),
-					asm.Return(),
-				},
-			},
-		},
+func TestTheL7SwitchRemovesOnlyProgramsWithAParser(t *testing.T) {
+	programs := map[string]*ebpf.ProgramSpec{
+		"kprobe_tcp_connect": {Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0).WithSymbol("kprobe_tcp_connect"), asm.Return()}},
 	}
-
-	pruneL7ProbesIfNoBPFLoop(spec)
-
-	for _, gone := range []string{"uprobe_h3_parse_headers", "kprobe_h2_tcp_recvmsg"} {
-		if _, ok := spec.Programs[gone]; ok {
-			t.Errorf("program %q calls bpf_loop and must be pruned when the helper is absent", gone)
-		}
+	for parser := range l7ParserFunctions {
+		programs["l7_"+parser] = &ebpf.ProgramSpec{Instructions: asm.Instructions{
+			asm.Mov.Imm(asm.R0, 0).WithSymbol("l7_" + parser), asm.Return(),
+			asm.Mov.Imm(asm.R0, 0).WithSymbol(parser), asm.Return(),
+		}}
 	}
-	if _, ok := spec.Programs["kprobe_tcp_connect"]; !ok {
-		t.Error("core program kprobe_tcp_connect must be retained (no bpf_loop)")
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{{"", len(programs)}, {"0", len(programs)}, {"1", 1}} {
+		t.Run("value "+tc.value, func(t *testing.T) {
+			t.Setenv("PODTRACE_FORCE_DISABLE_L7", tc.value)
+			spec := &ebpf.CollectionSpec{Programs: maps.Clone(programs)}
+			pruneL7ProbesIfDisabled(spec)
+			if len(spec.Programs) != tc.want || spec.Programs["kprobe_tcp_connect"] == nil {
+				t.Errorf("%d programs left, want %d including the L4 one", len(spec.Programs), tc.want)
+			}
+		})
 	}
 }
 
-func TestPruneL7ProbesIfNoBPFLoop_NoOpWhenAvailable(t *testing.T) {
-	if !bpfLoopAvailable() {
-		t.Skip("bpf_loop not available on this host; prune-skip path not exercisable")
+func TestTheL7SwitchNamesFunctionsTheProgramsHave(t *testing.T) {
+	sources, err := filepath.Glob(filepath.Join("..", "..", "..", "bpf", "*.[ch]"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("no BPF sources found: %v", err)
 	}
-	spec := &ebpf.CollectionSpec{
-		Programs: map[string]*ebpf.ProgramSpec{
-			"uprobe_h3_parse_headers": {
-				Name:         "uprobe_h3_parse_headers",
-				Type:         ebpf.Kprobe,
-				Instructions: asm.Instructions{asm.FnLoop.Call(), asm.Return()},
-			},
-		},
+	var text strings.Builder
+	for _, source := range sources {
+		content, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(content)
 	}
-	pruneL7ProbesIfNoBPFLoop(spec)
-	if _, ok := spec.Programs["uprobe_h3_parse_headers"]; !ok {
-		t.Error("L7 program must be retained when bpf_loop is available")
+	for parser := range l7ParserFunctions {
+		if !strings.Contains(text.String(), " "+parser+"(") {
+			t.Errorf("no BPF function is called %s, so the switch leaves its programs on", parser)
+		}
 	}
 }

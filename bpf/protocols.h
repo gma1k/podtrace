@@ -43,12 +43,11 @@
 #define HTTP_TRANSPORT_H3        5  /* HTTP/3 over QUIC (always encrypted): H3 bit | TLS bit */
 
 /* === FastCGI NV Pair Helpers === */
-#define FCGI_NV_LEN_4BYTE    0x80
 
 #define FCGI_HEADER_LEN      8
 #define FCGI_END_SCAN_RECORDS 8
 
-#define FCGI_PARAMS_SCAN_LEN 128
+#define FCGI_MAX_PARAMS 64
 
 struct iov_iter___pre64 {
 	const struct iovec *iov;

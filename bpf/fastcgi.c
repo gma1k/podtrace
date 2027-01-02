@@ -19,10 +19,80 @@ int kprobe_unix_stream_recvmsg(struct pt_regs *ctx)
 	u64 key = get_key(pid, tid);
 
 	struct msghdr *msg = (struct msghdr *)PT_REGS_PARM2(ctx);
-	u64 user_ptr = (u64)msghdr_user_base(msg, NULL);
-	if (user_ptr)
-		bpf_map_update_elem(&recvmsg_args, &key, &user_ptr, BPF_ANY);
+	struct unix_recv_args args = {.conn = (u64)PT_REGS_PARM1(ctx)};
+	args.user_ptr = (u64)msghdr_user_base(msg, &args.avail);
+	if (args.user_ptr)
+		bpf_map_update_elem(&recvmsg_args, &key, &args, BPF_ANY);
 	return 0;
+}
+
+struct fcgi_walk {
+	u64 base;
+	u64 avail;
+	u64 off;
+	u32 found;
+};
+
+#define FCGI_FOUND_URI    1
+#define FCGI_FOUND_METHOD 2
+
+static __always_inline void fcgi_copy_value(char *dst, u32 dst_max, const struct fcgi_walk *w,
+					    u64 value_at, u64 value_len)
+{
+	u64 copy = w->avail - value_at;
+	if (copy > value_len)
+		copy = value_len;
+	if (copy > dst_max)
+		copy = dst_max;
+	barrier_var(copy);
+	copy &= dst_max;
+	if (bpf_probe_read_user(dst, copy, (void *)(w->base + value_at)) != 0)
+		copy = 0;
+	dst[copy] = '\0';
+}
+
+__noinline int fcgi_param_step(struct fcgi_walk *w, struct event *e)
+{
+	u8 head[FCGI_PAIR_HEAD_MAX] = {};
+	char name[16] = {};
+
+	if (!w || !e)
+		return 1;
+	if (w->off + 2 > w->avail)
+		return 1;
+	u64 left = w->avail - w->off;
+	if (left >= sizeof(head)) {
+		if (bpf_probe_read_user(head, sizeof(head), (void *)(w->base + w->off)) != 0)
+			return 1;
+	} else if (bpf_probe_read_user(head, left & (sizeof(head) - 1), (void *)(w->base + w->off)) != 0) {
+		return 1;
+	}
+
+	u32 name_len = 0, value_len = 0;
+	u64 name_at = w->off + fcgi_pair_head(head, &name_len, &value_len);
+	u64 value_at = name_at + name_len;
+	if (value_at >= w->avail)
+		return 1;
+	w->off = value_at + value_len;
+
+	if (value_len == 0 || (name_len != sizeof("REQUEST_URI") - 1 && name_len != sizeof("REQUEST_METHOD") - 1))
+		return 0;
+	if (bpf_probe_read_user(name, name_len == sizeof("REQUEST_URI") - 1 ? sizeof("REQUEST_URI") - 1
+									     : sizeof("REQUEST_METHOD") - 1,
+				(void *)(w->base + name_at)) != 0)
+		return 1;
+	if (name[0] != 'R' || name[1] != 'E' || name[2] != 'Q' || name[3] != 'U' ||
+	    name[4] != 'E' || name[5] != 'S' || name[6] != 'T' || name[7] != '_')
+		return 0;
+	if (name[8] == 'U' && name[9] == 'R' && name[10] == 'I' && name[11] == '\0') {
+		fcgi_copy_value(e->target, MAX_STRING_LEN - 1, w, value_at, value_len);
+		w->found |= FCGI_FOUND_URI;
+	} else if (name[8] == 'M' && name[9] == 'E' && name[10] == 'T' &&
+		   name[11] == 'H' && name[12] == 'O' && name[13] == 'D') {
+		fcgi_copy_value(e->details, 15, w, value_at, value_len);
+		w->found |= FCGI_FOUND_METHOD;
+	}
+	return w->found == (FCGI_FOUND_URI | FCGI_FOUND_METHOD);
 }
 
 static __always_inline int unix_stream_recvmsg_return(void *ctx, long rc)
@@ -31,9 +101,10 @@ static __always_inline int unix_stream_recvmsg_return(void *ctx, long rc)
 	u32 tid = (u32)bpf_get_current_pid_tgid();
 	u64 key = get_key(pid, tid);
 
-	u64 *user_ptr_stored = bpf_map_lookup_elem(&recvmsg_args, &key);
-	if (!user_ptr_stored) return 0;
-	u64 user_ptr = *user_ptr_stored;
+	struct unix_recv_args *stored = bpf_map_lookup_elem(&recvmsg_args, &key);
+	if (!stored) return 0;
+	struct unix_recv_args args = *stored;
+	u64 user_ptr = args.user_ptr;
 	bpf_map_delete_elem(&recvmsg_args, &key);
 
 	long rc_bytes = (int)rc;
@@ -43,15 +114,13 @@ static __always_inline int unix_stream_recvmsg_return(void *ctx, long rc)
 	u16 content_len;
 	u32 params_buf_offset;
 
-	struct fcgi_pending *pending = bpf_map_lookup_elem(&fastcgi_pending, &key);
+	struct fcgi_pending *pending = bpf_map_lookup_elem(&fastcgi_pending, &args.conn);
 	if (pending) {
 		struct fcgi_pending p = *pending;
-		bpf_map_delete_elem(&fastcgi_pending, &key);
+		bpf_map_delete_elem(&fastcgi_pending, &args.conn);
 		if (p.expected_body_bytes != 0 && (u32)rc_bytes == p.expected_body_bytes) {
 			request_id = (u16)p.request_id;
-			content_len = p.expected_body_bytes > FCGI_PARAMS_SCAN_LEN
-				? FCGI_PARAMS_SCAN_LEN
-				: (u16)p.expected_body_bytes;
+			content_len = p.content_len;
 			params_buf_offset = 0;
 			goto emit_params;
 		}
@@ -76,9 +145,10 @@ static __always_inline int unix_stream_recvmsg_return(void *ctx, long rc)
 			u8 padding_len = hdr[6];
 			struct fcgi_pending p = {
 				.request_id = request_id,
+				.content_len = content_len,
 				.expected_body_bytes = (u32)content_len + (u32)padding_len,
 			};
-			bpf_map_update_elem(&fastcgi_pending, &key, &p, BPF_ANY);
+			bpf_map_update_elem(&fastcgi_pending, &args.conn, &p, BPF_ANY);
 			return 0;
 		}
 	} else if (hdr[1] == FCGI_BEGIN_REQUEST && read_size >= 24 &&
@@ -94,91 +164,29 @@ static __always_inline int unix_stream_recvmsg_return(void *ctx, long rc)
 
 emit_params: ;
 
-	struct fcgi_req_key req_key = { .pid = pid, .tid = tid, .request_id = request_id };
+	struct fcgi_req_key req_key = { .conn = args.conn, .request_id = request_id };
 
 	struct event *e = get_event_buf();
 	if (!e) return 0;
 
-	u8 params[FCGI_PARAMS_SCAN_LEN] = {};
-	u32 scan_len = content_len < FCGI_PARAMS_SCAN_LEN ? content_len : FCGI_PARAMS_SCAN_LEN;
-
-	u32 avail = (u32)rc_bytes > params_buf_offset ? (u32)rc_bytes - params_buf_offset : 0;
-	if (scan_len > avail)
-		scan_len = avail;
-	if (scan_len == 0)
+	u64 received = (u64)rc_bytes < args.avail ? (u64)rc_bytes : args.avail;
+	if (received <= params_buf_offset)
 		return 0;
+	struct fcgi_walk walk = {
+		.base = user_ptr + params_buf_offset,
+		.avail = received - params_buf_offset,
+	};
+	if (walk.avail > content_len)
+		walk.avail = content_len;
 
-	u8 *params_base = (u8 *)user_ptr + params_buf_offset;
-	if (bpf_probe_read_user(params, scan_len & 0xFF, params_base) != 0)
-		return 0;
-
-	u8 found_uri = 0, found_method = 0;
-	u32 i;
-
-	for (i = 0; i + 14 < FCGI_PARAMS_SCAN_LEN - 3; i++) {
-		if (found_uri && found_method)
+	e->target[0] = '\0';
+	e->details[0] = '\0';
+	for (u32 i = 0; i < FCGI_MAX_PARAMS; i++) {
+		if (fcgi_param_step(&walk, e))
 			break;
-
-		if (!found_uri && params[i] == 'R' && i + 11 < FCGI_PARAMS_SCAN_LEN) {
-			if (params[i+1] == 'E' && params[i+2] == 'Q' && params[i+3] == 'U' &&
-			    params[i+4] == 'E' && params[i+5] == 'S' && params[i+6] == 'T' &&
-			    params[i+7] == '_' && params[i+8] == 'U' && params[i+9] == 'R' &&
-			    params[i+10] == 'I') {
-				u32 vstart = (i + 11) & (FCGI_PARAMS_SCAN_LEN - 1);
-				if (params[vstart] == '/') {
-					u32 copy = FCGI_PARAMS_SCAN_LEN - vstart;
-					if (i >= 2) {
-						u8 vlen = params[(i - 1) & (FCGI_PARAMS_SCAN_LEN - 1)];
-						if ((vlen & FCGI_NV_LEN_4BYTE) == 0 && vlen > 0 && vlen < copy)
-							copy = vlen;
-					}
-					if (copy >= MAX_STRING_LEN)
-						copy = MAX_STRING_LEN - 1;
-					if (vstart + copy > FCGI_PARAMS_SCAN_LEN)
-						copy = FCGI_PARAMS_SCAN_LEN - vstart;
-					barrier_var(copy);
-					copy &= (MAX_STRING_LEN - 1);
-					bpf_probe_read_kernel(e->target, copy,
-					                     &params[vstart]);
-					e->target[copy] = '\0';
-					found_uri = 1;
-				}
-			}
-		}
-
-		if (!found_method && params[i] == 'R' && i + 14 < FCGI_PARAMS_SCAN_LEN) {
-			if (params[i+1] == 'E' && params[i+2] == 'Q' && params[i+3] == 'U' &&
-			    params[i+4] == 'E' && params[i+5] == 'S' && params[i+6] == 'T' &&
-			    params[i+7] == '_' && params[i+8] == 'M' && params[i+9] == 'E' &&
-			    params[i+10] == 'T' && params[i+11] == 'H' && params[i+12] == 'O' &&
-			    params[i+13] == 'D') {
-				u32 vstart = (i + 14) & (FCGI_PARAMS_SCAN_LEN - 1);
-				u8 c0 = params[vstart];
-				if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
-					u32 copy = 15;
-					if (i >= 2) {
-						u8 vlen = params[(i - 1) & (FCGI_PARAMS_SCAN_LEN - 1)];
-						if ((vlen & FCGI_NV_LEN_4BYTE) == 0 && vlen > 0 && vlen < copy)
-							copy = vlen;
-					}
-					if (vstart + copy > FCGI_PARAMS_SCAN_LEN)
-						copy = FCGI_PARAMS_SCAN_LEN - vstart;
-					barrier_var(copy);
-					copy &= 0xF;
-					bpf_probe_read_kernel(e->details, copy,
-					                     &params[vstart]);
-					e->details[copy] = '\0';
-					found_method = 1;
-				}
-			}
-		}
 	}
-
-	if (!found_uri && !found_method)
+	if (!walk.found)
 		return 0;
-
-	if (!found_uri) e->target[0] = '\0';
-	if (!found_method) e->details[0] = '\0';
 
 	u64 start_ns = bpf_ktime_get_ns();
 	bpf_map_update_elem(&fastcgi_reqs, &req_key, &fastcgi_req_zero, BPF_ANY);
@@ -259,7 +267,7 @@ int kprobe_unix_stream_sendmsg(struct pt_regs *ctx)
 	if (!found_end)
 		return 0;
 
-	struct fcgi_req_key req_key = { .pid = pid, .tid = tid, .request_id = request_id };
+	struct fcgi_req_key req_key = { .conn = (u64)PT_REGS_PARM1(ctx), .request_id = request_id };
 
 	struct fastcgi_req *req = bpf_map_lookup_elem(&fastcgi_reqs, &req_key);
 	if (!req) return 0;

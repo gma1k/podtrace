@@ -107,6 +107,11 @@ struct event {
 #define H2_HDR_FLAG_SKIPPED      0x10
 #define H2_HDR_FLAG_REQUEST_SIDE 0x20
 #define H2_HDR_FLAG_RESPONSE_SIDE 0x40
+#define H2_HDR_FLAG_UNCONFIRMED  0x80
+
+#define H2_HDR_KIND_HEADERS      0
+#define H2_HDR_KIND_PUSH_PROMISE 1
+#define H2_HDR_KIND_CONFIRM      2
 
 struct h2_hdr_record {
 	u64 conn_id;
@@ -119,7 +124,8 @@ struct h2_hdr_record {
 	u8  direction;
 	u8  transport;
 	u8  flags;
-	u8  _pad[7];
+	u8  kind;
+	u8  _pad[6];
 	u32 peer_saddr;
 	u32 peer_daddr;
 	u16 peer_sport;

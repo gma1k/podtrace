@@ -58,6 +58,15 @@ int main(int argc, char **argv)
 		case 'd':
 			r = h2_conn_side(num(f[1]), num(f[2])) == (int)num(f[3]);
 			break;
+		case 'f':
+			r = h2_prefaced_state(num(f[1]), num(f[2]), num(f[3])) == num(f[4]);
+			break;
+		case 'w':
+			r = h2_awaits_preface(num(f[1]));
+			break;
+		case 'k':
+			r = h2_block_prefix_len(num(f[1]), num(f[2])) == num(f[3]);
+			break;
 		case 'b':
 			r = h2_block_fits(num(f[1]), num(f[2]));
 			break;
@@ -181,7 +190,7 @@ func TestH2WalkerKeepsNoPerCPUScratch(t *testing.T) {
 	}
 	text := bpfSource(t, "h2.c")
 	if !strings.Contains(bpfSource(t, "maps.h"), "u32 walk_off;") ||
-		!strings.Contains(functionBody(t, text, "h2_frames_cb"), "u32 off = fs->walk_off;") {
+		!strings.Contains(functionBody(t, text, "h2_frame_step"), "u32 off = fs->walk_off;") {
 		t.Fatal("the walk offset must live in the connection's frame state, not in per-CPU memory")
 	}
 	if strings.Contains(text, "bpf_ringbuf_output(&h2_hdr_events") {
@@ -194,7 +203,7 @@ func TestH2WalkerKeepsNoPerCPUScratch(t *testing.T) {
 
 func TestH2CheapFramesShareTheirHeaderStep(t *testing.T) {
 	text := bpfSource(t, "h2.c")
-	if !strings.Contains(functionBody(t, text, "h2_frames_cb"), "if (h2_payload_consumed_with_header(type, flen, c->avail - off)) {") {
+	if !strings.Contains(functionBody(t, text, "h2_frame_step"), "if (h2_payload_consumed_with_header(type, flen, c->avail - off)) {") {
 		t.Fatal("a non-header frame whose payload is in the buffer must be consumed in its header step")
 	}
 	if !strings.Contains(text, "#define H2_MAX_FRAME_STEPS 8192") {

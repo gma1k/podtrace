@@ -176,8 +176,9 @@ Kprobes attach to kernel functions:
 **Return probes on functions a task waits in:** `tcp_recvmsg`,
 `tcp_sendmsg`, `udp_recvmsg`, `udp_sendmsg`, `udpv6_recvmsg`,
 `udpv6_sendmsg`, `unix_stream_recvmsg` and
-`do_futex` return through fexit where the kernel can load it (5.17+ with
-BTF: it needs `bpf_get_func_ret`), and through a kretprobe otherwise; the
+`do_futex` return through fexit where the kernel can load it (it needs BTF;
+before 5.17, which added `bpf_get_func_ret`, the loader has the program read
+the return value from its context), and through a kretprobe otherwise; the
 agent logs each one that falls back, and why. A kretprobe keeps one instance per task inside the
 function, from a pool of about twice the CPU count, and every thread blocked
 in a read or parked on a lock holds one. On a busy node the pool runs dry and
@@ -541,11 +542,33 @@ connections, report each request against its own client.
   socket, and the next owner can be another pod.
 - rustls connections are keyed by the socket that fed their plaintext
   buffer, so requests and responses pair per connection on tokio servers.
+  Inbound plaintext is followed through `Reader::read` and, for servers that
+  borrow it as tokio-rustls 0.26.2 and later do, through
+  `Reader::into_first_chunk` and `BufRead::consume`. A borrowed chunk counts
+  for the bytes the application consumed from it. These probes need the
+  functions as symbols, in the binary or its debug file; a build with fat LTO
+  can inline them away.
+  `Writer::write` and `Writer::write_vectored` name the connection by the
+  sink they write into, and the first send that follows a write binds the
+  sink to its socket until that socket closes. A write still in the buffer
+  when the thread moves on to another connection is reported on the socket
+  its own sink is bound to. A write is left out when the only socket in sight
+  belongs to another sink.
 - HTTP/2 is recognised from the connection preface, or from an outbound
-  frame on a connection that has carried no HTTP/1. The side that sent the
-  preface is the client: its header blocks carry requests and the other
-  side's carry responses, and a response pairs only with a request that
+  frame, on a connection that is not in an HTTP/1 exchange. The side that
+  sent the preface is the client: its header blocks carry requests and the
+  other side's carry responses, and a response pairs only with a request that
   travelled the opposite way.
+- A preface that arrives from the network is a claim by the peer. Requests
+  behind it are held until the traced server sends HTTP/2 frames of its own,
+  and are then reported with their original timestamps. When the server
+  answers in HTTP/1, the connection is set aside as HTTP/2 and its requests
+  count as `unconfirmed` in `podtrace_l7_decoder_drops_total`. A
+  `101 Switching Protocols` response opens the connection to the HTTP/2
+  preface that follows it.
+- A `PUSH_PROMISE` header block goes through the connection's HPACK decoder,
+  so the responses after it resolve their indexed fields. The promised
+  request itself is not reported.
 
 ## What counts as a transfer or a path operation
 
@@ -554,6 +577,9 @@ connections, report each request against its own client.
 - A receive with `MSG_PEEK` leaves its data in the queue, and one with
   `MSG_ERRQUEUE` returns data the application sent, so both report their
   latency with 0 bytes. The bytes count when they are consumed.
+- A `close` is counted on the kernel function that `close(2)` runs:
+  `close_fd` up to Linux 6.5, `close_fd_get_file` in 6.6 and 6.7, and
+  `file_close_fd` from 6.8. The probe goes on each of them the kernel has.
 - On a container's root filesystem one `unlink`, `rename` or first write to an
   image file makes overlayfs run more of them on its upper layer. Overlayfs
   does that with the credentials of the mount in `current->cred`, which then

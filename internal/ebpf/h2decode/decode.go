@@ -5,6 +5,7 @@ package h2decode
 import (
 	"container/list"
 	"encoding/binary"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,13 @@ const (
 	flagSkipped      = 0x10
 	flagRequestSide  = 0x20
 	flagResponseSide = 0x40
+	flagUnconfirmed  = 0x80
+)
+
+// Kind values mirror H2_HDR_KIND_* in bpf/events.h; 0 is a HEADERS block.
+const (
+	kindPushPromise uint8 = 1
+	kindConfirm     uint8 = 2
 )
 
 // Direction values mirror H2_DIR_* in bpf/events.h.
@@ -97,6 +105,7 @@ type RawRecord struct {
 	Direction uint8
 	Transport uint8
 	Flags     uint8
+	Kind      uint8
 	Frag      []byte
 
 	PeerSrcIP   string
@@ -119,6 +128,10 @@ func (r *RawRecord) endHeaders() bool { return r.Flags&flagEndHeaders != 0 }
 func (r *RawRecord) IsClose() bool { return r.Flags&flagClose != 0 }
 
 func (r *RawRecord) skipped() bool { return r.Flags&flagSkipped != 0 }
+
+// unconfirmed reports whether the block arrived before the kernel saw the
+// server side of the connection speak HTTP/2.
+func (r *RawRecord) unconfirmed() bool { return r.Flags&flagUnconfirmed != 0 }
 
 // side is the role the kernel pinned for the record's direction from the
 // connection preface: the side that sent the preface carries requests.
@@ -153,6 +166,7 @@ func ParseRecord(data []byte) (*RawRecord, bool) {
 		Direction: data[38],
 		Transport: data[39],
 		Flags:     data[40],
+		Kind:      data[41],
 	}
 	var sa6, da6 [16]byte
 	copy(sa6[:], data[64:80])
@@ -221,19 +235,20 @@ func (st *dirState) takePending(seq uint32) (*RawRecord, bool) {
 
 // pendingReq is a request awaiting its response, for latency + endpoint stitching.
 type pendingReq struct {
-	key       streamKey
-	elem      *list.Element
-	cgroup    uint64
-	groupElem *list.Element
-	cost      int
-	method    string
-	path      string
-	transport uint8
-	startTS   uint64
-	lastSeen  time.Time
-	grpc      bool
-	held      *events.Event
-	heldDir   uint8
+	key         streamKey
+	elem        *list.Element
+	cgroup      uint64
+	groupElem   *list.Element
+	cost        int
+	method      string
+	path        string
+	transport   uint8
+	startTS     uint64
+	lastSeen    time.Time
+	grpc        bool
+	held        *events.Event
+	heldDir     uint8
+	unconfirmed *events.Event
 
 	requestDir uint8
 	generation uint32
@@ -245,15 +260,17 @@ type pendingReq struct {
 var pendingReqOverhead = int(unsafe.Sizeof(pendingReq{})) + int(unsafe.Sizeof(streamKey{})) +
 	int(unsafe.Sizeof(&pendingReq{})) + int(unsafe.Sizeof(uint32(0))) + 2*int(unsafe.Sizeof(list.Element{}))
 
-// heldEventOverhead is the fixed size of a held response event.
+// heldEventOverhead is the fixed size of an event a stream holds.
 var heldEventOverhead = int(unsafe.Sizeof(events.Event{}))
 
-// retainedCost is the memory a stream correlation holds, held response
-// included.
+// retainedCost is the memory a stream correlation holds, the events it keeps
+// back included.
 func (r *pendingReq) retainedCost() int {
 	cost := pendingReqOverhead + len(r.method) + len(r.path)
-	if ev := r.held; ev != nil {
-		cost += heldEventOverhead + len(ev.Target) + len(ev.Details) + len(ev.PeerSrcIP) + len(ev.PeerDstIP)
+	for _, ev := range []*events.Event{r.held, r.unconfirmed} {
+		if ev != nil {
+			cost += heldEventOverhead + len(ev.Target) + len(ev.Details) + len(ev.PeerSrcIP) + len(ev.PeerDstIP)
+		}
 	}
 	return cost
 }
@@ -271,10 +288,6 @@ func isGRPCContentType(v string) bool {
 }
 
 // Decoder owns all per-connection decode state.
-//
-// dirOrder and streamOrder keep their entries least recently used first, so
-// eviction under pressure is O(1); connStreams indexes streams by connection
-// so a close only touches that connection's streams.
 type Decoder struct {
 	mu           sync.Mutex
 	dirs         map[connKey]*dirState
@@ -314,6 +327,7 @@ type Decoder struct {
 	streamEvictions   uint64
 	kernelSheds       uint64
 	roleConflicts     uint64
+	unconfirmed       uint64
 }
 
 // New returns a Decoder with default tunables.
@@ -370,17 +384,12 @@ func (d *Decoder) Ingest(rec *RawRecord) []*events.Event {
 		st = nil
 	}
 	if st == nil {
-		d.evictIfFullLocked()
-		st = &dirState{
-			key:        key,
-			dec:        &lateJoinDecoder{},
-			cgroup:     rec.CgroupID,
-			nextSeq:    0,
-			pending:    make(map[uint32]*RawRecord),
-			generation: d.generationLocked(rec.ConnID, otherDirection(rec.Direction)),
-		}
-		st.elem = d.dirOrder.PushBack(st)
-		d.dirs[key] = st
+		st = d.openDirLocked(key, rec.CgroupID)
+	}
+	if rec.Kind == kindConfirm {
+		st.lastSeen = d.now()
+		d.dirOrder.MoveToBack(st.elem)
+		return d.withReleasedLocked(nil)
 	}
 
 	before := st.footprint()
@@ -411,8 +420,58 @@ func (d *Decoder) Ingest(rec *RawRecord) []*events.Event {
 	return d.withReleasedLocked(out)
 }
 
-// withReleasedLocked prepends the held responses released since the last
-// call; they belong to calls older than anything decoded alongside them.
+// openDirLocked starts the decode state of a direction.
+func (d *Decoder) openDirLocked(key connKey, cgroup uint64) *dirState {
+	d.evictIfFullLocked()
+	st := &dirState{
+		key:        key,
+		dec:        &lateJoinDecoder{},
+		cgroup:     cgroup,
+		pending:    make(map[uint32]*RawRecord),
+		generation: d.generationLocked(key.conn, otherDirection(key.dir)),
+	}
+	st.elem = d.dirOrder.PushBack(st)
+	d.dirs[key] = st
+	if key.dir == DirEgress {
+		d.confirmRequestsLocked(key.conn)
+	}
+	return st
+}
+
+// confirmRequestsLocked releases the requests of a connection that were
+// waiting for its server to speak HTTP/2, oldest first.
+func (d *Decoder) confirmRequestsLocked(conn uint64) {
+	var confirmed []*events.Event
+	for stream := range d.connStreams[conn] {
+		req := d.streams[streamKey{conn: conn, stream: stream}]
+		if req == nil || req.unconfirmed == nil {
+			continue
+		}
+		confirmed = append(confirmed, req.unconfirmed)
+		req.unconfirmed = nil
+		d.chargeStreamLocked(req)
+	}
+	sort.Slice(confirmed, func(i, j int) bool { return confirmed[i].Timestamp < confirmed[j].Timestamp })
+	d.released = append(d.released, confirmed...)
+}
+
+// admitRequestLocked returns a request's event, or keeps it with its stream
+// while the server side has yet to speak HTTP/2.
+func (d *Decoder) admitRequestLocked(rec *RawRecord, ev *events.Event) *events.Event {
+	if !rec.unconfirmed() || d.dirs[connKey{conn: rec.ConnID, dir: otherDirection(rec.Direction)}] != nil {
+		return ev
+	}
+	req := d.streams[streamKey{conn: rec.ConnID, stream: rec.StreamID}]
+	if req == nil {
+		d.unconfirmed++
+		return nil
+	}
+	req.unconfirmed = ev
+	d.chargeStreamLocked(req)
+	return nil
+}
+
+// withReleasedLocked prepends the held events released since the last call.
 func (d *Decoder) withReleasedLocked(out []*events.Event) []*events.Event {
 	if len(d.released) == 0 {
 		return out
@@ -597,6 +656,9 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 	if !complete {
 		d.partialBlocks++
 	}
+	if rec.Kind == kindPushPromise {
+		return nil
+	}
 
 	var method, path, status, traceparent, grpcStatus string
 	var extra []string
@@ -656,7 +718,7 @@ func (d *Decoder) decodeBlockLocked(st *dirState, rec *RawRecord, block []byte) 
 		if req := d.streams[streamKey{conn: rec.ConnID, stream: rec.StreamID}]; req != nil && grpc {
 			req.grpc = true
 		}
-		return ev
+		return d.admitRequestLocked(rec, ev)
 	case status != "":
 		if !d.roleAllowsLocked(st, rec, roleResponse) {
 			return nil
@@ -755,7 +817,7 @@ func (d *Decoder) buildAnonymousRequestLocked(st *dirState, rec *RawRecord, meth
 		method = "?"
 	}
 	d.anonymousRequests++
-	return d.buildRequestLocked(rec, method, unknownPathPlaceholder, traceparent, extra)
+	return d.admitRequestLocked(rec, d.buildRequestLocked(rec, method, unknownPathPlaceholder, traceparent, extra))
 }
 
 // requestRoleBits returns the role a request seen in dir implies: a request
@@ -1070,6 +1132,9 @@ func (d *Decoder) deleteStreamLocked(sk streamKey) {
 	if !ok {
 		return
 	}
+	if req.unconfirmed != nil {
+		d.unconfirmed++
+	}
 	d.streamOrder.Remove(req.elem)
 	delete(d.streams, sk)
 	d.streamBytes -= req.cost
@@ -1192,6 +1257,7 @@ type Stats struct {
 	StreamEvictions   uint64
 	KernelSheds       uint64
 	RoleConflicts     uint64
+	Unconfirmed       uint64
 }
 
 func (d *Decoder) Stats() Stats {
@@ -1213,6 +1279,7 @@ func (d *Decoder) Stats() Stats {
 		StreamEvictions:   d.streamEvictions,
 		KernelSheds:       d.kernelSheds,
 		RoleConflicts:     d.roleConflicts,
+		Unconfirmed:       d.unconfirmed,
 	}
 }
 

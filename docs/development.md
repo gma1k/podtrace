@@ -50,8 +50,7 @@ podtrace/
   the toolchain version declared in `go.mod` automatically)
 - Clang and LLVM 18+, libbpf headers 0.8+
 - Linux kernel 5.15+ with BTF to run the agent or the kernel tests (see
-  [compatibility.md](compatibility.md#hard-requirement-515); full L7 tracing needs the `bpf_loop` helper,
-  mainline 5.17+ or a backporting distro; older kernels auto-run core L4 only)
+  [compatibility.md](compatibility.md#hard-requirement-515))
 
 ### Build Commands
 
@@ -275,7 +274,9 @@ int kretprobe_new_function(struct pt_regs *ctx) {
 
 **Important**: Always use `get_event_buf()` instead of stack-allocating `struct event` to avoid BPF stack overflow (512 byte limit). The same applies to stack traces - use `stack_buf` via `capture_user_stack()`.
 
-If a task can wait inside the function, as in a read, a send or a lock, a kretprobe alone will drop returns once more tasks wait there than its instance pool holds. Build the return twice from one body, as `tcp_recvmsg_return()` in `bpf/network.c` does: the kretprobe passes `PT_REGS_RC(ctx)`, a `SEC("fexit/new_function")` program passes what `bpf_get_func_ret()` reads, and the pair goes into `returnTracing` in `internal/ebpf/probes/return_tracing.go`, which attaches the fexit where the kernel can load it.
+If a task can wait inside the function, as in a read, a send or a lock, a kretprobe alone will drop returns once more tasks wait there than its instance pool holds. Build the return twice from one body, as `tcp_recvmsg_return()` in `bpf/network.c` does: the kretprobe passes `PT_REGS_RC(ctx)`, a `SEC("fexit/new_function")` program passes what `bpf_get_func_ret()` reads, and the pair goes into `returnTracing` in `internal/ebpf/probes/return_tracing.go`, which attaches the fexit where the kernel can load it. On 5.15 and 5.16 the loader turns the `bpf_get_func_ret()` call into a direct read of the return value, so call it first in the program, before any branch.
+
+**Loops**: walk a buffer with a bounded `for` loop whose heavy step is its own `__noinline` function, as `http_scan_step()` in `bpf/http.c` does, not with `bpf_loop()`, which 5.15 does not have. Without the separate function the 5.15 verifier runs out of room.
 
 ### 3. Register Probe
 

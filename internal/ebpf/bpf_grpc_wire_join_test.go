@@ -19,6 +19,9 @@ func TestGRPCGoEventsNameTheConnectionAndStreamTheDecoderUses(t *testing.T) {
 	if !strings.Contains(header, "grpc_go_writer_wire(conn)") {
 		t.Error("headers a writer sends must take the wire connection its transport's reader recorded")
 	}
+	if !strings.Contains(functionBody(t, text, "grpc_go_writer_wire"), "return bpf_map_lookup_elem(&h2_conns, &w) ? w : 0;") {
+		t.Error("a transport address reused by a new connection must not name the closed one's wire connection")
+	}
 	reader := functionBody(t, text, "grpc_go_reader_wire")
 	for _, want := range []string{"&go_reader_conns, &g", "&grpc_go_wire_conns, &conn"} {
 		if !strings.Contains(reader, want) {

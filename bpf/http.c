@@ -66,22 +66,16 @@ static __always_inline int http_should_trace(void)
 	return 1;
 }
 
-struct tp_scan_ctx {
-	u32 rlen;
-	u32 want_tp;
-};
-
-static long http_scan_cb(u32 i, void *vctx)
+__noinline int http_scan_step(u32 i, u32 rlen, u32 want_tp)
 {
-	struct tp_scan_ctx *c = (struct tp_scan_ctx *)vctx;
-	if (i >= c->rlen || i >= HTTP_SCAN_BUF_SIZE)
+	if (i >= rlen || i >= HTTP_SCAN_BUF_SIZE)
 		return 1;
 	u32 zero = 0;
 	char *buf = bpf_map_lookup_elem(&http_scan_buf, &zero);
 	struct http_scan_state *st = bpf_map_lookup_elem(&http_scan_state, &zero);
 	if (!buf || !st)
 		return 1;
-	if (c->want_tp && st->tp_pos < 0 && i + 16 < HTTP_SCAN_BUF_SIZE && i + 12 <= c->rlen) {
+	if (want_tp && st->tp_pos < 0 && i + 16 < HTTP_SCAN_BUF_SIZE && i + 12 <= rlen) {
 		const char needle[] = "traceparent:";
 		u32 diff = 0;
 		u32 j;
@@ -120,8 +114,10 @@ __noinline u64 http_frame_message(u64 base, u64 avail, u32 status, u32 flags)
 		return 0;
 	st->frame = h1_scan_zero;
 
-	struct tp_scan_ctx sc = {.rlen = rlen, .want_tp = (flags & HTTP_FRAME_WANT_TP) ? 1 : 0};
-	bpf_loop(HTTP_SCAN_BUF_SIZE, http_scan_cb, &sc, 0);
+	for (u32 i = 0; i < HTTP_SCAN_BUF_SIZE; i++) {
+		if (http_scan_step(i, rlen, flags & HTTP_FRAME_WANT_TP))
+			break;
+	}
 	s32 tp = st->tp_pos;
 	st->tp_pos = -1;
 	u32 hdr_end = st->frame.hdr_end;
@@ -572,6 +568,13 @@ static __always_inline int http_emit_request(void *ctx, void *base, u64 avail,
 	return http_emit_request_seq(ctx, base, avail, transport, conn, 0, 0, peer_sk);
 }
 
+static __always_inline void h2_refuse_unconfirmed(u64 conn)
+{
+	u8 *state = bpf_map_lookup_elem(&h2_conns, &conn);
+	if (state && *state == H2_CONN_UNCONFIRMED)
+		*state = H2_CONN_REFUSED;
+}
+
 #define HTTP_RESP_NONE     -1
 #define HTTP_RESP_UNPAIRED -2
 
@@ -621,8 +624,11 @@ __noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn
 	};
 
 	if (status[0] == '1') {
-		if (status_num == 101)
+		if (status_num == 101) {
+			u8 upgraded = H2_CONN_UPGRADED;
+			bpf_map_update_elem(&h2_conns, &conn, &upgraded, BPF_ANY);
 			return HTTP_RESP_UNPAIRED;
+		}
 		u64 interim_len = http_scan_message(base, len, 0, (u32)status_num, 0);
 		struct http_req *waiting = bpf_map_lookup_elem(&http_reqs, &conn);
 		if (waiting && waiting->promoted && interim_len &&
@@ -633,6 +639,9 @@ __noinline s64 http_response_at(u64 base_addr, u64 span, u32 transport, u64 conn
 		}
 		return (s64)interim_len;
 	}
+
+	if (!inbound)
+		h2_refuse_unconfirmed(conn);
 
 	u32 pid = agent_ns_tgid();
 

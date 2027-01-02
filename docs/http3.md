@@ -39,9 +39,9 @@ Notes:
   `nghttp3_conn_submit_response` / `nghttp3_conn_read_stream` /
   `nghttp3_conn_close_stream` / `nghttp3_conn_del`; the **quiche
   adapter** hooks `quiche_h3_send_request` / `quiche_h3_send_response` /
-  `quiche_h3_conn_poll` (C FFI only). Header contents of the opposite
-  direction arrive via application callbacks uprobes cannot observe, but the
-  public inbound entry points pair streams by time: client transactions
+  `quiche_h3_conn_poll` / `quiche_h3_conn_free` (C FFI only). Header contents
+  of the opposite direction arrive via application callbacks uprobes cannot
+  observe, but the public inbound entry points pair streams by time: client transactions
   carry time-to-first-byte latency (without a response status), and server
   responses carry request-arrival-to-response latency (without the request's
   method/path).

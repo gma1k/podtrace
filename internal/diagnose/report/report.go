@@ -1165,6 +1165,9 @@ func GenerateApplicationTracing(d Diagnostician, duration time.Duration) string 
 	return report
 }
 
+// unseenURI stands for a FastCGI request whose REQUEST_URI was not captured.
+const unseenURI = "(URI not seen)"
+
 func formatFastCGIActivity(d Diagnostician, duration time.Duration) string {
 	reqs := d.FilterEvents(events.EventFastCGIReq)
 	resps := d.FilterEvents(events.EventFastCGIResp)
@@ -1300,7 +1303,7 @@ func formatFastCGIActivity(d Diagnostician, duration time.Duration) string {
 		}
 		uri := trimURI(e.Target)
 		if uri == "" {
-			uri = "/"
+			uri = unseenURI
 		}
 		method := trimMethod(e.Details)
 		s, ok := byURI[uri]
@@ -1321,7 +1324,7 @@ func formatFastCGIActivity(d Diagnostician, duration time.Duration) string {
 		}
 		uri := trimURI(e.Target)
 		if uri == "" {
-			uri = "/"
+			uri = unseenURI
 		}
 		s, ok := byURI[uri]
 		if !ok {
@@ -1448,7 +1451,7 @@ func formatFastCGIActivity(d Diagnostician, duration time.Duration) string {
 			s := samples[i]
 			uri := s.uri
 			if uri == "" {
-				uri = "/"
+				uri = unseenURI
 			}
 			deltaSec := float64(s.ts-oldest) / 1e9
 			if s.isResp {

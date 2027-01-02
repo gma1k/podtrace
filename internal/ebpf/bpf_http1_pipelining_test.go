@@ -54,7 +54,7 @@ func TestOnlyPipelinedResponsesPayForFraming(t *testing.T) {
 }
 
 func TestHTTPScanKeepsItsBufferIndexMasked(t *testing.T) {
-	cb := functionBody(t, bpfSource(t, "http.c"), "http_scan_cb")
+	cb := functionBody(t, bpfSource(t, "http.c"), "http_scan_step")
 	if strings.Count(cb, "barrier_var(") != 2 {
 		t.Fatal("clang drops a mask it thinks a bounds check made redundant; both scan reads need barrier_var")
 	}
